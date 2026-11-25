@@ -1,0 +1,26 @@
+{
+  "name": "longbridge-hub",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Standalone Longbridge OpenAPI market data gateway (US/HK/CN) with WebSocket fan-out, request coalescing, and rate limiting",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/src/index.js",
+    "auth": "node dist/src/auth-cli.js",
+    "test": "node --test dist/tests/*.test.js"
+  },
+  "dependencies": {
+    "longbridge": "^5.5.0",
+    "ws": "^8.23.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "@types/ws": "^8.18.2",
+    "typescript": "^5.9.3"
+  }
+}
