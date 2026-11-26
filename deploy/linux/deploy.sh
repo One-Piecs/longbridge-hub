@@ -240,7 +240,8 @@ status = health.get("status")
 if status not in ("ok", "auth_required"):
     raise SystemExit(f"Unexpected health status: {json.dumps(health)}")
 auth_mode = (health.get("upstream") or {}).get("authMode")
-print(f"Health status={status} authMode={auth_mode} uptimeSec={health.get(\"uptimeSec\")}")
+uptime_sec = health.get("uptimeSec")
+print(f"Health status={status} authMode={auth_mode} uptimeSec={uptime_sec}")
 if status == "auth_required":
     print("NOTICE: Upstream Longbridge OAuth/API key authorization is not completed yet.")
     print("Run: " + sys.argv[2] + " auth && systemctl --user restart " + sys.argv[3] + ".service")
