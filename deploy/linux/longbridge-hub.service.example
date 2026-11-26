@@ -6,10 +6,9 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=%h/stock/longbridge-hub
-Environment=PATH=%h/.local/opt/node24/bin:/usr/local/bin:/usr/bin:/bin
-Environment=NODE_ENV=production
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
 EnvironmentFile=%h/.config/longbridge-hub/hub.env
-ExecStart=%h/.local/opt/node24/bin/node %h/stock/longbridge-hub/dist/src/index.js
+ExecStart=%h/stock/longbridge-hub/bin/longbridge-hub serve
 Restart=always
 RestartSec=5
 KillSignal=SIGTERM

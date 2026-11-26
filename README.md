@@ -1,22 +1,24 @@
 # longbridge-hub
 
-Independent Longbridge OpenAPI market data gateway for **US (`.US`, including Pre/Intraday/Post/Overnight)**, **HK (`.HK`)**, and **CN A-shares (`.SH` / `.SZ`)**.
+Single-binary Go gateway for Longbridge OpenAPI market data across **US (`.US`, including Pre/Intraday/Post/Overnight)**, **HK (`.HK`)**, and **CN A-shares (`.SH` / `.SZ`)**.
 
-Built on the official `longbridge` Node.js SDK (`QuoteContext` only — strictly read-only, never initializes `TradeContext`), `longbridge-hub` holds the single upstream Longbridge WebSocket connection and fans out quotes, candlesticks, depth, trades, and broker queues over HTTP + WebSocket to multiple internal clients (`trend-workbench`, `stock-watch`, scripts, desktop apps) with request coalescing, micro-batching, refcounted subscriptions, and priority rate limiting.
+Built as a pure-Go (`CGO_ENABLED=0`) static binary directly over `github.com/longbridge/openapi-protocol/go`, `github.com/longbridge/openapi-protobufs/gen/go`, and `github.com/longbridge/openapi-go/oauth` (**strictly read-only — never initializes `TradeContext` or order/account APIs**). It holds a single upstream Longbridge WebSocket connection and fans out quotes, synthesized real-time candlesticks, depth, trades, and broker queues over HTTP + WebSocket to multiple internal clients (`trend-workbench`, `stock-watch`, desktop apps, scripts).
 
 ## Features
 
-- **Single upstream WS connection**: Manages up to 480 active symbol subscriptions safely below Longbridge's 500-symbol cap.
+- **Zero-dependency single binary**: Cross-compiles statically (`CGO_ENABLED=0`, embedded `time/tzdata`) for Linux (`arm64` / `amd64`), macOS (`arm64` / `amd64`), and Windows (`amd64`).
+- **Single upstream WS connection**: Manages up to 480 active symbol subscriptions safely below Longbridge's 500-symbol limit, with automatic reconnect and re-subscription.
 - **US / HK / CN multi-market normalization**:
   - `.US` defaults to `session=all` (Pre / Intraday / Post / Overnight).
-  - `.HK` normalizes leading zeros on numeric tickers (e.g. `00700.HK` → `700.HK`) and supports `.HK` broker queues.
+  - `.HK` strips leading zeros on numeric tickers (e.g. `00700.HK` → `700.HK`) and supports `.HK` broker queues.
   - `.SH` / `.SZ` validates 6-digit A-share tickers.
+- **Real-time candlestick synthesis**: Mirrors the official Longbridge SDK candlestick aggregator (US/HK/CN session schedules, half-day closing auction windows, US/HK trade-type rules, and `realtime` / `confirmed` push modes) for `subscribe_candlesticks`.
 - **Coalescing & Micro-Batching**:
-  - `Singleflight` deduplicates identical concurrent `/v1/kline`, `/v1/kline/history`, `/v1/depth`, `/v1/trades`, `/v1/intraday`, and `/v1/calc-indexes` calls.
+  - `Singleflight` deduplicates concurrent `/v1/kline`, `/v1/kline/history`, `/v1/depth`, `/v1/trades`, `/v1/intraday`, `/v1/calc-indexes`, `/v1/trading-session`, and `/v1/trading-days` requests.
   - `SymbolBatcher` merges concurrent `/v1/quote` and `/v1/static` calls arriving within 40ms into batched upstream requests (up to 500 symbols/request).
-- **Priority Rate Limiting**: Token bucket (`6 req/s`, burst `6`, max `3` concurrent) with `high` priority (interactive/WS) draining before `low` priority (`X-Priority: low` / `?priority=low` for background collectors), plus automatic exponential backoff on upstream `301606`.
+- **Priority Rate Limiting**: Token bucket (`6 req/s`, burst `6`, max `3` concurrent) with `high` priority (interactive/WS) draining before `low` priority (`X-Priority: low` / `?priority=low` for background collectors), plus exponential backoff on upstream `301606`.
 - **Quota Error Isolation**: Upstream `301607 (limit:0)` on `/v1/kline/history` activates a 6-hour history guard without affecting live `/v1/quote`, `/v1/kline`, or `/v1/stream`.
-- **Degraded Startup on Missing Auth**: Starts cleanly with `/health` reporting `status: "auth_required"` so systemd does not crash-loop before OAuth login.
+- **Degraded Startup on Missing Auth**: Starts cleanly with `/health` reporting `status: "auth_required"` before OAuth login.
 
 ## HTTP & WebSocket API
 
@@ -49,21 +51,38 @@ Client messages:
 
 Server events: `welcome`, `ack`, `quote_snapshot`, `quote`, `candlesticks_snapshot`, `candlestick`, `depth`, `trades`, `brokers`, `pong`, `error`.
 
+## Build & Cross-Platform Release
+
+```bash
+make build          # Build ./bin/longbridge-hub for current host
+make test           # Run go test -race -count=1 ./...
+make release        # Build static binaries for linux/darwin/windows into dist/
+```
+
+CLI usage:
+
+```bash
+./bin/longbridge-hub serve [--env-file ~/.config/longbridge-hub/hub.env]
+./bin/longbridge-hub auth  [--env-file ~/.config/longbridge-hub/hub.env]
+./bin/longbridge-hub version
+```
+
 ## Authentication Setup
 
 ### Option A: OAuth 2.0 (Recommended)
 
+Token files are stored in `~/.longbridge/openapi/tokens/<client_id>` and client metadata in `~/.config/longbridge-hub/oauth.json` (100% compatible with Longbridge OpenAPI OAuth).
+
 ```bash
-npm run build
-npm run auth
+./bin/longbridge-hub auth
 ```
 
-On a headless Linux server, forward the OAuth callback port (`60355`) from your laptop during the one-time authorization:
+On a headless Linux server, forward the OAuth callback port (`60355`) from your laptop during one-time authorization:
 
 ```bash
 ssh -L 60355:127.0.0.1:60355 user@server
 # In the SSH session:
-cd ~/stock/longbridge-hub && npm run auth
+./bin/longbridge-hub auth
 # After completing browser authorization:
 systemctl --user restart longbridge-hub.service
 ```
@@ -74,8 +93,16 @@ Set `LB_HUB_AUTH_MODE=apikey` along with `LONGBRIDGE_APP_KEY`, `LONGBRIDGE_APP_S
 
 ## Deployment (Linux `systemd --user`)
 
+### Deploying a prebuilt static binary (no Go required on target host)
+
 ```bash
-./deploy/linux/deploy.sh
+./scripts/build-release.sh
+scp dist/longbridge-hub-linux-arm64 user@server:/tmp/
+ssh user@server 'cd ~/stock/longbridge-hub && ./deploy/linux/deploy.sh --binary /tmp/longbridge-hub-linux-arm64 --update-service && rm -f /tmp/longbridge-hub-linux-arm64'
 ```
 
-The deploy script reuses Node.js 24 at `~/.local/opt/node24`, builds and tests the service, initializes `~/.config/longbridge-hub/hub.env` (binding `127.0.0.1` + Tailscale IPv4 with a generated `LB_HUB_API_TOKEN` on first run), installs `~/.config/systemd/user/longbridge-hub.service`, and verifies `http://127.0.0.1:44130/health`.
+### Building directly on the Linux host (if Go is installed)
+
+```bash
+./deploy/linux/deploy.sh --update-service
+```

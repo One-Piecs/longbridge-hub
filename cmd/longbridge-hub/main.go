@@ -1,0 +1,149 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"runtime"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/One-Piecs/longbridge-hub/internal/hub"
+)
+
+var (
+	version   = "dev"
+	commit    = "none"
+	buildDate = "unknown"
+)
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintf(os.Stderr, "[longbridge-hub] Fatal error: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	cmd := "serve"
+	rest := args
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		cmd = args[0]
+		rest = args[1:]
+	}
+
+	switch cmd {
+	case "version", "--version", "-v":
+		fmt.Printf("longbridge-hub %s (commit=%s built=%s %s/%s %s)\n", version, commit, buildDate, runtime.GOOS, runtime.GOARCH, runtime.Version())
+		return nil
+	case "help", "-h", "--help":
+		printUsage()
+		return nil
+	case "auth":
+		return runAuthCmd(rest)
+	case "serve":
+		return runServeCmd(rest)
+	default:
+		// Allow flags directly on default serve invocation if flag name isn't matched above.
+		printUsage()
+		return fmt.Errorf("unknown subcommand %q", cmd)
+	}
+}
+
+func printUsage() {
+	fmt.Println(`Usage:
+  longbridge-hub [serve] [--env-file <path>]
+  longbridge-hub auth    [--env-file <path>]
+  longbridge-hub version`)
+}
+
+func parseEnvFlag(name string, args []string) (string, error) {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	envFile := fs.String("env-file", "", "Optional path to hub.env file (does not override existing env vars)")
+	if err := fs.Parse(args); err != nil {
+		return "", err
+	}
+	return *envFile, nil
+}
+
+func loadRuntimeConfig(envFile string) (hub.HubConfig, error) {
+	if envFile != "" {
+		if err := hub.LoadEnvFile(envFile); err != nil {
+			return hub.HubConfig{}, fmt.Errorf("load env file %q: %w", envFile, err)
+		}
+	}
+	return hub.LoadConfig(os.Getenv)
+}
+
+func runAuthCmd(args []string) error {
+	envFile, err := parseEnvFlag("auth", args)
+	if err != nil {
+		return err
+	}
+	cfg, err := loadRuntimeConfig(envFile)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	return hub.RunAuth(ctx, cfg, os.Stdout)
+}
+
+func runServeCmd(args []string) error {
+	envFile, err := parseEnvFlag("serve", args)
+	if err != nil {
+		return err
+	}
+	cfg, err := loadRuntimeConfig(envFile)
+	if err != nil {
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	upstream := hub.NewLongbridgeUpstream(cfg)
+	meta := upstream.Init(ctx)
+
+	gateway := hub.NewMarketGateway(hub.MarketGatewayOptions{
+		Upstream: upstream,
+		Config:   cfg,
+	})
+	server := hub.NewHubServer(gateway, cfg)
+	addrs, err := server.Start()
+	if err != nil {
+		_ = upstream.Close()
+		return err
+	}
+
+	listening := make([]string, 0, len(addrs))
+	for _, a := range addrs {
+		listening = append(listening, fmt.Sprintf("http://%s:%d", a.Host, a.Port))
+	}
+	fmt.Printf("[longbridge-hub] Listening on %s\n", strings.Join(listening, ", "))
+	if meta.Ready {
+		var memberID int64
+		if meta.MemberID != nil {
+			memberID = *meta.MemberID
+		}
+		fmt.Printf("[longbridge-hub] Connected (%s) memberId=%d quoteLevel=%s packages=%d\n", meta.AuthMode, memberID, meta.QuoteLevel, len(meta.Packages))
+	} else {
+		fmt.Fprintf(os.Stderr, "[longbridge-hub] Started in degraded mode (%s): %s\n", meta.Status, meta.Reason)
+	}
+
+	<-ctx.Done()
+	fmt.Println("[longbridge-hub] Shutting down...")
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stopErr := server.Stop(shutdownCtx)
+	closeErr := upstream.Close()
+	if stopErr != nil {
+		return stopErr
+	}
+	return closeErr
+}

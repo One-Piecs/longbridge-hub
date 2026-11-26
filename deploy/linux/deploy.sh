@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
-# Deploy/update longbridge-hub on Linux with an isolated Node.js 24 runtime and a user-level systemd service.
+# Deploy/update longbridge-hub (Go single binary) on Linux with a user-level systemd service.
 set -euo pipefail
 
-NODE_VERSION="24.14.1"
-SHA256_ARM64="71e427e28b78846f201d4d5ecc30cb13d1508ca099ef3871889a1256c7d6f67e"
-SHA256_X64="84d38715d449447117d05c3e71acd78daa49d5b1bfa8aacf610303920c3322be"
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$root"
 
 port="${LB_HUB_PORT:-44130}"
-node_dir="${NODE_DIR:-$HOME/.local/opt/node24}"
 service_name="${SERVICE_NAME:-longbridge-hub}"
-force_ci=0
+install_bin="${INSTALL_BIN:-${root}/bin/longbridge-hub}"
+binary_src=""
 skip_tests=0
 update_service=0
 no_restart=0
@@ -19,37 +18,38 @@ usage() {
 Usage: ./deploy/linux/deploy.sh [options]
 
 Options:
-  --port <port>       Port override in initial hub.env (1024..65535, default: 44130)
-  --node-dir <dir>    Standalone Node.js 24 prefix/symlink (default: ~/.local/opt/node24)
-  --service <name>    systemd --user service name (default: longbridge-hub)
-  --ci                Force `npm ci`
-  --skip-tests        Skip `npm test`
-  --update-service    Overwrite existing ~/.config/systemd/user/<service>.service
-  --no-restart        Build and test only; skip systemd unit update and restart
-  -h, --help          Show this help message
+  --binary <path>       Install a prebuilt static Linux binary directly (no Go required on target)
+  --install-bin <path>  Destination executable path (default: <repo>/bin/longbridge-hub)
+  --port <port>         Port override in initial hub.env (1024..65535, default: 44130)
+  --service <name>      systemd --user service name (default: longbridge-hub)
+  --skip-tests          Skip `go test ./...` when building from source
+  --update-service      Overwrite existing ~/.config/systemd/user/<service>.service
+  --no-restart          Build/install only; skip systemd unit update and restart
+  -h, --help            Show this help message
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --binary)
+      [[ $# -ge 2 ]] || { echo "Missing value for --binary" >&2; exit 1; }
+      binary_src="$2"
+      shift 2
+      ;;
+    --install-bin)
+      [[ $# -ge 2 ]] || { echo "Missing value for --install-bin" >&2; exit 1; }
+      install_bin="$2"
+      shift 2
+      ;;
     --port)
       [[ $# -ge 2 ]] || { echo "Missing value for --port" >&2; exit 1; }
       port="$2"
-      shift 2
-      ;;
-    --node-dir)
-      [[ $# -ge 2 ]] || { echo "Missing value for --node-dir" >&2; exit 1; }
-      node_dir="$2"
       shift 2
       ;;
     --service)
       [[ $# -ge 2 ]] || { echo "Missing value for --service" >&2; exit 1; }
       service_name="$2"
       shift 2
-      ;;
-    --ci)
-      force_ci=1
-      shift
       ;;
     --skip-tests)
       skip_tests=1
@@ -85,98 +85,45 @@ if [[ "$(uname -s)" != "Linux" ]]; then
   exit 1
 fi
 
-case "$(uname -m)" in
-  aarch64|arm64)
-    target="linux-arm64"
-    expected_sha256="$SHA256_ARM64"
-    ;;
-  x86_64|amd64)
-    target="linux-x64"
-    expected_sha256="$SHA256_X64"
-    ;;
-  *)
-    echo "Unsupported Linux architecture: $(uname -m)" >&2
+mkdir -p "$(dirname "$install_bin")"
+
+if [[ -n "$binary_src" ]]; then
+  echo "[1/3] Installing prebuilt binary to ${install_bin}..."
+  [[ -f "$binary_src" ]] || { echo "Binary not found: $binary_src" >&2; exit 1; }
+  tmp_bin="${install_bin}.tmp.$$"
+  cp "$binary_src" "$tmp_bin"
+  chmod 755 "$tmp_bin"
+  mv -f "$tmp_bin" "$install_bin"
+else
+  echo "[1/3] Building static Go binary locally..."
+  command -v go >/dev/null 2>&1 || {
+    echo "Go toolchain not found on this host. Pass --binary <prebuilt-path> or install Go >= 1.24." >&2
     exit 1
-    ;;
-esac
-
-root="$(cd "$(dirname "$0")/../.." && pwd)"
-cd "$root"
-
-node_supports_24_14() {
-  local node_bin="$1/bin/node" npm_bin="$1/bin/npm"
-  [[ -x "$node_bin" && -x "$npm_bin" ]] || return 1
-  "$node_bin" -e '
-    const [maj, min, pat] = process.versions.node.split(".").map(Number);
-    process.exit(maj > 24 || (maj === 24 && (min > 14 || (min === 14 && pat >= 1))) ? 0 : 1);
-  ' >/dev/null 2>&1
-}
-
-tmp_dir=""
-cleanup() {
-  if [[ -n "$tmp_dir" ]]; then
-    rm -rf "$tmp_dir"
+  }
+  if [[ "$skip_tests" -eq 0 ]]; then
+    echo "Running go test ./..."
+    go test -count=1 ./...
+  else
+    echo "Skipping tests (--skip-tests)"
   fi
-}
-trap cleanup EXIT
-
-echo "[1/5] Checking standalone Node.js runtime (${target})..."
-if node_supports_24_14 "$node_dir"; then
-  echo "Reusing standalone Node $("$node_dir/bin/node" -v) at $node_dir"
-else
-  for cmd in curl tar xz sha256sum; do
-    command -v "$cmd" >/dev/null 2>&1 || { echo "Missing required command: $cmd" >&2; exit 1; }
-  done
-  if [[ -e "$node_dir" && ! -L "$node_dir" ]]; then
-    echo "Refusing to replace non-symlink directory $node_dir; remove or pass a different --node-dir." >&2
-    exit 1
-  fi
-  node_parent="$(dirname "$node_dir")"
-  extract_dir="${node_parent}/node-v${NODE_VERSION}-${target}"
-  mkdir -p "$node_parent"
-  if ! node_supports_24_14 "$extract_dir"; then
-    tmp_dir="$(mktemp -d)"
-    archive_name="node-v${NODE_VERSION}-${target}.tar.xz"
-    archive_url="https://nodejs.org/dist/v${NODE_VERSION}/${archive_name}"
-    echo "Downloading ${archive_url}..."
-    curl -fsSL "$archive_url" -o "${tmp_dir}/${archive_name}"
-    echo "${expected_sha256}  ${tmp_dir}/${archive_name}" | sha256sum -c -
-    tar -xJf "${tmp_dir}/${archive_name}" -C "$node_parent"
-  fi
-  ln -sfn "$extract_dir" "$node_dir"
-  echo "Installed standalone Node $("$node_dir/bin/node" -v) at $node_dir"
+  version="$(git describe --tags --always --dirty 2>/dev/null || echo dev)"
+  commit="$(git rev-parse --short HEAD 2>/dev/null || echo none)"
+  build_date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  ldflags="-s -w -X main.version=${version} -X main.commit=${commit} -X main.buildDate=${build_date}"
+  tmp_bin="${install_bin}.tmp.$$"
+  CGO_ENABLED=0 go build -trimpath -ldflags="$ldflags" -o "$tmp_bin" ./cmd/longbridge-hub
+  chmod 755 "$tmp_bin"
+  mv -f "$tmp_bin" "$install_bin"
 fi
 
-export PATH="$node_dir/bin:$PATH"
-
-echo "[2/5] Installing dependencies if needed..."
-lock_file="package-lock.json"
-stamp_file="node_modules/.deploy-lock.sha256"
-lock_hash="$(sha256sum "$lock_file" | awk '{print $1}')"
-current_hash="$(cat "$stamp_file" 2>/dev/null || true)"
-if [[ "$force_ci" -eq 1 || ! -d "node_modules" || "$current_hash" != "$lock_hash" ]]; then
-  npm ci
-  printf '%s\n' "$lock_hash" > "$stamp_file"
-else
-  echo "package-lock.json unchanged; skipping npm ci"
-fi
-
-echo "[3/5] Building TypeScript output..."
-npm run build
-
-if [[ "$skip_tests" -eq 0 ]]; then
-  echo "[4/5] Running test suite..."
-  npm test
-else
-  echo "[4/5] Skipping tests (--skip-tests)"
-fi
+echo "Installed $("$install_bin" version)"
 
 if [[ "$no_restart" -eq 1 ]]; then
-  echo "[5/5] Skipping systemd update/restart (--no-restart)"
+  echo "[2/3] Skipping systemd update/restart (--no-restart)"
   exit 0
 fi
 
-echo "[5/5] Configuring and restarting systemd --user service (${service_name}.service)..."
+echo "[2/3] Configuring hub.env and restarting ${service_name}.service..."
 for cmd in systemctl curl; do
   command -v "$cmd" >/dev/null 2>&1 || { echo "Missing required command: $cmd" >&2; exit 1; }
 done
@@ -185,6 +132,14 @@ config_dir="$HOME/.config/longbridge-hub"
 env_file="${config_dir}/hub.env"
 mkdir -p "$config_dir"
 chmod 700 "$config_dir"
+
+gen_hex_token() {
+  if command -v openssl >/dev/null 2>&1; then
+    openssl rand -hex 32
+  else
+    head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'
+  fi
+}
 
 if [[ ! -f "$env_file" ]]; then
   tailscale_ip=""
@@ -195,7 +150,7 @@ if [[ ! -f "$env_file" ]]; then
   if [[ -n "$tailscale_ip" ]]; then
     hosts="127.0.0.1,${tailscale_ip}"
   fi
-  api_token="$("$node_dir/bin/node" -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))")"
+  api_token="$(gen_hex_token)"
   umask 077
   cat > "$env_file" <<EOF
 LB_HUB_HOSTS=${hosts}
@@ -235,10 +190,9 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=${root}
-Environment=PATH=${node_dir}/bin:/usr/local/bin:/usr/bin:/bin
-Environment=NODE_ENV=production
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
 EnvironmentFile=${env_file}
-ExecStart=${node_dir}/bin/node ${root}/dist/src/index.js
+ExecStart=${install_bin} serve
 Restart=always
 RestartSec=5
 KillSignal=SIGTERM
@@ -263,6 +217,7 @@ if command -v loginctl >/dev/null 2>&1; then
   fi
 fi
 
+echo "[3/3] Verifying health endpoint on http://127.0.0.1:${port}/health..."
 health_json=""
 for _ in $(seq 1 20); do
   if health_json="$(curl -fsS --max-time 2 "http://127.0.0.1:${port}/health" 2>/dev/null)"; then
@@ -277,14 +232,23 @@ if [[ -z "$health_json" ]]; then
   exit 1
 fi
 
-"$node_dir/bin/node" -e '
-  const health = JSON.parse(process.argv[1]);
-  if (health.status !== "ok" && health.status !== "auth_required") {
-    throw new Error(`Unexpected health status: ${JSON.stringify(health)}`);
+if command -v python3 >/dev/null 2>&1; then
+  python3 -c '
+import json, sys
+health = json.loads(sys.argv[1])
+status = health.get("status")
+if status not in ("ok", "auth_required"):
+    raise SystemExit(f"Unexpected health status: {json.dumps(health)}")
+auth_mode = (health.get("upstream") or {}).get("authMode")
+print(f"Health status={status} authMode={auth_mode} uptimeSec={health.get(\"uptimeSec\")}")
+if status == "auth_required":
+    print("NOTICE: Upstream Longbridge OAuth/API key authorization is not completed yet.")
+    print("Run: " + sys.argv[2] + " auth && systemctl --user restart " + sys.argv[3] + ".service")
+' "$health_json" "$install_bin" "$service_name"
+else
+  echo "$health_json" | grep -qE '"status":"(ok|auth_required)"' || {
+    echo "Unexpected health response: $health_json" >&2
+    exit 1
   }
-  console.log(`Health status=${health.status} authMode=${health.upstream?.authMode} uptimeSec=${health.uptimeSec}`);
-  if (health.status === "auth_required") {
-    console.log("NOTICE: Upstream Longbridge OAuth/API key authorization is not completed yet.");
-    console.log("Run: npm run auth && systemctl --user restart longbridge-hub.service");
-  }
-' "$health_json"
+  echo "Health verified: $health_json"
+fi
