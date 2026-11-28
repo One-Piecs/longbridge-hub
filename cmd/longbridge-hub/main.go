@@ -75,7 +75,14 @@ func loadRuntimeConfig(envFile string) (hub.HubConfig, error) {
 			return hub.HubConfig{}, fmt.Errorf("load env file %q: %w", envFile, err)
 		}
 	}
-	return hub.LoadConfig(os.Getenv)
+	cfg, err := hub.LoadConfig(os.Getenv)
+	if err != nil {
+		return hub.HubConfig{}, err
+	}
+	if err := hub.ApplyUpstreamProxyProcessWide(cfg.UpstreamProxy); err != nil {
+		return hub.HubConfig{}, err
+	}
+	return cfg, nil
 }
 
 func runAuthCmd(args []string) error {
@@ -90,6 +97,9 @@ func runAuthCmd(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	if cfg.UpstreamProxy != "" {
+		fmt.Printf("[longbridge-hub:auth] Using upstream proxy: %s\n", hub.RedactProxyURL(cfg.UpstreamProxy))
+	}
 	return hub.RunAuth(ctx, cfg, os.Stdout)
 }
 
@@ -123,6 +133,9 @@ func runServeCmd(args []string) error {
 	listening := make([]string, 0, len(addrs))
 	for _, a := range addrs {
 		listening = append(listening, fmt.Sprintf("http://%s:%d", a.Host, a.Port))
+	}
+	if cfg.UpstreamProxy != "" {
+		fmt.Printf("[longbridge-hub] Using upstream proxy: %s\n", hub.RedactProxyURL(cfg.UpstreamProxy))
 	}
 	fmt.Printf("[longbridge-hub] Listening on %s\n", strings.Join(listening, ", "))
 	if meta.Ready {

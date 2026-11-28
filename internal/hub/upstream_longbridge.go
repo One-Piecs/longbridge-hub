@@ -199,7 +199,7 @@ func (u *LongbridgeUpstream) Init(ctx context.Context) UpstreamMeta {
 		return meta
 	}
 
-	o, err := buildOAuthNonInteractive(ctx, clientID, u.config.OAuthCallbackPort)
+	o, err := buildOAuthNonInteractive(ctx, clientID, u.config.OAuthCallbackPort, u.config.UpstreamProxy)
 	if err != nil {
 		if hubErr, ok := errors.AsType[*HubError](err); ok && hubErr.Code == "AUTH_REQUIRED" {
 			u.setDegraded("oauth", "auth_required", hubErr.Message)
@@ -224,7 +224,7 @@ func (u *LongbridgeUpstream) InitWithOAuth(ctx context.Context, o *oauth.OAuth) 
 	return u.connectWithConfig(ctx, "oauth", sdkCfg)
 }
 
-func buildOAuthNonInteractive(ctx context.Context, clientID string, callbackPort int) (*oauth.OAuth, error) {
+func buildOAuthNonInteractive(ctx context.Context, clientID string, callbackPort int, upstreamProxy string) (*oauth.OAuth, error) {
 	buildCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
@@ -236,7 +236,7 @@ func buildOAuthNonInteractive(ctx context.Context, clientID string, callbackPort
 			cancel()
 		})
 
-	if err := o.Build(buildCtx); err != nil {
+	if err := o.Build(WithOAuthHTTPClient(buildCtx, upstreamProxy)); err != nil {
 		if authURL != "" {
 			return nil, NewHubError(503, "AUTH_REQUIRED", fmt.Sprintf(`OAuth token missing or expired (%s); run "longbridge-hub auth" to authorize`, authURL))
 		}
@@ -258,6 +258,13 @@ func (u *LongbridgeUpstream) buildSDKConfig(o *oauth.OAuth, appKey, appSecret, a
 	sdkCfg, err := lbconfig.New(opts...)
 	if err != nil {
 		return nil, err
+	}
+	if u.config.UpstreamProxy != "" {
+		httpCli, err := NewUpstreamHTTPClient(u.config.UpstreamProxy, cmp.Or(sdkCfg.HTTPTimeout, 15*time.Second))
+		if err != nil {
+			return nil, err
+		}
+		sdkCfg.Client = httpCli
 	}
 	sdkCfg.EnableOvernight = true
 	sdkCfg.QuoteTransport = "ws"

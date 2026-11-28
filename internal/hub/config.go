@@ -2,6 +2,7 @@ package hub
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -35,6 +36,7 @@ type HubConfig struct {
 	AccessToken         string
 	PushCandlestickMode string // realtime | confirmed
 	Language            string // zh-CN | zh-HK | en
+	UpstreamProxy       string // optional socks5/socks5h/http/https proxy URL
 }
 
 // ResolveOAuthTokenPath returns the standard Longbridge OpenAPI OAuth token path.
@@ -206,6 +208,13 @@ func LoadConfig(lookupEnv func(string) string) (HubConfig, error) {
 	if err != nil {
 		return HubConfig{}, err
 	}
+	upstreamProxy, err := NormalizeUpstreamProxy(cmp.Or(
+		strings.TrimSpace(lookupEnv("LB_HUB_SOCKS5_PROXY")),
+		strings.TrimSpace(lookupEnv("LB_HUB_UPSTREAM_PROXY")),
+	))
+	if err != nil {
+		return HubConfig{}, err
+	}
 
 	return HubConfig{
 		Hosts:               parseHosts(lookupEnv("LB_HUB_HOSTS")),
@@ -228,6 +237,7 @@ func LoadConfig(lookupEnv func(string) string) (HubConfig, error) {
 		AccessToken:         strings.TrimSpace(lookupEnv("LONGBRIDGE_ACCESS_TOKEN")),
 		PushCandlestickMode: pushCandlestickMode,
 		Language:            language,
+		UpstreamProxy:       upstreamProxy,
 	}, nil
 }
 

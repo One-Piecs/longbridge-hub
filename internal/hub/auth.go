@@ -26,7 +26,7 @@ func oauthBaseEndpoint() string {
 }
 
 // RegisterOAuthClient registers a public PKCE OAuth 2.0 client with Longbridge OpenAPI.
-func RegisterOAuthClient(ctx context.Context, callbackPort int) (string, error) {
+func RegisterOAuthClient(ctx context.Context, callbackPort int, upstreamProxy string) (string, error) {
 	hostname, err := os.Hostname()
 	if err != nil || hostname == "" {
 		hostname = "localhost"
@@ -47,7 +47,10 @@ func RegisterOAuthClient(ctx context.Context, callbackPort int) (string, error) 
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	client := &http.Client{Timeout: 30 * time.Second}
+	client, err := NewUpstreamHTTPClient(upstreamProxy, 30*time.Second)
+	if err != nil {
+		return "", err
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
@@ -80,7 +83,7 @@ func RunAuth(ctx context.Context, cfg HubConfig, out io.Writer) error {
 	clientID := cfg.OAuthClientID
 	if clientID == "" {
 		fmt.Fprintf(out, "[longbridge-hub:auth] Registering new OAuth 2.0 client (callback port %d)...\n", cfg.OAuthCallbackPort)
-		registered, err := RegisterOAuthClient(ctx, cfg.OAuthCallbackPort)
+		registered, err := RegisterOAuthClient(ctx, cfg.OAuthCallbackPort, cfg.UpstreamProxy)
 		if err != nil {
 			return err
 		}
@@ -118,7 +121,7 @@ func RunAuth(ctx context.Context, cfg HubConfig, out io.Writer) error {
 			}
 		})
 
-	if err := o.Build(ctx); err != nil {
+	if err := o.Build(WithOAuthHTTPClient(ctx, cfg.UpstreamProxy)); err != nil {
 		return err
 	}
 
