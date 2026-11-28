@@ -13,15 +13,16 @@ import (
 )
 
 // NormalizeUpstreamProxy validates and normalizes an upstream proxy URL.
-// Bare host:port values default to the socks5h:// scheme so DNS resolution
-// happens on the proxy side.
+// Bare host:port values and socks5h:// are normalized to socks5:// (Go's
+// net/http and gorilla/websocket SOCKS5 dialers resolve hostnames remotely on
+// the proxy, and gorilla/websocket only recognizes the "socks5" scheme).
 func NormalizeUpstreamProxy(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return "", nil
 	}
 	if !strings.Contains(trimmed, "://") {
-		trimmed = "socks5h://" + trimmed
+		trimmed = "socks5://" + trimmed
 	}
 	parsed, err := url.Parse(trimmed)
 	if err != nil {
@@ -29,7 +30,9 @@ func NormalizeUpstreamProxy(raw string) (string, error) {
 	}
 	scheme := strings.ToLower(parsed.Scheme)
 	switch scheme {
-	case "socks5", "socks5h", "http", "https":
+	case "socks5", "socks5h":
+		scheme = "socks5"
+	case "http", "https":
 	default:
 		return "", fmt.Errorf("unsupported proxy scheme %q (use socks5, socks5h, http, or https)", parsed.Scheme)
 	}

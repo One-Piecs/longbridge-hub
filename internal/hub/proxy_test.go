@@ -28,9 +28,9 @@ func TestLoadConfigUpstreamProxy(t *testing.T) {
 			want: "",
 		},
 		{
-			name: "socks5h explicit",
+			name: "socks5h explicit normalized to socks5",
 			env:  map[string]string{"LB_HUB_SOCKS5_PROXY": "socks5h://127.0.0.1:1080"},
-			want: "socks5h://127.0.0.1:1080",
+			want: "socks5://127.0.0.1:1080",
 		},
 		{
 			name: "socks5 with credentials",
@@ -38,14 +38,14 @@ func TestLoadConfigUpstreamProxy(t *testing.T) {
 			want: "socks5://alice:secret@100.64.0.2:1080",
 		},
 		{
-			name: "bare host port defaults to socks5h",
+			name: "bare host port defaults to socks5",
 			env:  map[string]string{"LB_HUB_SOCKS5_PROXY": "127.0.0.1:1080"},
-			want: "socks5h://127.0.0.1:1080",
+			want: "socks5://127.0.0.1:1080",
 		},
 		{
 			name: "fallback to LB_HUB_UPSTREAM_PROXY",
 			env:  map[string]string{"LB_HUB_UPSTREAM_PROXY": "socks5h://10.0.0.1:1080"},
-			want: "socks5h://10.0.0.1:1080",
+			want: "socks5://10.0.0.1:1080",
 		},
 		{
 			name: "primary overrides fallback",
@@ -53,7 +53,7 @@ func TestLoadConfigUpstreamProxy(t *testing.T) {
 				"LB_HUB_SOCKS5_PROXY":   "socks5h://10.0.0.2:1080",
 				"LB_HUB_UPSTREAM_PROXY": "socks5h://10.0.0.1:1080",
 			},
-			want: "socks5h://10.0.0.2:1080",
+			want: "socks5://10.0.0.2:1080",
 		},
 		{
 			name:    "unsupported scheme",
@@ -97,7 +97,7 @@ func TestRedactProxyURL(t *testing.T) {
 }
 
 func TestWithOAuthHTTPClient(t *testing.T) {
-	ctx := WithOAuthHTTPClient(t.Context(), "socks5h://127.0.0.1:1080")
+	ctx := WithOAuthHTTPClient(t.Context(), "socks5://127.0.0.1:1080")
 	cli, ok := ctx.Value(oauth2.HTTPClient).(*http.Client)
 	if !ok || cli == nil {
 		t.Fatalf("expected *http.Client in context")
@@ -108,7 +108,7 @@ func TestWithOAuthHTTPClient(t *testing.T) {
 	}
 	req, _ := http.NewRequest(http.MethodGet, "https://openapi.longbridge.com/oauth2/token", nil)
 	proxyURL, err := tr.Proxy(req)
-	if err != nil || proxyURL == nil || proxyURL.String() != "socks5h://127.0.0.1:1080" {
+	if err != nil || proxyURL == nil || proxyURL.String() != "socks5://127.0.0.1:1080" {
 		t.Fatalf("unexpected proxy resolution: url=%v err=%v", proxyURL, err)
 	}
 }
@@ -136,7 +136,7 @@ func TestNewUpstreamHTTPClientRoutesThroughSOCKS5(t *testing.T) {
 		}
 	}()
 
-	cli, err := NewUpstreamHTTPClient("socks5h://"+ln.Addr().String(), 5*time.Second)
+	cli, err := NewUpstreamHTTPClient("socks5://"+ln.Addr().String(), 5*time.Second)
 	if err != nil {
 		t.Fatalf("NewUpstreamHTTPClient: %v", err)
 	}
