@@ -36,7 +36,8 @@ type HubConfig struct {
 	AccessToken         string
 	PushCandlestickMode string // realtime | confirmed
 	Language            string // zh-CN | zh-HK | en
-	UpstreamProxy       string // optional socks5/socks5h/http/https proxy URL
+	Region              string // "" | global | cn
+	UpstreamProxy       string // optional socks5/http/https proxy URL
 }
 
 // ResolveOAuthTokenPath returns the standard Longbridge OpenAPI OAuth token path.
@@ -208,6 +209,15 @@ func LoadConfig(lookupEnv func(string) string) (HubConfig, error) {
 	if err != nil {
 		return HubConfig{}, err
 	}
+	regionRaw := strings.ToLower(strings.TrimSpace(cmp.Or(
+		lookupEnv("LB_HUB_REGION"),
+		lookupEnv("LONGBRIDGE_REGION"),
+		lookupEnv("LONGPORT_REGION"),
+	)))
+	if regionRaw != "" && regionRaw != "global" && regionRaw != "cn" {
+		return HubConfig{}, fmt.Errorf("invalid LB_HUB_REGION=%q (use global or cn)", regionRaw)
+	}
+
 	upstreamProxy, err := NormalizeUpstreamProxy(cmp.Or(
 		strings.TrimSpace(lookupEnv("LB_HUB_SOCKS5_PROXY")),
 		strings.TrimSpace(lookupEnv("LB_HUB_UPSTREAM_PROXY")),
@@ -237,6 +247,7 @@ func LoadConfig(lookupEnv func(string) string) (HubConfig, error) {
 		AccessToken:         strings.TrimSpace(lookupEnv("LONGBRIDGE_ACCESS_TOKEN")),
 		PushCandlestickMode: pushCandlestickMode,
 		Language:            language,
+		Region:              regionRaw,
 		UpstreamProxy:       upstreamProxy,
 	}, nil
 }

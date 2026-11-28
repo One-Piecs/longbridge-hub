@@ -18,15 +18,27 @@ const (
 	oauthRegisterPath = "/oauth2/register"
 )
 
-func oauthBaseEndpoint() string {
+func oauthBaseEndpoint(region string) string {
 	if os.Getenv("LONGBRIDGE_ENV") == "staging" {
 		return "https://openapi-global.longbridge.xyz"
+	}
+	if region == "cn" {
+		return "https://openapi.longbridge.cn"
 	}
 	return "https://openapi.longbridge.com"
 }
 
+func newOAuthClient(clientID string, callbackPort int, region string) *oauth.OAuth {
+	if os.Getenv("LONGBRIDGE_ENV") != "staging" && region == "cn" {
+		return oauth.NewWithBaseURL(clientID, "https://openapi.longbridge.cn").
+			WithCallbackPort(callbackPort)
+	}
+	return oauth.New(clientID).
+		WithCallbackPort(callbackPort)
+}
+
 // RegisterOAuthClient registers a public PKCE OAuth 2.0 client with Longbridge OpenAPI.
-func RegisterOAuthClient(ctx context.Context, callbackPort int, upstreamProxy string) (string, error) {
+func RegisterOAuthClient(ctx context.Context, callbackPort int, region, upstreamProxy string) (string, error) {
 	hostname, err := os.Hostname()
 	if err != nil || hostname == "" {
 		hostname = "localhost"
@@ -41,7 +53,7 @@ func RegisterOAuthClient(ctx context.Context, callbackPort int, upstreamProxy st
 		return "", err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, oauthBaseEndpoint()+oauthRegisterPath, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, oauthBaseEndpoint(region)+oauthRegisterPath, bytes.NewReader(body))
 	if err != nil {
 		return "", err
 	}
@@ -83,7 +95,7 @@ func RunAuth(ctx context.Context, cfg HubConfig, out io.Writer) error {
 	clientID := cfg.OAuthClientID
 	if clientID == "" {
 		fmt.Fprintf(out, "[longbridge-hub:auth] Registering new OAuth 2.0 client (callback port %d)...\n", cfg.OAuthCallbackPort)
-		registered, err := RegisterOAuthClient(ctx, cfg.OAuthCallbackPort, cfg.UpstreamProxy)
+		registered, err := RegisterOAuthClient(ctx, cfg.OAuthCallbackPort, cfg.Region, cfg.UpstreamProxy)
 		if err != nil {
 			return err
 		}
@@ -96,8 +108,7 @@ func RunAuth(ctx context.Context, cfg HubConfig, out io.Writer) error {
 		fmt.Fprintf(out, "[longbridge-hub:auth] Using existing OAuth client_id=%s\n", clientID)
 	}
 
-	o := oauth.New(clientID).
-		WithCallbackPort(cfg.OAuthCallbackPort).
+	o := newOAuthClient(clientID, cfg.OAuthCallbackPort, cfg.Region).
 		OnOpenURL(func(authURL string) {
 			fmt.Fprintln(out)
 			fmt.Fprintln(out, "=== Open this URL in your browser to authorize longbridge-hub ===")

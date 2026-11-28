@@ -93,10 +93,11 @@ Set `LB_HUB_AUTH_MODE=apikey` along with `LONGBRIDGE_APP_KEY`, `LONGBRIDGE_APP_S
 
 ### Optional: Upstream SOCKS5 Proxy (Mainland China CN Real-Time Egress)
 
-To route all Longbridge upstream traffic (REST API, OAuth, and Quote WebSocket) through a SOCKS5 proxy—for example, to obtain CN A-share real-time quotes (`CN_L1_ChinaMainland_EL`) from an overseas host via a Mainland China Tailscale/SOCKS5 node—set `LB_HUB_SOCKS5_PROXY` in `~/.config/longbridge-hub/hub.env`:
+To route all Longbridge upstream traffic (REST API, OAuth, and Quote WebSocket) through a SOCKS5 proxy—for example, to obtain CN A-share real-time quotes (`CN_L1_ChinaMainland_EL`) from an overseas host via a Mainland China Tailscale/SOCKS5 node—set `LB_HUB_SOCKS5_PROXY` (and `LB_HUB_REGION=cn` for Mainland China `*.longbridge.cn` endpoints) in `~/.config/longbridge-hub/hub.env`:
 
 ```ini
-LB_HUB_SOCKS5_PROXY=socks5h://100.x.x.x:1080
+LB_HUB_REGION=cn
+LB_HUB_SOCKS5_PROXY=socks5://100.x.x.x:1080
 ```
 
 Bare `host:port` values default to `socks5h://` (remote DNS resolution). Credentials (`socks5h://user:pass@host:port`) are supported and automatically redacted from startup logs.

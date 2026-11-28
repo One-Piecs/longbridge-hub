@@ -199,7 +199,7 @@ func (u *LongbridgeUpstream) Init(ctx context.Context) UpstreamMeta {
 		return meta
 	}
 
-	o, err := buildOAuthNonInteractive(ctx, clientID, u.config.OAuthCallbackPort, u.config.UpstreamProxy)
+	o, err := buildOAuthNonInteractive(ctx, clientID, u.config.OAuthCallbackPort, u.config.Region, u.config.UpstreamProxy)
 	if err != nil {
 		if hubErr, ok := errors.AsType[*HubError](err); ok && hubErr.Code == "AUTH_REQUIRED" {
 			u.setDegraded("oauth", "auth_required", hubErr.Message)
@@ -224,13 +224,12 @@ func (u *LongbridgeUpstream) InitWithOAuth(ctx context.Context, o *oauth.OAuth) 
 	return u.connectWithConfig(ctx, "oauth", sdkCfg)
 }
 
-func buildOAuthNonInteractive(ctx context.Context, clientID string, callbackPort int, upstreamProxy string) (*oauth.OAuth, error) {
+func buildOAuthNonInteractive(ctx context.Context, clientID string, callbackPort int, region, upstreamProxy string) (*oauth.OAuth, error) {
 	buildCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
 	var authURL string
-	o := oauth.New(clientID).
-		WithCallbackPort(callbackPort).
+	o := newOAuthClient(clientID, callbackPort, region).
 		OnOpenURL(func(url string) {
 			authURL = url
 			cancel()
@@ -258,6 +257,10 @@ func (u *LongbridgeUpstream) buildSDKConfig(o *oauth.OAuth, appKey, appSecret, a
 	sdkCfg, err := lbconfig.New(opts...)
 	if err != nil {
 		return nil, err
+	}
+	if u.config.Region == "cn" && !lbconfig.IsStaging() {
+		sdkCfg.HttpURL = cmp.Or(os.Getenv("LONGBRIDGE_HTTP_URL"), os.Getenv("LONGPORT_HTTP_URL"), "https://openapi.longbridge.cn")
+		sdkCfg.QuoteUrl = cmp.Or(os.Getenv("LONGBRIDGE_QUOTE_URL"), os.Getenv("LONGPORT_QUOTE_URL"), "wss://openapi-quote.longbridge.cn/v2")
 	}
 	if u.config.UpstreamProxy != "" {
 		httpCli, err := NewUpstreamHTTPClient(u.config.UpstreamProxy, cmp.Or(sdkCfg.HTTPTimeout, 15*time.Second))

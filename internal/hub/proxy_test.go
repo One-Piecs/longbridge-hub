@@ -86,6 +86,30 @@ func TestLoadConfigUpstreamProxy(t *testing.T) {
 	}
 }
 
+func TestLoadConfigRegion(t *testing.T) {
+	cfg, err := LoadConfig(func(k string) string {
+		if k == "LB_HUB_REGION" {
+			return "CN"
+		}
+		return ""
+	})
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if cfg.Region != "cn" {
+		t.Fatalf("got Region=%q, want cn", cfg.Region)
+	}
+
+	if _, err := LoadConfig(func(k string) string {
+		if k == "LB_HUB_REGION" {
+			return "mars"
+		}
+		return ""
+	}); err == nil {
+		t.Fatalf("expected error for invalid LB_HUB_REGION")
+	}
+}
+
 func TestRedactProxyURL(t *testing.T) {
 	got := RedactProxyURL("socks5h://alice:supersecret@100.64.0.2:1080")
 	if strings.Contains(got, "supersecret") {
