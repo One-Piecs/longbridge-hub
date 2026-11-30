@@ -3,7 +3,9 @@ package hub
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
+	"os"
 	"sync"
 	"time"
 )
@@ -320,7 +322,17 @@ func (l *PriorityRateLimiter) pumpLocked() {
 }
 
 func (l *PriorityRateLimiter) runTask(task *queuedTask) {
-	val, err := task.fn(task.ctx)
+	var val any
+	var err error
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				fmt.Fprintf(os.Stderr, "[longbridge-hub] rate limiter task %q panicked: %v\n", task.label, r)
+				err = NewHubError(500, "INTERNAL_PANIC", fmt.Sprintf("task %s panicked: %v", task.label, r))
+			}
+		}()
+		val, err = task.fn(task.ctx)
+	}()
 
 	l.mu.Lock()
 	l.inFlight--

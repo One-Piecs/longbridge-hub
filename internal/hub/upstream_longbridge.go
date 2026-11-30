@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	lb "github.com/longbridge/openapi-go"
@@ -94,17 +95,38 @@ var tradeStatusLabels = map[quotev1.TradeStatus]string{
 	quotev1.TradeStatus_SUSPEND_TRADE:        "Suspend",
 }
 
-type silentWarnLogger struct{}
+type silentWarnLogger struct {
+	lastErrUnix atomic.Int64
+}
 
-func (silentWarnLogger) SetLevel(string)                {}
-func (silentWarnLogger) Info(string)                    {}
-func (silentWarnLogger) Infof(string, ...any)           {}
-func (silentWarnLogger) Debug(string)                   {}
-func (silentWarnLogger) Debugf(string, ...any)          {}
-func (silentWarnLogger) Warn(msg string)                {}
-func (silentWarnLogger) Warnf(msg string, args ...any)  {}
-func (silentWarnLogger) Error(msg string)               {}
-func (silentWarnLogger) Errorf(msg string, args ...any) {}
+func (*silentWarnLogger) SetLevel(string)        {}
+func (*silentWarnLogger) Info(string)            {}
+func (*silentWarnLogger) Infof(string, ...any)   {}
+func (*silentWarnLogger) Debug(string)           {}
+func (*silentWarnLogger) Debugf(string, ...any)  {}
+func (*silentWarnLogger) Warn(string)            {}
+func (*silentWarnLogger) Warnf(string, ...any)   {}
+
+func (l *silentWarnLogger) shouldLogError() bool {
+	now := time.Now().Unix()
+	prev := l.lastErrUnix.Load()
+	if now-prev < 10 {
+		return false
+	}
+	return l.lastErrUnix.CompareAndSwap(prev, now)
+}
+
+func (l *silentWarnLogger) Error(msg string) {
+	if l.shouldLogError() {
+		fmt.Fprintf(os.Stderr, "[longbridge-hub] sdk error: %s\n", msg)
+	}
+}
+
+func (l *silentWarnLogger) Errorf(msg string, args ...any) {
+	if l.shouldLogError() {
+		fmt.Fprintf(os.Stderr, "[longbridge-hub] sdk error: %s\n", fmt.Sprintf(msg, args...))
+	}
+}
 
 type pushQuoteState struct {
 	lastDone string
@@ -133,9 +155,10 @@ type LongbridgeUpstream struct {
 	authStatus string
 	authReason string
 	listeners  UpstreamListeners
-	cachedMeta *UpstreamMeta
-	metaExp    time.Time
-	closed     bool
+	cachedMeta       *UpstreamMeta
+	metaExp          time.Time
+	closed           bool
+	lastPanicLogUnix atomic.Int64
 
 	subMu         sync.Mutex
 	directSubs    map[string]map[SubscribeChannel]bool
@@ -295,7 +318,7 @@ func (u *LongbridgeUpstream) connectWithConfig(ctx context.Context, authMode str
 	dialTimeout := cmp.Or(sdkCfg.Timeout, 10*time.Second)
 
 	cl := lbclient.New(
-		lbclient.WithLogger(silentWarnLogger{}),
+		lbclient.WithLogger(&silentWarnLogger{}),
 		lbclient.WithConnectMetadata(map[string]string{"need_over_night_quote": "true"}),
 	)
 
@@ -436,7 +459,16 @@ func (u *LongbridgeUpstream) requireClient() (lbclient.Client, string, error) {
 	return cl, authMode, nil
 }
 
-func (u *LongbridgeUpstream) wsDo(ctx context.Context, cmd quotev1.Command, req proto.Message, resp proto.Message) error {
+func (u *LongbridgeUpstream) logWSDoPanic(cmd quotev1.Command, r any) {
+	now := time.Now().Unix()
+	prev := u.lastPanicLogUnix.Load()
+	if now-prev < 10 || !u.lastPanicLogUnix.CompareAndSwap(prev, now) {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "[longbridge-hub] recovered wsDo panic (%s): %v\n", cmd.String(), r)
+}
+
+func (u *LongbridgeUpstream) wsDo(ctx context.Context, cmd quotev1.Command, req proto.Message, resp proto.Message) (err error) {
 	cl, _, err := u.requireClient()
 	if err != nil {
 		return err
@@ -444,6 +476,12 @@ func (u *LongbridgeUpstream) wsDo(ctx context.Context, cmd quotev1.Command, req 
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	defer func() {
+		if r := recover(); r != nil {
+			u.logWSDoPanic(cmd, r)
+			err = NewHubError(503, "UPSTREAM_UNAVAILABLE", fmt.Sprintf("upstream quote websocket reconnecting (%s)", cmd.String()))
+		}
+	}()
 	pkt, err := cl.Do(ctx, &lbclient.Request{
 		Cmd:  uint32(cmd),
 		Body: req,

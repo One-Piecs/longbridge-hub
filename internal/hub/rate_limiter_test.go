@@ -170,3 +170,36 @@ func TestPriorityRateLimiterQueueOverflowAnd301606Backoff(t *testing.T) {
 		t.Fatalf("BackoffUntil = %d, expected > %d", stats.BackoffUntil, fakeNow.UnixMilli())
 	}
 }
+
+func TestPriorityRateLimiterRecoversTaskPanic(t *testing.T) {
+	limiter := NewPriorityRateLimiter(RateLimiterOptions{
+		RatePerSec:    100,
+		Burst:         10,
+		MaxConcurrent: 1,
+		MaxQueueSize:  4,
+	})
+	defer limiter.Close()
+
+	_, err := limiter.Do(t.Context(), PriorityHigh, "panicking-task", func(context.Context) (any, error) {
+		var p *int
+		_ = *p
+		return nil, nil
+	})
+	hubErr, ok := errors.AsType[*HubError](err)
+	if !ok || hubErr.Status != 500 || hubErr.Code != "INTERNAL_PANIC" {
+		t.Fatalf("expected 500 INTERNAL_PANIC HubError, got %v", err)
+	}
+	if got := limiter.Stats().InFlight; got != 0 {
+		t.Fatalf("InFlight after panic = %d, want 0", got)
+	}
+
+	val, err := limiter.Do(t.Context(), PriorityHigh, "healthy-task", func(context.Context) (any, error) {
+		return "ok", nil
+	})
+	if err != nil {
+		t.Fatalf("subsequent task failed after panic: %v", err)
+	}
+	if val != "ok" {
+		t.Fatalf("subsequent task value = %v, want ok", val)
+	}
+}
