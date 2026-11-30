@@ -148,17 +148,18 @@ type incomingPush struct {
 type LongbridgeUpstream struct {
 	config HubConfig
 
-	mu         sync.RWMutex
-	client     lbclient.Client
-	httpClient *lbhttp.Client
-	authMode   string
-	authStatus string
-	authReason string
-	listeners  UpstreamListeners
-	cachedMeta       *UpstreamMeta
-	metaExp          time.Time
-	closed           bool
-	lastPanicLogUnix atomic.Int64
+	mu                sync.RWMutex
+	client            lbclient.Client
+	httpClient        *lbhttp.Client
+	authMode          string
+	authStatus        string
+	authReason        string
+	listeners         UpstreamListeners
+	cachedMeta        *UpstreamMeta
+	metaExp           time.Time
+	closed            bool
+	pushWorkerStarted bool
+	lastPanicLogUnix  atomic.Int64
 
 	subMu         sync.Mutex
 	directSubs    map[string]map[SubscribeChannel]bool
@@ -248,7 +249,7 @@ func (u *LongbridgeUpstream) InitWithOAuth(ctx context.Context, o *oauth.OAuth) 
 }
 
 func buildOAuthNonInteractive(ctx context.Context, clientID string, callbackPort int, region, upstreamProxy string) (*oauth.OAuth, error) {
-	buildCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	buildCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
 	var authURL string
@@ -263,7 +264,7 @@ func buildOAuthNonInteractive(ctx context.Context, clientID string, callbackPort
 			return nil, NewHubError(503, "AUTH_REQUIRED", fmt.Sprintf(`OAuth token missing or expired (%s); run "longbridge-hub auth" to authorize`, authURL))
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, NewHubError(503, "AUTH_REQUIRED", `Timed out loading OAuth token; run "longbridge-hub auth"`)
+			return nil, fmt.Errorf("timed out loading OAuth token: %w", err)
 		}
 		return nil, err
 	}
@@ -286,7 +287,7 @@ func (u *LongbridgeUpstream) buildSDKConfig(o *oauth.OAuth, appKey, appSecret, a
 		sdkCfg.QuoteUrl = cmp.Or(os.Getenv("LONGBRIDGE_QUOTE_URL"), os.Getenv("LONGPORT_QUOTE_URL"), "wss://openapi-quote.longbridge.cn/v2")
 	}
 	if u.config.UpstreamProxy != "" {
-		httpCli, err := NewUpstreamHTTPClient(u.config.UpstreamProxy, cmp.Or(sdkCfg.HTTPTimeout, 15*time.Second))
+		httpCli, err := NewUpstreamHTTPClient(u.config.UpstreamProxy, cmp.Or(sdkCfg.HTTPTimeout, 30*time.Second))
 		if err != nil {
 			return nil, err
 		}
@@ -314,8 +315,23 @@ func (u *LongbridgeUpstream) connectWithConfig(ctx context.Context, authMode str
 	}
 
 	quoteURL := cmp.Or(sdkCfg.QuoteUrl, defaultQuoteWSURL)
-	authTimeout := cmp.Or(sdkCfg.AuthTimeout, 10*time.Second)
-	dialTimeout := cmp.Or(sdkCfg.Timeout, 10*time.Second)
+	authTimeout := cmp.Or(sdkCfg.AuthTimeout, 30*time.Second)
+	dialTimeout := cmp.Or(sdkCfg.Timeout, 25*time.Second)
+
+	fetchOTP := func(parent context.Context) (string, error) {
+		tokCtx, cancel := context.WithTimeout(parent, authTimeout)
+		defer cancel()
+		return httpCli.GetOTPV2(tokCtx)
+	}
+
+	// Pre-fetch the initial OTP token before opening the WebSocket so an
+	// unauthenticated socket never sits idle waiting on a slow proxy HTTP call.
+	initialToken, err := fetchOTP(ctx)
+	if err != nil {
+		u.setDegraded(authMode, "error", err.Error())
+		meta, _ := u.Meta(ctx)
+		return meta
+	}
 
 	cl := lbclient.New(
 		lbclient.WithLogger(&silentWarnLogger{}),
@@ -339,11 +355,17 @@ func (u *LongbridgeUpstream) connectWithConfig(ctx context.Context, authMode str
 		u.resubscribeAll()
 	})
 
+	var tokenMu sync.Mutex
 	dialOpts := []lbclient.DialOption{
 		lbclient.WithAuthTokenGetter(func() (string, error) {
-			tokCtx, cancel := context.WithTimeout(context.Background(), authTimeout)
-			defer cancel()
-			return httpCli.GetOTPV2(tokCtx)
+			tokenMu.Lock()
+			tok := initialToken
+			initialToken = ""
+			tokenMu.Unlock()
+			if tok != "" {
+				return tok, nil
+			}
+			return fetchOTP(context.Background())
 		}),
 		lbclient.AuthTimeout(authTimeout),
 		lbclient.DialTimeout(dialTimeout),
@@ -377,15 +399,31 @@ func (u *LongbridgeUpstream) connectWithConfig(ctx context.Context, authMode str
 	}
 
 	u.mu.Lock()
+	if u.closed {
+		u.mu.Unlock()
+		_ = cl.Close(nil)
+		return UpstreamMeta{
+			Ready:    false,
+			Status:   "error",
+			AuthMode: authMode,
+			Reason:   "upstream closed",
+			Packages: make([]UpstreamPackageInfo, 0),
+		}
+	}
+	if u.client != nil {
+		_ = u.client.Close(nil)
+	}
 	u.client = cl
 	u.httpClient = httpCli
 	u.authMode = authMode
 	u.authStatus = "connected"
 	u.authReason = ""
 	u.cachedMeta = nil
+	if !u.pushWorkerStarted {
+		u.pushWorkerStarted = true
+		u.pushWG.Go(u.runPushWorker)
+	}
 	u.mu.Unlock()
-
-	u.pushWG.Go(u.runPushWorker)
 
 	meta, err := u.Meta(ctx)
 	if err != nil {
@@ -398,7 +436,58 @@ func (u *LongbridgeUpstream) connectWithConfig(ctx context.Context, authMode str
 			Packages: make([]UpstreamPackageInfo, 0),
 		}
 	}
+	if !meta.Ready {
+		u.setDegraded(authMode, cmp.Or(meta.Status, "error"), meta.Reason)
+	}
 	return meta
+}
+
+// RetryStartupInit retries initFn with exponential backoff while startup failed
+// with a transient status (anything other than Ready or "auth_required").
+// It stops as soon as initFn returns Ready, status "auth_required", or ctx is done.
+func RetryStartupInit(
+	ctx context.Context,
+	initialDelay time.Duration,
+	maxDelay time.Duration,
+	initFn func(context.Context) UpstreamMeta,
+	onAttempt func(attempt int, meta UpstreamMeta, nextDelay time.Duration),
+) UpstreamMeta {
+	if initialDelay <= 0 {
+		initialDelay = 5 * time.Second
+	}
+	if maxDelay < initialDelay {
+		maxDelay = initialDelay
+	}
+
+	delay := initialDelay
+	var lastMeta UpstreamMeta
+	for attempt := 1; ; attempt++ {
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return lastMeta
+		case <-timer.C:
+		}
+
+		meta := initFn(ctx)
+		lastMeta = meta
+		if ctx.Err() != nil && !meta.Ready {
+			return meta
+		}
+		if meta.Ready || meta.Status == "auth_required" {
+			if onAttempt != nil {
+				onAttempt(attempt, meta, 0)
+			}
+			return meta
+		}
+
+		nextDelay := min(delay*2, maxDelay)
+		if onAttempt != nil {
+			onAttempt(attempt, meta, nextDelay)
+		}
+		delay = nextDelay
+	}
 }
 
 func (u *LongbridgeUpstream) setDegraded(authMode, status, reason string) {

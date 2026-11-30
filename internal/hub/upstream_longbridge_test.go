@@ -3,7 +3,9 @@ package hub
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
+	"time"
 
 	quotev1 "github.com/longbridge/openapi-protobufs/gen/go/quote"
 	protocol "github.com/longbridge/openapi-protocol/go"
@@ -51,6 +53,99 @@ func TestLongbridgeUpstreamRecoversWSDoAndMetaPanic(t *testing.T) {
 		}
 		if meta.Ready || meta.Status != "error" {
 			t.Fatalf("Meta = %+v, want Ready=false Status=error", meta)
+		}
+	})
+}
+
+func TestRetryStartupInit(t *testing.T) {
+	t.Run("recovers after transient errors", func(t *testing.T) {
+		var attempts int
+		var delays []time.Duration
+		meta := RetryStartupInit(
+			t.Context(),
+			5*time.Millisecond,
+			20*time.Millisecond,
+			func(context.Context) UpstreamMeta {
+				attempts++
+				if attempts < 3 {
+					return UpstreamMeta{Ready: false, Status: "error", Reason: "transient timeout"}
+				}
+				return UpstreamMeta{Ready: true, Status: "connected", AuthMode: "oauth"}
+			},
+			func(_ int, _ UpstreamMeta, nextDelay time.Duration) {
+				delays = append(delays, nextDelay)
+			},
+		)
+
+		if attempts != 3 {
+			t.Fatalf("attempts = %d, want 3", attempts)
+		}
+		if !meta.Ready {
+			t.Fatalf("meta.Ready = false, want true (%+v)", meta)
+		}
+		wantDelays := []time.Duration{10 * time.Millisecond, 20 * time.Millisecond, 0}
+		if !slices.Equal(delays, wantDelays) {
+			t.Fatalf("delays = %v, want %v", delays, wantDelays)
+		}
+	})
+
+	t.Run("stops on auth_required", func(t *testing.T) {
+		var attempts int
+		var delays []time.Duration
+		meta := RetryStartupInit(
+			t.Context(),
+			5*time.Millisecond,
+			20*time.Millisecond,
+			func(context.Context) UpstreamMeta {
+				attempts++
+				return UpstreamMeta{Ready: false, Status: "auth_required", Reason: "run auth"}
+			},
+			func(_ int, _ UpstreamMeta, nextDelay time.Duration) {
+				delays = append(delays, nextDelay)
+			},
+		)
+
+		if attempts != 1 {
+			t.Fatalf("attempts = %d, want 1", attempts)
+		}
+		if meta.Ready || meta.Status != "auth_required" {
+			t.Fatalf("meta = %+v, want auth_required", meta)
+		}
+		wantDelays := []time.Duration{0}
+		if !slices.Equal(delays, wantDelays) {
+			t.Fatalf("delays = %v, want %v", delays, wantDelays)
+		}
+	})
+
+	t.Run("stops on context cancellation", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		var attempts int
+		done := make(chan UpstreamMeta, 1)
+		go func() {
+			done <- RetryStartupInit(
+				ctx,
+				50*time.Millisecond,
+				100*time.Millisecond,
+				func(context.Context) UpstreamMeta {
+					attempts++
+					return UpstreamMeta{Ready: true, Status: "connected"}
+				},
+				nil,
+			)
+		}()
+
+		select {
+		case meta := <-done:
+			if attempts != 0 {
+				t.Fatalf("attempts = %d, want 0", attempts)
+			}
+			if meta.Ready {
+				t.Fatalf("meta.Ready = true, want false")
+			}
+		case <-time.After(200 * time.Millisecond):
+			t.Fatal("RetryStartupInit did not return promptly after cancellation")
 		}
 	})
 }

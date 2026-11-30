@@ -8,6 +8,7 @@ import (
 	"os/signal"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -138,18 +139,38 @@ func runServeCmd(args []string) error {
 		fmt.Printf("[longbridge-hub] Using upstream proxy: %s\n", hub.RedactProxyURL(cfg.UpstreamProxy))
 	}
 	fmt.Printf("[longbridge-hub] Listening on %s\n", strings.Join(listening, ", "))
+
+	var retryWG sync.WaitGroup
+	retryCancel := func() {}
 	if meta.Ready {
-		var memberID int64
-		if meta.MemberID != nil {
-			memberID = *meta.MemberID
-		}
-		fmt.Printf("[longbridge-hub] Connected (%s) memberId=%d quoteLevel=%s packages=%d\n", meta.AuthMode, memberID, meta.QuoteLevel, len(meta.Packages))
-	} else {
+		fmt.Printf("[longbridge-hub] %s\n", formatConnectedSummary(meta))
+	} else if meta.Status == "auth_required" {
 		fmt.Fprintf(os.Stderr, "[longbridge-hub] Started in degraded mode (%s): %s\n", meta.Status, meta.Reason)
+	} else {
+		fmt.Fprintf(os.Stderr, "[longbridge-hub] Started in degraded mode (%s): %s (will retry connecting in background)\n", meta.Status, meta.Reason)
+		var retryCtx context.Context
+		retryCtx, retryCancel = context.WithCancel(ctx)
+		retryWG.Go(func() {
+			hub.RetryStartupInit(retryCtx, 5*time.Second, 30*time.Second, upstream.Init, func(attempt int, m hub.UpstreamMeta, nextDelay time.Duration) {
+				if m.Ready {
+					fmt.Printf("[longbridge-hub] %s (recovered on retry #%d)\n", formatConnectedSummary(m), attempt)
+					return
+				}
+				if m.Status == "auth_required" {
+					fmt.Fprintf(os.Stderr, "[longbridge-hub] Startup reconnect stopped (%s): %s\n", m.Status, m.Reason)
+					return
+				}
+				fmt.Fprintf(os.Stderr, "[longbridge-hub] Startup reconnect attempt #%d failed (%s): %s; retrying in %s\n", attempt, m.Status, m.Reason, nextDelay)
+			})
+		})
 	}
+	defer retryCancel()
 
 	<-ctx.Done()
 	fmt.Println("[longbridge-hub] Shutting down...")
+
+	retryCancel()
+	retryWG.Wait()
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -159,4 +180,12 @@ func runServeCmd(args []string) error {
 		return stopErr
 	}
 	return closeErr
+}
+
+func formatConnectedSummary(meta hub.UpstreamMeta) string {
+	var memberID int64
+	if meta.MemberID != nil {
+		memberID = *meta.MemberID
+	}
+	return fmt.Sprintf("Connected (%s) memberId=%d quoteLevel=%s packages=%d", meta.AuthMode, memberID, meta.QuoteLevel, len(meta.Packages))
 }
