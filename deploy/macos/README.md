@@ -4,7 +4,30 @@
 
 ---
 
-## 1. 准备二进制文件
+## 1. 一键部署（推荐）
+
+仓库内提供了自动化部署脚本 [deploy.sh](deploy.sh)，会自动完成安装/编译、`~/.config/longbridge-hub/hub.env` 初始化（自动生成随机 Token 并探测 Tailscale IP）、`launchd` 开机自启配置以及 `/health` 健康检查：
+
+```bash
+# 方式一：使用交叉编译好的二进制（目标机无需安装 Go）
+./deploy/macos/deploy.sh --binary dist/longbridge-hub-darwin-arm64 --update-service
+
+# 方式二：本机直接从源码构建部署（需已安装 Go）
+./deploy/macos/deploy.sh --update-service
+```
+
+首次部署后若 `/health` 提示 `status=auth_required`，按提示执行一次 OAuth 授权并重启服务即可：
+
+```bash
+~/.local/bin/longbridge-hub auth --env-file ~/.config/longbridge-hub/hub.env
+launchctl kickstart -k "gui/$(id -u)/com.onepiecs.longbridge-hub"
+```
+
+---
+
+## 2. 手动安装与配置（备选）
+
+### 准备二进制文件
 
 ### 方式一：使用交叉编译好的二进制（推荐）
 

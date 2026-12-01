@@ -144,8 +144,20 @@ ssh user@server 'cd ~/stock/longbridge-hub && ./deploy/linux/deploy.sh --binary 
 
 ### 2. macOS（`launchd` 常驻与开机自启）
 
-详见 **[macOS 部署手册](deploy/macos/README.md)**。
+```bash
+./deploy/macos/deploy.sh --update-service
+# 或使用预编译二进制：
+./deploy/macos/deploy.sh --binary dist/longbridge-hub-darwin-arm64 --update-service
+```
+
+完整说明见 **[macOS 部署手册](deploy/macos/README.md)**。
 
 ### 3. Windows（后台常驻与开机自启）
 
-详见 **[Windows 部署手册](deploy/windows/README.md)**。
+```powershell
+.\deploy\windows\deploy.ps1 -UpdateTask
+# 或使用预编译二进制：
+.\deploy\windows\deploy.ps1 -Binary .\dist\longbridge-hub-windows-amd64.exe -UpdateTask
+```
+
+完整说明见 **[Windows 部署手册](deploy/windows/README.md)**。

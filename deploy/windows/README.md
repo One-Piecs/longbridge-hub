@@ -4,7 +4,30 @@
 
 ---
 
-## 1. 准备二进制文件
+## 1. 一键部署（推荐）
+
+仓库内提供了 PowerShell 自动化部署脚本 [deploy.ps1](deploy.ps1)，会自动完成安装/编译、`C:\longbridge-hub\hub.env` 初始化（自动生成随机 Token 并探测 Tailscale IP）、任务计划程序后台静默开机自启以及 `/health` 健康检查：
+
+```powershell
+# 方式一：使用预编译好的二进制（目标机无需安装 Go）
+.\deploy\windows\deploy.ps1 -Binary .\dist\longbridge-hub-windows-amd64.exe -UpdateTask
+
+# 方式二：本机直接从源码构建部署（需已安装 Go）
+.\deploy\windows\deploy.ps1 -UpdateTask
+```
+
+首次部署后若 `/health` 提示 `status=auth_required`，按提示执行一次 OAuth 授权并重启任务即可：
+
+```powershell
+C:\longbridge-hub\longbridge-hub.exe auth --env-file C:\longbridge-hub\hub.env
+Stop-ScheduledTask -TaskName "LongbridgeHub"; Start-ScheduledTask -TaskName "LongbridgeHub"
+```
+
+---
+
+## 2. 手动安装与配置（备选）
+
+### 准备二进制文件
 
 ### 方式一：使用交叉编译好的二进制（推荐）
 
@@ -35,7 +58,7 @@ $bytes = New-Object byte[] 32
 [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
 $token = -join ($bytes | ForEach-Object { $_.ToString("x2") })
 
-@"
+$content = @"
 LB_HUB_HOSTS=127.0.0.1
 LB_HUB_PORT=44130
 LB_HUB_API_TOKEN=$token
@@ -49,7 +72,9 @@ LONGBRIDGE_PUSH_CANDLESTICK_MODE=realtime
 LONGBRIDGE_LANGUAGE=zh-CN
 # 本机位于中国大陆时建议开启 cn 节点以直连 *.longbridge.cn 并获取 A 股实时行情：
 LB_HUB_REGION=cn
-"@ | Set-Content -Path C:\longbridge-hub\hub.env -Encoding UTF8
+"@
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText("C:\longbridge-hub\hub.env", $content + "`n", $utf8NoBom)
 ```
 
 > 若本机位于海外且需要通过大陆代理获取 A 股实时行情，请在 `C:\longbridge-hub\hub.env` 中追加：
