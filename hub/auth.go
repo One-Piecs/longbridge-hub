@@ -2,8 +2,10 @@ package hub
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -39,12 +41,17 @@ func newOAuthClient(clientID string, callbackPort int, region string) *oauth.OAu
 
 // RegisterOAuthClient registers a public PKCE OAuth 2.0 client with Longbridge OpenAPI.
 func RegisterOAuthClient(ctx context.Context, callbackPort int, region, upstreamProxy string) (string, error) {
+	return registerOAuthClient(ctx, callbackPort, region, upstreamProxy, "longbridge-hub")
+}
+
+func registerOAuthClient(ctx context.Context, callbackPort int, region, upstreamProxy, clientName string) (string, error) {
 	hostname, err := os.Hostname()
 	if err != nil || hostname == "" {
 		hostname = "localhost"
 	}
+	name := cmp.Or(clientName, "longbridge-hub")
 	payload := map[string]any{
-		"client_name":   fmt.Sprintf("longbridge-hub (%s)", hostname),
+		"client_name":   fmt.Sprintf("%s (%s)", name, hostname),
 		"redirect_uris": []string{fmt.Sprintf("http://localhost:%d/callback", callbackPort)},
 		"grant_types":   []string{"authorization_code", "refresh_token"},
 	}
@@ -87,6 +94,74 @@ func RegisterOAuthClient(ctx context.Context, callbackPort int, region, upstream
 		return "", fmt.Errorf("OAuth registration response missing client_id")
 	}
 	return parsed.ClientID, nil
+}
+
+// AuthorizeOAuth ensures a PKCE OAuth client exists, saves clientId if OAuthConfigPath is set,
+// completes interactive browser authorization (or loads/refreshes an existing token), and returns
+// the authorized OAuth client and clientID.
+func AuthorizeOAuth(ctx context.Context, cfg HubConfig, clientName string, onOpenURL func(string)) (*oauth.OAuth, string, error) {
+	clientID := cfg.OAuthClientID
+	if clientID == "" && cfg.OAuthConfigPath != "" {
+		clientID = ReadSavedOAuthClientID(cfg.OAuthConfigPath)
+	}
+	callbackPort := cmp.Or(cfg.OAuthCallbackPort, 60355)
+	if clientID == "" {
+		registered, err := registerOAuthClient(ctx, callbackPort, cfg.Region, cfg.UpstreamProxy, clientName)
+		if err != nil {
+			return nil, "", err
+		}
+		if cfg.OAuthConfigPath != "" {
+			if err := SaveOAuthClientID(cfg.OAuthConfigPath, registered); err != nil {
+				return nil, "", err
+			}
+		}
+		clientID = registered
+	}
+
+	o := newOAuthClient(clientID, callbackPort, cfg.Region)
+	if onOpenURL != nil {
+		o = o.OnOpenURL(onOpenURL)
+	}
+	if err := o.Build(WithOAuthHTTPClient(ctx, cfg.UpstreamProxy)); err != nil {
+		return nil, "", err
+	}
+	return o, clientID, nil
+}
+
+// LogoutOAuth revokes (best-effort) and clears any cached OAuth token and removes oauthConfigPath.
+func LogoutOAuth(ctx context.Context, oauthConfigPath string, callbackPort int, region, upstreamProxy string) error {
+	if oauthConfigPath == "" {
+		return nil
+	}
+	clientID := ReadSavedOAuthClientID(oauthConfigPath)
+	if clientID != "" {
+		port := cmp.Or(callbackPort, 60355)
+		if o, err := buildOAuthNonInteractive(ctx, clientID, port, region, upstreamProxy); err == nil {
+			revokeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			_ = o.Revoke(WithOAuthHTTPClient(revokeCtx, upstreamProxy))
+			cancel()
+			_ = o.Clear()
+		} else {
+			_ = newOAuthClient(clientID, port, region).Clear()
+		}
+	}
+	if err := os.Remove(oauthConfigPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// HasSavedOAuthToken reports whether oauthConfigPath holds a saved clientId whose token file exists.
+func HasSavedOAuthToken(oauthConfigPath string) bool {
+	if oauthConfigPath == "" {
+		return false
+	}
+	clientID := ReadSavedOAuthClientID(oauthConfigPath)
+	if clientID == "" {
+		return false
+	}
+	info, err := os.Stat(ResolveOAuthTokenPath(clientID, ""))
+	return err == nil && !info.IsDir()
 }
 
 // RunAuth performs interactive OAuth 2.0 authorization, verifies read-only QuoteContext

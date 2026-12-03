@@ -88,6 +88,32 @@ func SaveOAuthClientID(oauthConfigPath, clientID string) error {
 	return os.WriteFile(oauthConfigPath, raw, 0o600)
 }
 
+// DefaultConfig returns standard defaults for embedding longbridge-hub in-process.
+func DefaultConfig(oauthConfigPath string) HubConfig {
+	oauthClientID := ""
+	if oauthConfigPath != "" {
+		oauthClientID = ReadSavedOAuthClientID(oauthConfigPath)
+	}
+	return HubConfig{
+		Hosts:               []string{"127.0.0.1"},
+		Port:                0,
+		RatePerSec:          6,
+		RateBurst:           6,
+		MaxConcurrent:       3,
+		MaxQueue:            200,
+		MaxSubscriptions:    480,
+		UnsubGraceMs:        60_000,
+		QuoteTTLMs:          2_500,
+		StaticTTLMs:         86_400_000,
+		AuthMode:            "oauth",
+		OAuthConfigPath:     oauthConfigPath,
+		OAuthClientID:       oauthClientID,
+		OAuthCallbackPort:   60355,
+		PushCandlestickMode: "realtime",
+		Language:            "zh-CN",
+	}
+}
+
 // LoadEnvFile reads KEY=VALUE pairs from a dotenv/hub.env file into process env
 // without overwriting variables already set in the environment.
 func LoadEnvFile(path string) error {

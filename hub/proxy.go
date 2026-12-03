@@ -57,11 +57,15 @@ func RedactProxyURL(raw string) string {
 }
 
 // NewUpstreamHTTPClient builds an *http.Client configured to route through
-// proxyRaw when non-empty.
+// proxyRaw when non-empty, or inheriting http.DefaultTransport otherwise.
 func NewUpstreamHTTPClient(proxyRaw string, timeout time.Duration) (*http.Client, error) {
-	transport := &http.Transport{
-		IdleConnTimeout: 60 * time.Second,
+	var transport *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		transport = base.Clone()
+	} else {
+		transport = &http.Transport{}
 	}
+	transport.IdleConnTimeout = 60 * time.Second
 	if proxyRaw != "" {
 		parsed, err := url.Parse(proxyRaw)
 		if err != nil {

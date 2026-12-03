@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/One-Piecs/longbridge-hub/internal/hub"
+	"github.com/One-Piecs/longbridge-hub/hub"
 )
 
 var (

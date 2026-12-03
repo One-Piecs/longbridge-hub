@@ -210,6 +210,9 @@ func (u *LongbridgeUpstream) Init(ctx context.Context) UpstreamMeta {
 	}
 
 	clientID := u.config.OAuthClientID
+	if clientID == "" && u.config.OAuthConfigPath != "" {
+		clientID = ReadSavedOAuthClientID(u.config.OAuthConfigPath)
+	}
 	if clientID == "" {
 		u.setDegraded("none", "auth_required", `OAuth not configured; run "longbridge-hub auth" to authenticate`)
 		meta, _ := u.Meta(ctx)
