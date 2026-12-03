@@ -1,4 +1,4 @@
-module github.com/One-Piecs/longbridge-hub
+module github.com/One-Piecs/longbridge-hub/v2
 
 go 1.26
 
