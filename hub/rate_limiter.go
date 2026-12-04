@@ -11,11 +11,11 @@ import (
 )
 
 type RateLimiterOptions struct {
-	RatePerSec   float64
-	Burst        int
+	RatePerSec    float64
+	Burst         int
 	MaxConcurrent int
-	MaxQueueSize int
-	Now          func() time.Time
+	MaxQueueSize  int
+	Now           func() time.Time
 }
 
 type RateLimiterStats struct {
@@ -37,19 +37,20 @@ type queuedTask struct {
 }
 
 type taskResult struct {
-	value any
-	err   error
+	value   any
+	err     error
+	started bool
 }
 
 // PriorityRateLimiter combines a priority queue (high before low), concurrency limit,
 // fractional token bucket, and adaptive exponential backoff on upstream 301606.
 type PriorityRateLimiter struct {
-	mu           sync.Mutex
-	ratePerSec   float64
-	burst        float64
+	mu            sync.Mutex
+	ratePerSec    float64
+	burst         float64
 	maxConcurrent int
-	maxQueueSize int
-	now          func() time.Time
+	maxQueueSize  int
+	now           func() time.Time
 
 	tokens                float64
 	lastRefill            time.Time
@@ -59,10 +60,10 @@ type PriorityRateLimiter struct {
 	consecutiveRateLimits int
 	backoffUntil          time.Time
 
-	highQueue []*queuedTask
-	lowQueue  []*queuedTask
+	highQueue  []*queuedTask
+	lowQueue   []*queuedTask
 	drainTimer *time.Timer
-	closed    bool
+	closed     bool
 }
 
 func NewPriorityRateLimiter(opts RateLimiterOptions) *PriorityRateLimiter {
@@ -99,11 +100,16 @@ func NewPriorityRateLimiter(opts RateLimiterOptions) *PriorityRateLimiter {
 
 // Do schedules fn respecting priority, concurrency, token budget, and ctx cancellation.
 func (l *PriorityRateLimiter) Do(ctx context.Context, priority Priority, label string, fn func(context.Context) (any, error)) (any, error) {
+	val, err, _ := l.do(ctx, priority, label, fn, false)
+	return val, err
+}
+
+func (l *PriorityRateLimiter) do(ctx context.Context, priority Priority, label string, fn func(context.Context) (any, error), waitStarted bool) (any, error, bool) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, err, false
 	}
 	if priority != PriorityLow {
 		priority = PriorityHigh
@@ -115,11 +121,11 @@ func (l *PriorityRateLimiter) Do(ctx context.Context, priority Priority, label s
 	l.mu.Lock()
 	if l.closed {
 		l.mu.Unlock()
-		return nil, NewHubError(503, "HUB_SHUTTING_DOWN", "Gateway is shutting down")
+		return nil, NewHubError(503, "HUB_SHUTTING_DOWN", "Gateway is shutting down"), false
 	}
 	if len(l.highQueue)+len(l.lowQueue) >= l.maxQueueSize {
 		l.mu.Unlock()
-		return nil, NewHubError(429, "HUB_QUEUE_FULL", "Upstream request queue full")
+		return nil, NewHubError(429, "HUB_QUEUE_FULL", "Upstream request queue full"), false
 	}
 
 	task := &queuedTask{
@@ -139,7 +145,7 @@ func (l *PriorityRateLimiter) Do(ctx context.Context, priority Priority, label s
 
 	select {
 	case res := <-task.done:
-		return res.value, res.err
+		return res.value, res.err, res.started
 	case <-ctx.Done():
 		l.mu.Lock()
 		canceledBeforeStart := !task.removed
@@ -154,15 +160,30 @@ func (l *PriorityRateLimiter) Do(ctx context.Context, priority Priority, label s
 		l.mu.Unlock()
 
 		if !canceledBeforeStart {
+			if waitStarted {
+				res := <-task.done
+				return res.value, res.err, res.started
+			}
 			// Task already started executing; wait for result or ctx error.
 			select {
 			case res := <-task.done:
-				return res.value, res.err
+				return res.value, res.err, res.started
 			default:
 			}
 		}
-		return nil, ctx.Err()
+		return nil, ctx.Err(), false
 	}
+}
+
+func scheduleWireOperation[T any](l *PriorityRateLimiter, ctx context.Context, priority Priority, label string, fn func(context.Context) (T, error)) (T, error, bool) {
+	val, err, started := l.do(ctx, priority, label, func(c context.Context) (any, error) {
+		return fn(c)
+	}, true)
+	if err != nil {
+		var zero T
+		return zero, err, started
+	}
+	return val.(T), nil, started
 }
 
 // ScheduleTyped executes a typed function via the priority rate limiter.
@@ -229,16 +250,20 @@ func (l *PriorityRateLimiter) Close() {
 	low := l.lowQueue
 	l.highQueue = nil
 	l.lowQueue = nil
+	for _, task := range high {
+		task.removed = true
+	}
+	for _, task := range low {
+		task.removed = true
+	}
 	l.mu.Unlock()
 
 	err := NewHubError(503, "HUB_SHUTTING_DOWN", "Gateway is shutting down")
 	for _, task := range high {
-		task.removed = true
-		task.done <- taskResult{err: err}
+		task.done <- taskResult{err: err, started: false}
 	}
 	for _, task := range low {
-		task.removed = true
-		task.done <- taskResult{err: err}
+		task.done <- taskResult{err: err, started: false}
 	}
 }
 
@@ -309,7 +334,7 @@ func (l *PriorityRateLimiter) pumpLocked() {
 		}
 		task.removed = true
 		if err := task.ctx.Err(); err != nil {
-			task.done <- taskResult{err: err}
+			task.done <- taskResult{err: err, started: false}
 			continue
 		}
 
@@ -346,7 +371,7 @@ func (l *PriorityRateLimiter) runTask(task *queuedTask) {
 	}
 	l.mu.Unlock()
 
-	task.done <- taskResult{value: val, err: err}
+	task.done <- taskResult{value: val, err: err, started: true}
 }
 
 func removeQueuedTask(queue []*queuedTask, target *queuedTask) []*queuedTask {

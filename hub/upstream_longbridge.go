@@ -28,6 +28,7 @@ import (
 const (
 	defaultQuoteWSURL = "wss://openapi-quote.longbridge.com/v2"
 	metaCacheTTL      = 5 * time.Minute
+	wsRequestTimeout  = 15 * time.Second
 )
 
 var upstreamCodeRe = regexp.MustCompile(`\b(301\d{3})\b`)
@@ -99,13 +100,13 @@ type silentWarnLogger struct {
 	lastErrUnix atomic.Int64
 }
 
-func (*silentWarnLogger) SetLevel(string)        {}
-func (*silentWarnLogger) Info(string)            {}
-func (*silentWarnLogger) Infof(string, ...any)   {}
-func (*silentWarnLogger) Debug(string)           {}
-func (*silentWarnLogger) Debugf(string, ...any)  {}
-func (*silentWarnLogger) Warn(string)            {}
-func (*silentWarnLogger) Warnf(string, ...any)   {}
+func (*silentWarnLogger) SetLevel(string)       {}
+func (*silentWarnLogger) Info(string)           {}
+func (*silentWarnLogger) Infof(string, ...any)  {}
+func (*silentWarnLogger) Debug(string)          {}
+func (*silentWarnLogger) Debugf(string, ...any) {}
+func (*silentWarnLogger) Warn(string)           {}
+func (*silentWarnLogger) Warnf(string, ...any)  {}
 
 func (l *silentWarnLogger) shouldLogError() bool {
 	now := time.Now().Unix()
@@ -574,11 +575,17 @@ func (u *LongbridgeUpstream) wsDo(ctx context.Context, cmd quotev1.Command, req 
 			err = NewHubError(503, "UPSTREAM_UNAVAILABLE", fmt.Sprintf("upstream quote websocket reconnecting (%s)", cmd.String()))
 		}
 	}()
+	ctx, cancel := context.WithTimeout(ctx, wsRequestTimeout)
+	defer cancel()
 	pkt, err := cl.Do(ctx, &lbclient.Request{
 		Cmd:  uint32(cmd),
 		Body: req,
-	}, lbclient.RequestTimeout(15*time.Second))
+	})
 	if err != nil {
+		if ctx.Err() != nil {
+			// The request was already written, so the upstream may have acted on it.
+			err = fmt.Errorf("%w: %w", ctx.Err(), err)
+		}
 		return MapLongbridgeError(err)
 	}
 	if resp == nil || pkt == nil {
@@ -1006,11 +1013,36 @@ func (u *LongbridgeUpstream) TradingDays(ctx context.Context, market MarketCode,
 	}, nil
 }
 
-func (u *LongbridgeUpstream) Subscribe(ctx context.Context, symbols []string, channels []SubscribeChannel) error {
-	toWireByCh := make(map[SubscribeChannel][]string)
+func (u *LongbridgeUpstream) removeDirectSubsLocked(symbols []string, ch SubscribeChannel) {
+	for _, sym := range symbols {
+		chMap := u.directSubs[sym]
+		if chMap == nil {
+			continue
+		}
+		delete(chMap, ch)
+		if len(chMap) == 0 {
+			delete(u.directSubs, sym)
+		}
+	}
+}
 
-	u.subMu.Lock()
+func (u *LongbridgeUpstream) Subscribe(ctx context.Context, symbols []string, channels []SubscribeChannel) error {
+	type committedChannel struct {
+		ch          SubscribeChannel
+		addedDirect []string
+		wired       []string
+	}
+	type undoWire struct {
+		ch      SubscribeChannel
+		symbols []string
+	}
+
+	committed := make([]committedChannel, 0, len(channels))
 	for _, ch := range channels {
+		var toWire []string
+		var addedDirect []string
+
+		u.subMu.Lock()
 		for _, sym := range symbols {
 			wasActive := u.isChannelActiveLocked(sym, ch)
 			chMap, ok := u.directSubs[sym]
@@ -1018,36 +1050,59 @@ func (u *LongbridgeUpstream) Subscribe(ctx context.Context, symbols []string, ch
 				chMap = make(map[SubscribeChannel]bool)
 				u.directSubs[sym] = chMap
 			}
-			chMap[ch] = true
+			if !chMap[ch] {
+				chMap[ch] = true
+				addedDirect = append(addedDirect, sym)
+			}
 			if !wasActive {
-				toWireByCh[ch] = append(toWireByCh[ch], sym)
+				toWire = append(toWire, sym)
 			}
 		}
-	}
-	u.subMu.Unlock()
+		u.subMu.Unlock()
 
-	for _, ch := range channels {
-		syms := toWireByCh[ch]
-		if len(syms) == 0 {
-			continue
-		}
-		if err := u.wsDo(ctx, quotev1.Command_Subscribe, &quotev1.SubscribeRequest{
-			Symbol:      syms,
-			SubType:     []quotev1.SubType{channelToProto[ch]},
-			IsFirstPush: true,
-		}, nil); err != nil {
-			u.subMu.Lock()
-			for _, sym := range syms {
-				if chMap := u.directSubs[sym]; chMap != nil {
-					delete(chMap, ch)
-					if len(chMap) == 0 {
-						delete(u.directSubs, sym)
+		if len(toWire) > 0 {
+			if err := u.wsDo(ctx, quotev1.Command_Subscribe, &quotev1.SubscribeRequest{
+				Symbol:      toWire,
+				SubType:     []quotev1.SubType{channelToProto[ch]},
+				IsFirstPush: true,
+			}, nil); err != nil {
+				var toUndo []undoWire
+				u.subMu.Lock()
+				u.removeDirectSubsLocked(addedDirect, ch)
+				for i := len(committed) - 1; i >= 0; i-- {
+					prev := committed[i]
+					u.removeDirectSubsLocked(prev.addedDirect, prev.ch)
+					var syms []string
+					for _, sym := range prev.wired {
+						if !u.isChannelActiveLocked(sym, prev.ch) {
+							syms = append(syms, sym)
+						}
+					}
+					if len(syms) > 0 {
+						toUndo = append(toUndo, undoWire{ch: prev.ch, symbols: syms})
 					}
 				}
+				u.subMu.Unlock()
+
+				if len(toUndo) > 0 {
+					rollbackCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					for _, undo := range toUndo {
+						_ = u.wsDo(rollbackCtx, quotev1.Command_Unsubscribe, &quotev1.UnsubscribeRequest{
+							Symbol:   undo.symbols,
+							SubType:  []quotev1.SubType{channelToProto[undo.ch]},
+							UnsubAll: false,
+						}, nil)
+					}
+					cancel()
+				}
+				return err
 			}
-			u.subMu.Unlock()
-			return err
 		}
+		committed = append(committed, committedChannel{
+			ch:          ch,
+			addedDirect: addedDirect,
+			wired:       toWire,
+		})
 	}
 	return nil
 }
@@ -1058,13 +1113,11 @@ func (u *LongbridgeUpstream) Unsubscribe(ctx context.Context, symbols []string, 
 	u.subMu.Lock()
 	for _, ch := range channels {
 		for _, sym := range symbols {
-			chMap := u.directSubs[sym]
-			if chMap == nil || !chMap[ch] {
-				continue
-			}
-			delete(chMap, ch)
-			if len(chMap) == 0 {
-				delete(u.directSubs, sym)
+			if chMap := u.directSubs[sym]; chMap != nil {
+				delete(chMap, ch)
+				if len(chMap) == 0 {
+					delete(u.directSubs, sym)
+				}
 			}
 			if !u.isChannelActiveLocked(sym, ch) {
 				toWireByCh[ch] = append(toWireByCh[ch], sym)
@@ -1146,15 +1199,12 @@ func (u *LongbridgeUpstream) UnsubscribeCandlesticks(ctx context.Context, symbol
 
 	toUnsub := make([]quotev1.SubType, 0, 2)
 	u.subMu.Lock()
-	wasBacking := u.candleBacking[symbol]
-	if wasBacking {
-		delete(u.candleBacking, symbol)
-		if !u.isChannelActiveLocked(symbol, ChannelQuote) {
-			toUnsub = append(toUnsub, quotev1.SubType_QUOTE)
-		}
-		if !u.isChannelActiveLocked(symbol, ChannelTrades) {
-			toUnsub = append(toUnsub, quotev1.SubType_TRADE)
-		}
+	delete(u.candleBacking, symbol)
+	if !u.isChannelActiveLocked(symbol, ChannelQuote) {
+		toUnsub = append(toUnsub, quotev1.SubType_QUOTE)
+	}
+	if !u.isChannelActiveLocked(symbol, ChannelTrades) {
+		toUnsub = append(toUnsub, quotev1.SubType_TRADE)
 	}
 	u.subMu.Unlock()
 
@@ -1467,21 +1517,25 @@ func MapLongbridgeError(err error) *HubError {
 		}
 	}
 
+	var mapped *HubError
 	if upstreamCode != nil {
 		switch *upstreamCode {
 		case 301600, 301603:
-			return NewUpstreamHubError(404, "SYMBOL_NOT_FOUND", msg, *upstreamCode)
+			mapped = NewUpstreamHubError(404, "SYMBOL_NOT_FOUND", msg, *upstreamCode)
 		case 301604:
-			return NewUpstreamHubError(403, "QUOTE_PERMISSION_DENIED", msg, *upstreamCode)
+			mapped = NewUpstreamHubError(403, "QUOTE_PERMISSION_DENIED", msg, *upstreamCode)
 		case 301606:
-			return NewUpstreamHubError(429, "UPSTREAM_RATE_LIMITED", msg, *upstreamCode)
+			mapped = NewUpstreamHubError(429, "UPSTREAM_RATE_LIMITED", msg, *upstreamCode)
 		case 301607:
-			return NewUpstreamHubError(503, "HISTORY_QUOTA_EXCEEDED", msg, *upstreamCode)
+			mapped = NewUpstreamHubError(503, "HISTORY_QUOTA_EXCEEDED", msg, *upstreamCode)
 		default:
-			return NewUpstreamHubError(502, "UPSTREAM_ERROR", msg, *upstreamCode)
+			mapped = NewUpstreamHubError(502, "UPSTREAM_ERROR", msg, *upstreamCode)
 		}
+	} else {
+		mapped = NewHubError(502, "UPSTREAM_ERROR", msg)
 	}
-	return NewHubError(502, "UPSTREAM_ERROR", msg)
+	mapped.cause = err
+	return mapped
 }
 
 func isEmptyOrZeroDecimalStr(s string) bool {

@@ -113,6 +113,7 @@ type HubError struct {
 	Code         string `json:"code"`
 	Message      string `json:"message"`
 	UpstreamCode *int   `json:"upstreamCode,omitzero"`
+	cause        error
 }
 
 func NewHubError(status int, code, message string) *HubError {
@@ -134,6 +135,10 @@ func NewUpstreamHubError(status int, code, message string, upstreamCode int) *Hu
 
 func (e *HubError) Error() string {
 	return e.Message
+}
+
+func (e *HubError) Unwrap() error {
+	return e.cause
 }
 
 func (e *HubError) HasUpstreamCode(code int) bool {

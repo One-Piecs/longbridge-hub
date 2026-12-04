@@ -12,9 +12,12 @@ import (
 )
 
 const (
-	maxBufferedBytes = 1_048_576
-	maxCandleRing    = 1_000
-	maxTradeRing     = 200
+	maxBufferedBytes            = 1_048_576
+	maxCandleRing               = 1_000
+	maxTradeRing                = 200
+	defaultQuoteRefreshInterval = time.Minute
+	quoteRefreshTimeout         = 10 * time.Second
+	rollbackWireTimeout         = 10 * time.Second
 )
 
 // OutboundSocket abstracts a connected WebSocket client session for hub fan-out.
@@ -34,18 +37,25 @@ type ClientSession struct {
 }
 
 type marketSubEntry struct {
-	symbol     string
-	channel    SubscribeChannel
-	refCount   int
-	graceTimer *time.Timer
+	symbol            string
+	channel           SubscribeChannel
+	refCount          int
+	graceTimer        *time.Timer
+	graceGeneration   uint64
+	lastQuoteAttempt  time.Time
+	quoteRefreshing   bool
+	sessionGeneration uint64
+	lastSession       TradeSessionName
+	lastSessionTime   int64
 }
 
 type candleSubEntry struct {
-	symbol     string
-	period     PeriodKey
-	session    SessionMode
-	refCount   int
-	graceTimer *time.Timer
+	symbol          string
+	period          PeriodKey
+	session         SessionMode
+	refCount        int
+	graceTimer      *time.Timer
+	graceGeneration uint64
 }
 
 type liveQuoteEntry struct {
@@ -71,17 +81,23 @@ type SubscriptionStats struct {
 // SubscriptionHub multiplexes upstream WebSocket subscriptions with refcounting,
 // grace-period unsubscribe, snapshot replay, and thread-safe fan-out.
 type SubscriptionHub struct {
-	upstream         UpstreamQuoteClient
-	limiter          *PriorityRateLimiter
-	maxSubscriptions int
-	unsubGrace       time.Duration
-	now              func() time.Time
+	upstream             UpstreamQuoteClient
+	limiter              *PriorityRateLimiter
+	maxSubscriptions     int
+	unsubGrace           time.Duration
+	now                  func() time.Time
+	quoteRefreshInterval time.Duration
+	ctx                  context.Context
+	cancel               context.CancelFunc
+	quoteBroadcastMu     sync.Mutex
+	lastQuoteBatch       time.Time
+	quoteBatchRunning    bool
 
-	opsMu sync.Mutex // Serializes subscribe/unsubscribe protocol transitions per hub.
-	mu    sync.Mutex // Protects maps, client set, and ring buffers.
+	mu sync.Mutex // Protects maps, client set, symbol lanes, and ring buffers.
 
 	nextClientID int64
 	clients      map[*ClientSession]struct{}
+	symbolLanes  map[string]chan struct{}
 	marketSubs   map[string]*marketSubEntry
 	candleSubs   map[string]*candleSubEntry
 
@@ -95,11 +111,12 @@ type SubscriptionHub struct {
 }
 
 type SubscriptionHubOptions struct {
-	Upstream         UpstreamQuoteClient
-	Limiter          *PriorityRateLimiter
-	MaxSubscriptions int
-	UnsubGrace       time.Duration
-	Now              func() time.Time
+	Upstream             UpstreamQuoteClient
+	Limiter              *PriorityRateLimiter
+	MaxSubscriptions     int
+	UnsubGrace           time.Duration
+	Now                  func() time.Time
+	QuoteRefreshInterval time.Duration
 }
 
 func NewSubscriptionHub(opts SubscriptionHubOptions) *SubscriptionHub {
@@ -111,21 +128,30 @@ func NewSubscriptionHub(opts SubscriptionHubOptions) *SubscriptionHub {
 	if maxSubs <= 0 {
 		maxSubs = 480
 	}
+	interval := opts.QuoteRefreshInterval
+	if interval < 12*time.Nanosecond {
+		interval = defaultQuoteRefreshInterval
+	}
+	hubCtx, hubCancel := context.WithCancel(context.Background())
 	h := &SubscriptionHub{
-		upstream:         opts.Upstream,
-		limiter:          opts.Limiter,
-		maxSubscriptions: maxSubs,
-		unsubGrace:       opts.UnsubGrace,
-		now:              nowFn,
-		nextClientID:     1,
-		clients:          make(map[*ClientSession]struct{}),
-		marketSubs:       make(map[string]*marketSubEntry),
-		candleSubs:       make(map[string]*candleSubEntry),
-		liveQuotes:       make(map[string]*liveQuoteEntry),
-		liveCandles:      make(map[string]*liveCandleEntry),
-		liveDepth:        make(map[string]NormalizedDepth),
-		liveTrades:       make(map[string][]NormalizedTrade),
-		liveBrokers:      make(map[string]NormalizedBrokers),
+		upstream:             opts.Upstream,
+		limiter:              opts.Limiter,
+		maxSubscriptions:     maxSubs,
+		unsubGrace:           opts.UnsubGrace,
+		now:                  nowFn,
+		quoteRefreshInterval: interval,
+		ctx:                  hubCtx,
+		cancel:               hubCancel,
+		nextClientID:         1,
+		clients:              make(map[*ClientSession]struct{}),
+		symbolLanes:          make(map[string]chan struct{}),
+		marketSubs:           make(map[string]*marketSubEntry),
+		candleSubs:           make(map[string]*candleSubEntry),
+		liveQuotes:           make(map[string]*liveQuoteEntry),
+		liveCandles:          make(map[string]*liveCandleEntry),
+		liveDepth:            make(map[string]NormalizedDepth),
+		liveTrades:           make(map[string][]NormalizedTrade),
+		liveBrokers:          make(map[string]NormalizedBrokers),
 	}
 	h.upstream.SetListeners(UpstreamListeners{
 		OnQuote:       h.handleQuotePush,
@@ -134,6 +160,7 @@ func NewSubscriptionHub(opts SubscriptionHubOptions) *SubscriptionHub {
 		OnTrades:      h.handleTradesPush,
 		OnBrokers:     h.handleBrokersPush,
 	})
+	go h.runQuoteRefresh()
 	return h
 }
 
@@ -268,10 +295,147 @@ func parseStringField(raw map[string]json.RawMessage, key string) string {
 	return ""
 }
 
-func (h *SubscriptionHub) handleSubscribe(ctx context.Context, session *ClientSession, rawObj map[string]json.RawMessage) error {
-	h.opsMu.Lock()
-	defer h.opsMu.Unlock()
+// acquireSymbolLanes reserves all requested symbols atomically and returns with h.mu held.
+func (h *SubscriptionHub) acquireSymbolLanes(ctx context.Context, symbols []string) (func(), error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		h.mu.Lock()
+		var pending <-chan struct{}
+		for _, sym := range symbols {
+			if ch := h.symbolLanes[sym]; ch != nil {
+				pending = ch
+				break
+			}
+		}
+		if pending == nil && !h.closed {
+			return h.reserveSymbolLanesLocked(symbols), nil
+		}
+		closed := h.closed
+		h.mu.Unlock()
+		if closed {
+			return nil, NewHubError(503, "HUB_SHUTTING_DOWN", "Gateway is shutting down")
+		}
+		select {
+		case <-pending:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-h.ctx.Done():
+			return nil, NewHubError(503, "HUB_SHUTTING_DOWN", "Gateway is shutting down")
+		}
+	}
+}
 
+func (h *SubscriptionHub) reserveSymbolLanesLocked(symbols []string) func() {
+	reserved := make(map[string]chan struct{}, len(symbols))
+	for _, sym := range symbols {
+		if _, exists := reserved[sym]; exists {
+			continue
+		}
+		done := make(chan struct{})
+		reserved[sym] = done
+		h.symbolLanes[sym] = done
+	}
+	return sync.OnceFunc(func() {
+		h.mu.Lock()
+		for sym, done := range reserved {
+			if h.symbolLanes[sym] == done {
+				delete(h.symbolLanes, sym)
+			}
+			close(done)
+		}
+		h.mu.Unlock()
+	})
+}
+
+func (h *SubscriptionHub) releaseSymbolLane(symbol string, done chan struct{}) {
+	h.mu.Lock()
+	if h.symbolLanes[symbol] == done {
+		delete(h.symbolLanes, symbol)
+	}
+	close(done)
+	h.mu.Unlock()
+}
+
+// queueSymbolReleaseLocked reserves a symbol's lane before waiting for earlier wire operations.
+func (h *SubscriptionHub) queueSymbolReleaseLocked(symbol string, release func()) {
+	previous := h.symbolLanes[symbol]
+	done := make(chan struct{})
+	h.symbolLanes[symbol] = done
+	go func() {
+		defer h.releaseSymbolLane(symbol, done)
+		if previous != nil {
+			select {
+			case <-previous:
+			case <-h.ctx.Done():
+				return
+			}
+		}
+		release()
+	}()
+}
+
+func isRetryableRollbackError(err error) bool {
+	hubErr, ok := errors.AsType[*HubError](err)
+	return ok && (hubErr.Code == "HUB_QUEUE_FULL" || hubErr.HasUpstreamCode(301606))
+}
+
+func isAmbiguousWireError(ctx context.Context, err error) bool {
+	return ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+func (h *SubscriptionHub) rollbackWire(label string, fn func(context.Context) error) {
+	ctx, cancel := context.WithTimeout(h.ctx, rollbackWireTimeout)
+	defer cancel()
+	const maxAttempts = 3
+	for attempt := range maxAttempts {
+		_, err, _ := scheduleWireOperation(h.limiter, ctx, PriorityHigh, label, func(c context.Context) (struct{}, error) {
+			return struct{}{}, fn(c)
+		})
+		if err == nil || !isRetryableRollbackError(err) || attempt == maxAttempts-1 {
+			return
+		}
+		timer := time.NewTimer(250 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
+func (h *SubscriptionHub) clearLiveMarketDataLocked(symbol string, ch SubscribeChannel) {
+	switch ch {
+	case ChannelQuote:
+		delete(h.liveQuotes, symbol)
+	case ChannelDepth:
+		delete(h.liveDepth, symbol)
+	case ChannelTrades:
+		delete(h.liveTrades, symbol)
+	case ChannelBrokers:
+		delete(h.liveBrokers, symbol)
+	}
+}
+
+func (h *SubscriptionHub) discardCreatedMarketSubLocked(key string, created *marketSubEntry) {
+	if h.marketSubs[key] != created {
+		return
+	}
+	if created.graceTimer != nil {
+		created.graceTimer.Stop()
+		created.graceTimer = nil
+	}
+	created.graceGeneration++
+	delete(h.marketSubs, key)
+	h.clearLiveMarketDataLocked(created.symbol, created.channel)
+}
+
+func (h *SubscriptionHub) handleSubscribe(ctx context.Context, session *ClientSession, rawObj map[string]json.RawMessage) error {
 	symbols, err := parseSymbolsField(rawObj, h.maxSubscriptions)
 	if err != nil {
 		return err
@@ -287,11 +451,21 @@ func (h *SubscriptionHub) handleSubscribe(ctx context.Context, session *ClientSe
 	}
 	var newlyActivated []channelSyms
 	var newlyActivatedQuote []string
+	quoteGenerations := make(map[string]*marketSubEntry)
+	quoteEpochs := make(map[string]uint64)
 	var addedSessionKeys []string
-	var createdSubs []string
-	var incrementedSubs []string
+	createdEntries := make(map[string]*marketSubEntry)
 
-	h.mu.Lock()
+	releaseLanes, err := h.acquireSymbolLanes(ctx, symbols)
+	if err != nil {
+		return err
+	}
+	defer releaseLanes()
+
+	if _, active := h.clients[session]; !active {
+		h.mu.Unlock()
+		return context.Canceled
+	}
 	if err := h.assertWithinSubscriptionLimitLocked(symbols); err != nil {
 		h.mu.Unlock()
 		return err
@@ -308,23 +482,28 @@ func (h *SubscriptionHub) handleSubscribe(ctx context.Context, session *ClientSe
 
 			entry, exists := h.marketSubs[key]
 			if !exists {
-				h.marketSubs[key] = &marketSubEntry{
+				entry = &marketSubEntry{
 					symbol:   sym,
 					channel:  ch,
 					refCount: 1,
 				}
-				createdSubs = append(createdSubs, key)
+				h.marketSubs[key] = entry
+				createdEntries[key] = entry
 				activatedForCh = append(activatedForCh, sym)
 				if ch == ChannelQuote {
 					newlyActivatedQuote = append(newlyActivatedQuote, sym)
+					quoteGenerations[sym] = entry
+					quoteEpochs[sym] = entry.sessionGeneration
+					entry.quoteRefreshing = true
+					entry.lastQuoteAttempt = h.now()
 				}
 			} else {
+				entry.graceGeneration++
 				if entry.graceTimer != nil {
 					entry.graceTimer.Stop()
 					entry.graceTimer = nil
 				}
 				entry.refCount++
-				incrementedSubs = append(incrementedSubs, key)
 			}
 		}
 		if len(activatedForCh) > 0 {
@@ -333,35 +512,64 @@ func (h *SubscriptionHub) handleSubscribe(ctx context.Context, session *ClientSe
 	}
 	h.mu.Unlock()
 
+	var wireToUndo []channelSyms
+	var subErr error
 	for _, item := range newlyActivated {
 		ch := item.channel
 		syms := item.symbols
-		if _, err := ScheduleTyped(h.limiter, ctx, PriorityHigh, "ws.subscribe."+string(ch), func(c context.Context) (struct{}, error) {
+		_, wireErr, started := scheduleWireOperation(h.limiter, ctx, PriorityHigh, "ws.subscribe."+string(ch), func(c context.Context) (struct{}, error) {
 			return struct{}{}, h.upstream.Subscribe(c, syms, []SubscribeChannel{ch})
-		}); err != nil {
-			h.mu.Lock()
-			for _, key := range addedSessionKeys {
-				delete(session.marketKeys, key)
+		})
+		if wireErr == nil {
+			wireToUndo = append(wireToUndo, item)
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				subErr = ctxErr
+				break
 			}
-			for _, key := range createdSubs {
-				delete(h.marketSubs, key)
-			}
-			for _, key := range incrementedSubs {
-				if entry, ok := h.marketSubs[key]; ok && entry.refCount > 1 {
-					entry.refCount--
-				}
-			}
-			h.mu.Unlock()
-			return err
+			continue
 		}
+		if started && isAmbiguousWireError(ctx, wireErr) {
+			wireToUndo = append(wireToUndo, item)
+		}
+		subErr = wireErr
+		break
+	}
+	if subErr != nil {
+		h.mu.Lock()
+		for _, key := range addedSessionKeys {
+			if _, stillInSession := session.marketKeys[key]; !stillInSession {
+				continue
+			}
+			delete(session.marketKeys, key)
+			if created := createdEntries[key]; created != nil {
+				h.discardCreatedMarketSubLocked(key, created)
+			} else {
+				h.decrementMarketRefLocked(key)
+			}
+		}
+		for key, created := range createdEntries {
+			h.discardCreatedMarketSubLocked(key, created)
+		}
+		h.mu.Unlock()
+
+		for i := len(wireToUndo) - 1; i >= 0; i-- {
+			item := wireToUndo[i]
+			h.rollbackWire("ws.rollback_subscribe."+string(item.channel), func(c context.Context) error {
+				return h.upstream.Unsubscribe(c, item.symbols, []SubscribeChannel{item.channel})
+			})
+		}
+		return subErr
 	}
 
 	if slices.Contains(channels, ChannelQuote) && len(newlyActivatedQuote) > 0 {
 		h.mu.Lock()
-		var missingSnapshot []string
-		for _, s := range newlyActivatedQuote {
-			if _, ok := h.liveQuotes[s]; !ok {
-				missingSnapshot = append(missingSnapshot, s)
+		missingSnapshot := make([]string, 0, len(newlyActivatedQuote))
+		if !h.closed {
+			for _, sym := range newlyActivatedQuote {
+				generation := quoteGenerations[sym]
+				if generation != nil && h.marketSubs[sym+":quote"] == generation && generation.refCount > 0 {
+					missingSnapshot = append(missingSnapshot, sym)
+				}
 			}
 		}
 		h.mu.Unlock()
@@ -370,17 +578,28 @@ func (h *SubscriptionHub) handleSubscribe(ctx context.Context, session *ClientSe
 			snapshots, err := ScheduleTyped(h.limiter, ctx, PriorityHigh, "ws.seed_quote", func(c context.Context) ([]NormalizedQuote, error) {
 				return h.upstream.Quote(c, missingSnapshot)
 			})
+			h.mu.Lock()
 			if err == nil {
-				stamp := h.now()
-				h.mu.Lock()
 				for _, snap := range snapshots {
-					qCopy := snap
-					h.liveQuotes[snap.Symbol] = &liveQuoteEntry{quote: qCopy, updatedAt: stamp}
+					generation := quoteGenerations[snap.Symbol]
+					if generation != nil && h.marketSubs[snap.Symbol+":quote"] == generation && generation.refCount > 0 && !h.closed {
+						h.mergeQuoteSnapshotLocked(snap, h.now(), generation.sessionGeneration == quoteEpochs[snap.Symbol])
+					}
 				}
-				h.mu.Unlock()
+			}
+			h.mu.Unlock()
+		}
+		h.mu.Lock()
+		for symbol, generation := range quoteGenerations {
+			if h.marketSubs[symbol+":quote"] == generation {
+				generation.quoteRefreshing = false
 			}
 		}
+		h.scheduleQuoteRefreshLocked(nil)
+		h.mu.Unlock()
 	}
+
+	releaseLanes()
 
 	h.sendJSON(session.WS, map[string]any{
 		"type":     "ack",
@@ -389,6 +608,7 @@ func (h *SubscriptionHub) handleSubscribe(ctx context.Context, session *ClientSe
 		"channels": channels,
 	})
 
+	h.quoteBroadcastMu.Lock()
 	var quoteSnaps []NormalizedQuote
 	var depthSnaps []NormalizedDepth
 	h.mu.Lock()
@@ -415,6 +635,7 @@ func (h *SubscriptionHub) handleSubscribe(ctx context.Context, session *ClientSe
 			"data":   snap,
 		})
 	}
+	h.quoteBroadcastMu.Unlock()
 	for _, snap := range depthSnaps {
 		h.sendJSON(session.WS, map[string]any{
 			"type":   "depth",
@@ -426,9 +647,6 @@ func (h *SubscriptionHub) handleSubscribe(ctx context.Context, session *ClientSe
 }
 
 func (h *SubscriptionHub) handleUnsubscribe(session *ClientSession, rawObj map[string]json.RawMessage) error {
-	h.opsMu.Lock()
-	defer h.opsMu.Unlock()
-
 	symbols, err := parseSymbolsField(rawObj, h.maxSubscriptions)
 	if err != nil {
 		return err
@@ -461,9 +679,6 @@ func (h *SubscriptionHub) handleUnsubscribe(session *ClientSession, rawObj map[s
 }
 
 func (h *SubscriptionHub) handleSubscribeCandlesticks(ctx context.Context, session *ClientSession, rawObj map[string]json.RawMessage) error {
-	h.opsMu.Lock()
-	defer h.opsMu.Unlock()
-
 	symbol, err := NormalizeSymbol(parseStringField(rawObj, "symbol"))
 	if err != nil {
 		return err
@@ -483,7 +698,16 @@ func (h *SubscriptionHub) handleSubscribeCandlesticks(ctx context.Context, sessi
 
 	key := symbol + ":" + string(period)
 
-	h.mu.Lock()
+	releaseLane, err := h.acquireSymbolLanes(ctx, []string{symbol})
+	if err != nil {
+		return err
+	}
+	defer releaseLane()
+
+	if _, active := h.clients[session]; !active {
+		h.mu.Unlock()
+		return context.Canceled
+	}
 	if err := h.assertWithinSubscriptionLimitLocked([]string{symbol}); err != nil {
 		h.mu.Unlock()
 		return err
@@ -501,58 +725,100 @@ func (h *SubscriptionHub) handleSubscribeCandlesticks(ctx context.Context, sessi
 	}
 	_, alreadyInSession := session.candleKeys[key]
 	addedToSession := !alreadyInSession
-	createdEntry := addedToSession && !exists
+	sessionUpgraded := exists && entry.session != effectiveSession
 
 	if addedToSession {
 		session.candleKeys[key] = struct{}{}
-		if !exists {
-			entry = &candleSubEntry{
-				symbol:   symbol,
-				period:   period,
-				session:  effectiveSession,
-				refCount: 1,
-			}
-			h.candleSubs[key] = entry
-		} else {
+	}
+	if !exists {
+		entry = &candleSubEntry{
+			symbol:   symbol,
+			period:   period,
+			session:  effectiveSession,
+			refCount: 1,
+		}
+		h.candleSubs[key] = entry
+	} else {
+		if addedToSession {
+			entry.graceGeneration++
 			if entry.graceTimer != nil {
 				entry.graceTimer.Stop()
 				entry.graceTimer = nil
 			}
 			entry.refCount++
-			entry.session = effectiveSession
 		}
+		entry.session = effectiveSession
 	}
 	h.mu.Unlock()
 
 	if needsUpstreamCall {
-		initial, err := ScheduleTyped(h.limiter, ctx, PriorityHigh, "ws.subscribe_candlesticks", func(c context.Context) ([]NormalizedCandlestick, error) {
+		initial, wireErr, started := scheduleWireOperation(h.limiter, ctx, PriorityHigh, "ws.subscribe_candlesticks", func(c context.Context) ([]NormalizedCandlestick, error) {
 			return h.upstream.SubscribeCandlesticks(c, symbol, period, effectiveSession)
 		})
-		if err != nil {
+		subErr := wireErr
+		if subErr == nil {
+			subErr = ctx.Err()
+		}
+		if subErr != nil {
+			wireMaybeActed := started && (wireErr == nil || isAmbiguousWireError(ctx, wireErr))
+			var rollbackWireFn func(context.Context) error
+
 			h.mu.Lock()
 			if addedToSession {
-				delete(session.candleKeys, key)
-				if createdEntry {
-					delete(h.candleSubs, key)
-				} else if cur, ok := h.candleSubs[key]; ok {
-					if cur.refCount > 1 {
+				if _, stillInSession := session.candleKeys[key]; stillInSession {
+					delete(session.candleKeys, key)
+					if cur := h.candleSubs[key]; cur == entry {
 						cur.refCount--
-					}
-					if prevSession != "" {
-						cur.session = prevSession
 					}
 				}
 			}
+			cur := h.candleSubs[key]
+			if cur == entry {
+				if cur.refCount <= 0 {
+					cur.graceGeneration++
+					if cur.graceTimer != nil {
+						cur.graceTimer.Stop()
+						cur.graceTimer = nil
+					}
+					delete(h.candleSubs, key)
+					delete(h.liveCandles, key)
+					if exists || wireMaybeActed {
+						rollbackWireFn = func(c context.Context) error {
+							return h.upstream.UnsubscribeCandlesticks(c, symbol, period)
+						}
+					}
+				} else if sessionUpgraded {
+					cur.session = prevSession
+					if wireMaybeActed {
+						rollbackWireFn = func(c context.Context) error {
+							_, err := h.upstream.SubscribeCandlesticks(c, symbol, period, prevSession)
+							return err
+						}
+					}
+				}
+			} else if wireMaybeActed && !h.closed {
+				rollbackWireFn = func(c context.Context) error {
+					return h.upstream.UnsubscribeCandlesticks(c, symbol, period)
+				}
+			}
 			h.mu.Unlock()
-			return err
+
+			if rollbackWireFn != nil {
+				h.rollbackWire("ws.rollback_candlesticks", rollbackWireFn)
+			}
+			return subErr
 		}
 		h.mu.Lock()
-		h.liveCandles[key] = &liveCandleEntry{
-			session: effectiveSession,
-			bars:    sortAndTrimCandles(initial),
+		if !h.closed && h.candleSubs[key] == entry && entry.refCount > 0 {
+			h.liveCandles[key] = &liveCandleEntry{
+				session: effectiveSession,
+				bars:    sortAndTrimCandles(initial),
+			}
 		}
 		h.mu.Unlock()
 	}
+
+	releaseLane()
 
 	h.sendJSON(session.WS, map[string]any{
 		"type":    "ack",
@@ -584,9 +850,6 @@ func (h *SubscriptionHub) handleSubscribeCandlesticks(ctx context.Context, sessi
 }
 
 func (h *SubscriptionHub) handleUnsubscribeCandlesticks(session *ClientSession, rawObj map[string]json.RawMessage) error {
-	h.opsMu.Lock()
-	defer h.opsMu.Unlock()
-
 	symbol, err := NormalizeSymbol(parseStringField(rawObj, "symbol"))
 	if err != nil {
 		return err
@@ -665,6 +928,7 @@ func (h *SubscriptionHub) Close() {
 		return
 	}
 	h.closed = true
+	h.cancel()
 	for _, entry := range h.marketSubs {
 		if entry.graceTimer != nil {
 			entry.graceTimer.Stop()
@@ -730,41 +994,40 @@ func (h *SubscriptionHub) decrementMarketRefLocked(key string) {
 	if entry.refCount > 0 {
 		return
 	}
+	entry.graceGeneration++
+	generation := entry.graceGeneration
 
-	release := func() {
+	execRelease := func() {
 		h.mu.Lock()
-		latest, exists := h.marketSubs[key]
-		if !exists || latest.refCount > 0 || h.closed {
+		latest := h.marketSubs[key]
+		if latest != entry || latest.graceGeneration != generation || latest.refCount > 0 || h.closed {
 			h.mu.Unlock()
 			return
 		}
 		delete(h.marketSubs, key)
-		switch latest.channel {
-		case ChannelQuote:
-			delete(h.liveQuotes, latest.symbol)
-		case ChannelDepth:
-			delete(h.liveDepth, latest.symbol)
-		case ChannelTrades:
-			delete(h.liveTrades, latest.symbol)
-		case ChannelBrokers:
-			delete(h.liveBrokers, latest.symbol)
-		}
-		sym := latest.symbol
-		ch := latest.channel
+		h.clearLiveMarketDataLocked(latest.symbol, latest.channel)
+		sym, ch := latest.symbol, latest.channel
 		h.mu.Unlock()
 
-		go func() {
-			_, _ = h.limiter.Do(context.Background(), PriorityLow, "ws.unsubscribe."+string(ch), func(c context.Context) (any, error) {
-				return nil, h.upstream.Unsubscribe(c, []string{sym}, []SubscribeChannel{ch})
-			})
-		}()
+		_, _ = h.limiter.Do(h.ctx, PriorityLow, "ws.unsubscribe."+string(ch), func(c context.Context) (any, error) {
+			return nil, h.upstream.Unsubscribe(c, []string{sym}, []SubscribeChannel{ch})
+		})
 	}
 
 	if h.unsubGrace <= 0 {
-		release()
+		h.queueSymbolReleaseLocked(entry.symbol, execRelease)
 		return
 	}
-	entry.graceTimer = time.AfterFunc(h.unsubGrace, release)
+	entry.graceTimer = time.AfterFunc(h.unsubGrace, func() {
+		h.mu.Lock()
+		latest := h.marketSubs[key]
+		if latest != entry || latest.graceGeneration != generation || latest.refCount > 0 || h.closed {
+			h.mu.Unlock()
+			return
+		}
+		h.queueSymbolReleaseLocked(latest.symbol, execRelease)
+		h.mu.Unlock()
+	})
 }
 
 func (h *SubscriptionHub) decrementCandleRefLocked(key string) {
@@ -776,38 +1039,71 @@ func (h *SubscriptionHub) decrementCandleRefLocked(key string) {
 	if entry.refCount > 0 {
 		return
 	}
+	entry.graceGeneration++
+	generation := entry.graceGeneration
 
-	release := func() {
+	execRelease := func() {
 		h.mu.Lock()
-		latest, exists := h.candleSubs[key]
-		if !exists || latest.refCount > 0 || h.closed {
+		latest := h.candleSubs[key]
+		if latest != entry || latest.graceGeneration != generation || latest.refCount > 0 || h.closed {
 			h.mu.Unlock()
 			return
 		}
 		delete(h.candleSubs, key)
 		delete(h.liveCandles, key)
-		sym := latest.symbol
-		period := latest.period
+		sym, period := latest.symbol, latest.period
 		h.mu.Unlock()
 
-		go func() {
-			_, _ = h.limiter.Do(context.Background(), PriorityLow, "ws.unsubscribe_candlesticks", func(c context.Context) (any, error) {
-				return nil, h.upstream.UnsubscribeCandlesticks(c, sym, period)
-			})
-		}()
+		_, _ = h.limiter.Do(h.ctx, PriorityLow, "ws.unsubscribe_candlesticks", func(c context.Context) (any, error) {
+			return nil, h.upstream.UnsubscribeCandlesticks(c, sym, period)
+		})
 	}
 
 	if h.unsubGrace <= 0 {
-		release()
+		h.queueSymbolReleaseLocked(entry.symbol, execRelease)
 		return
 	}
-	entry.graceTimer = time.AfterFunc(h.unsubGrace, release)
+	entry.graceTimer = time.AfterFunc(h.unsubGrace, func() {
+		h.mu.Lock()
+		latest := h.candleSubs[key]
+		if latest != entry || latest.graceGeneration != generation || latest.refCount > 0 || h.closed {
+			h.mu.Unlock()
+			return
+		}
+		h.queueSymbolReleaseLocked(latest.symbol, execRelease)
+		h.mu.Unlock()
+	})
 }
 
 func (h *SubscriptionHub) handleQuotePush(event NormalizedPushQuote) {
+	h.quoteBroadcastMu.Lock()
+	defer h.quoteBroadcastMu.Unlock()
 	subKey := event.Symbol + ":quote"
 
 	h.mu.Lock()
+	sub := h.marketSubs[subKey]
+	if sub != nil && sub.refCount > 0 && h.liveQuotes[event.Symbol] == nil {
+		h.liveQuotes[event.Symbol] = &liveQuoteEntry{quote: NormalizedQuote{Symbol: event.Symbol, Market: event.Market}}
+	}
+	var invalidated *NormalizedQuote
+	if sub != nil && sub.refCount > 0 && event.Time > sub.lastSessionTime {
+		transition := sub.lastSessionTime == 0 || sub.lastSession != event.TradeSession || quoteDay(event.Market, sub.lastSessionTime) != quoteDay(event.Market, event.Time)
+		if transition {
+			sub.sessionGeneration++
+			sub.lastQuoteAttempt = time.Time{}
+			if entry := h.liveQuotes[event.Symbol]; entry != nil {
+				q := entry.quote
+				q.PrevClose = nil
+				q.PreMarketQuote = clearSessionPrevClose(q.PreMarketQuote)
+				q.PostMarketQuote = clearSessionPrevClose(q.PostMarketQuote)
+				q.OvernightQuote = clearSessionPrevClose(q.OvernightQuote)
+				entry.quote = q
+				invalidated = &q
+			}
+		}
+		sub.lastSession, sub.lastSessionTime = event.TradeSession, event.Time
+	}
+	h.scheduleQuoteRefreshLocked(sub)
 	if existingEntry, ok := h.liveQuotes[event.Symbol]; ok {
 		q := existingEntry.quote
 		switch event.TradeSession {
@@ -839,19 +1135,19 @@ func (h *SubscriptionHub) handleQuotePush(event NormalizedPushQuote) {
 			}
 		case TradeSessionPre:
 			if q.PreMarketQuote == nil || q.PreMarketQuote.Time == nil || event.Time >= *q.PreMarketQuote.Time {
-				q.PreMarketQuote = mergePrePost(q.PreMarketQuote, event, q.PrevClose)
+				q.PreMarketQuote = mergePrePost(q.PreMarketQuote, event)
 				existingEntry.quote = q
 				existingEntry.updatedAt = h.now()
 			}
 		case TradeSessionPost:
 			if q.PostMarketQuote == nil || q.PostMarketQuote.Time == nil || event.Time >= *q.PostMarketQuote.Time {
-				q.PostMarketQuote = mergePrePost(q.PostMarketQuote, event, q.PrevClose)
+				q.PostMarketQuote = mergePrePost(q.PostMarketQuote, event)
 				existingEntry.quote = q
 				existingEntry.updatedAt = h.now()
 			}
 		case TradeSessionOvernight:
 			if q.OvernightQuote == nil || q.OvernightQuote.Time == nil || event.Time >= *q.OvernightQuote.Time {
-				q.OvernightQuote = mergePrePost(q.OvernightQuote, event, q.PrevClose)
+				q.OvernightQuote = mergePrePost(q.OvernightQuote, event)
 				existingEntry.quote = q
 				existingEntry.updatedAt = h.now()
 			}
@@ -866,11 +1162,163 @@ func (h *SubscriptionHub) handleQuotePush(event NormalizedPushQuote) {
 	if len(targets) == 0 {
 		return
 	}
+	if invalidated != nil {
+		h.broadcastTargets(targets, map[string]any{"type": "quote_snapshot", "symbol": event.Symbol, "data": *invalidated})
+	}
 	h.broadcastTargets(targets, map[string]any{
 		"type":   "quote",
 		"symbol": event.Symbol,
 		"data":   event,
 	})
+}
+
+func (h *SubscriptionHub) runQuoteRefresh() {
+	ticker := time.NewTicker(h.quoteRefreshInterval / 12)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-h.ctx.Done():
+			return
+		case <-ticker.C:
+			h.mu.Lock()
+			h.scheduleQuoteRefreshLocked(nil)
+			h.mu.Unlock()
+		}
+	}
+}
+
+func (h *SubscriptionHub) scheduleQuoteRefreshLocked(_ *marketSubEntry) {
+	now := h.now()
+	if h.closed || h.quoteBatchRunning || (!h.lastQuoteBatch.IsZero() && now.Sub(h.lastQuoteBatch) < h.quoteRefreshInterval/12) {
+		return
+	}
+	var eligible []*marketSubEntry
+	for _, sub := range h.marketSubs {
+		if sub.channel == ChannelQuote && sub.refCount > 0 && !sub.quoteRefreshing && (sub.lastQuoteAttempt.IsZero() || now.Sub(sub.lastQuoteAttempt) >= h.quoteRefreshInterval) {
+			eligible = append(eligible, sub)
+		}
+	}
+	if len(eligible) == 0 {
+		return
+	}
+	slices.SortFunc(eligible, func(a, b *marketSubEntry) int { return a.lastQuoteAttempt.Compare(b.lastQuoteAttempt) })
+	if len(eligible) > 50 {
+		eligible = eligible[:50]
+	}
+	for _, sub := range eligible {
+		sub.quoteRefreshing = true
+		sub.lastQuoteAttempt = now
+	}
+	h.lastQuoteBatch = now
+	h.quoteBatchRunning = true
+	epochs := make(map[string]uint64, len(eligible))
+	for _, sub := range eligible {
+		epochs[sub.symbol] = sub.sessionGeneration
+	}
+	go h.refreshQuoteBatch(eligible, epochs)
+}
+
+func (h *SubscriptionHub) refreshQuoteBatch(generations []*marketSubEntry, epochs map[string]uint64) {
+	symbols := make([]string, 0, len(generations))
+	bySymbol := make(map[string]*marketSubEntry, len(generations))
+	for _, sub := range generations {
+		symbols = append(symbols, sub.symbol)
+		bySymbol[sub.symbol] = sub
+	}
+	ctx, cancel := context.WithTimeout(h.ctx, quoteRefreshTimeout)
+	defer cancel()
+	snapshots, err := ScheduleTyped(h.limiter, ctx, PriorityLow, "ws.refresh_quote", func(c context.Context) ([]NormalizedQuote, error) {
+		return h.upstream.Quote(c, symbols)
+	})
+	h.quoteBroadcastMu.Lock()
+	defer h.quoteBroadcastMu.Unlock()
+	h.mu.Lock()
+	h.quoteBatchRunning = false
+	for _, sub := range generations {
+		sub.quoteRefreshing = false
+	}
+	if h.closed || err != nil {
+		h.mu.Unlock()
+		return
+	}
+	type delivery struct {
+		quote   NormalizedQuote
+		targets []OutboundSocket
+	}
+	var deliveries []delivery
+	for _, snapshot := range snapshots {
+		generation := bySymbol[snapshot.Symbol]
+		if generation == nil || h.marketSubs[snapshot.Symbol+":quote"] != generation || generation.refCount <= 0 {
+			continue
+		}
+		h.mergeQuoteSnapshotLocked(snapshot, h.now(), generation.sessionGeneration == epochs[snapshot.Symbol])
+		q := h.liveQuotes[snapshot.Symbol].quote
+		targets := h.matchingClientsLocked(func(c *ClientSession) bool { _, ok := c.marketKeys[snapshot.Symbol+":quote"]; return ok })
+		deliveries = append(deliveries, delivery{q, targets})
+	}
+	h.mu.Unlock()
+	for _, d := range deliveries {
+		h.broadcastTargets(d.targets, map[string]any{"type": "quote_snapshot", "symbol": d.quote.Symbol, "data": d.quote})
+	}
+}
+
+func (h *SubscriptionHub) mergeQuoteSnapshotLocked(snapshot NormalizedQuote, now time.Time, freshRefs bool) {
+	entry := h.liveQuotes[snapshot.Symbol]
+	if entry == nil {
+		entry = &liveQuoteEntry{quote: NormalizedQuote{Symbol: snapshot.Symbol}}
+		h.liveQuotes[snapshot.Symbol] = entry
+	}
+	q := entry.quote
+	if snapshot.Time > q.Time || (q.Time == 0 && snapshot.Time == 0 && q.LastDone == nil) {
+		q.Market, q.LastDone, q.Open, q.High, q.Low = snapshot.Market, snapshot.LastDone, snapshot.Open, snapshot.High, snapshot.Low
+		q.Timestamp, q.Time, q.Volume, q.Turnover, q.TradeStatus = snapshot.Timestamp, snapshot.Time, snapshot.Volume, snapshot.Turnover, snapshot.TradeStatus
+	}
+	if freshRefs {
+		q.PrevClose = snapshot.PrevClose
+		q.PreMarketQuote = mergeSessionPrevClose(q.PreMarketQuote, snapshot.PreMarketQuote)
+		q.PostMarketQuote = mergeSessionPrevClose(q.PostMarketQuote, snapshot.PostMarketQuote)
+		q.OvernightQuote = mergeSessionPrevClose(q.OvernightQuote, snapshot.OvernightQuote)
+	}
+	entry.quote = q
+	entry.updatedAt = now
+}
+
+func quoteDay(market MarketCode, timestamp int64) string {
+	loc := time.UTC
+	switch market {
+	case MarketUS:
+		loc = tzNewYork
+	case MarketHK:
+		loc = tzHongKong
+	case MarketCN:
+		loc = tzShanghai
+	}
+	return time.Unix(timestamp, 0).In(loc).Format("2006-01-02")
+}
+
+func clearSessionPrevClose(q *NormalizedPrePostQuote) *NormalizedPrePostQuote {
+	if q == nil {
+		return nil
+	}
+	copy := *q
+	copy.PrevClose = nil
+	return &copy
+}
+
+func mergeSessionPrevClose(current, snapshot *NormalizedPrePostQuote) *NormalizedPrePostQuote {
+	if snapshot == nil {
+		return current
+	}
+	if current == nil {
+		copy := *snapshot
+		return &copy
+	}
+	copy := *current
+	if snapshot.Time != nil && (current.Time == nil || *snapshot.Time > *current.Time) {
+		copy = *snapshot
+	}
+	copy.PrevClose = snapshot.PrevClose
+	return &copy
 }
 
 func (h *SubscriptionHub) handleCandlestickPush(event NormalizedPushCandlestick) {
@@ -1013,12 +1461,12 @@ func (h *SubscriptionHub) sendRaw(ws OutboundSocket, data []byte) {
 	_ = ws.Send(data)
 }
 
-func mergePrePost(existing *NormalizedPrePostQuote, push NormalizedPushQuote, fallbackPrevClose *float64) *NormalizedPrePostQuote {
+func mergePrePost(existing *NormalizedPrePostQuote, push NormalizedPushQuote) *NormalizedPrePostQuote {
 	var baseVol int64
 	var curTurnover *float64
 	var curHigh *float64
 	var curLow *float64
-	var prevClose = fallbackPrevClose
+	var prevClose *float64
 
 	if existing != nil {
 		baseVol = existing.Volume
