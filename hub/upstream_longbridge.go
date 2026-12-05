@@ -2505,18 +2505,18 @@ func normalizeTrades(rows []*quotev1.Trade) []NormalizedTrade {
 // HistoryCursorTimezone reports the timezone semantics the hub asserts for the
 // vendor offset cursor. Unverified against a live upstream, so UNKNOWN.
 func (u *LongbridgeUpstream) HistoryCursorTimezone() string {
-	return HistoryCursorTimezoneUnknown
+	return HistoryCursorContractFor(u.config.HistoryCursorContract, "").Timezone
 }
 
 // HistoryCursorBoundary reports whether the cursor minute boundary is inclusive.
 // Unverified, so UNKNOWN.
 func (u *LongbridgeUpstream) HistoryCursorBoundary() string {
-	return HistoryCursorBoundaryUnknown
+	return HistoryCursorContractFor(u.config.HistoryCursorContract, "").Boundary
 }
 
 // HistoryContractVersion reports the cursor contract version being served.
 func (u *LongbridgeUpstream) HistoryContractVersion() string {
-	return HistoryContractVersion
+	return HistoryCursorContractFor(u.config.HistoryCursorContract, "").Version
 }
 
 func compactDateAndMinute(datetimeStr string) (string, string) {

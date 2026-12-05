@@ -16,29 +16,32 @@ import (
 
 // HubConfig holds runtime configuration loaded from environment variables.
 type HubConfig struct {
-	Hosts               []string
-	Port                int
-	APIToken            string
-	RatePerSec          float64
-	RateBurst           int
-	MaxConcurrent       int
-	MaxQueue            int
-	HistoryConcurrency  int // history wire work in flight at once (DESIGN §6 default 1)
-	MaxSubscriptions    int
-	UnsubGraceMs        int
-	QuoteTTLMs          int
-	StaticTTLMs         int
-	AuthMode            string // auto | oauth | apikey
-	OAuthConfigPath     string
-	OAuthClientID       string
-	OAuthCallbackPort   int
-	AppKey              string
-	AppSecret           string
-	AccessToken         string
-	PushCandlestickMode string // realtime | confirmed
-	Language            string // zh-CN | zh-HK | en
-	Region              string // "" | global | cn
-	UpstreamProxy       string // optional socks5/http/https proxy URL
+	Hosts              []string
+	Port               int
+	APIToken           string
+	RatePerSec         float64
+	RateBurst          int
+	MaxConcurrent      int
+	MaxQueue           int
+	HistoryConcurrency int // history wire work in flight at once (DESIGN §6 default 1)
+	// HistoryCursorContract declares which cursor semantics the hub asserts:
+	// "unverified" (default) or "probed-2026-12-05" after the authorized probe.
+	HistoryCursorContract string
+	MaxSubscriptions      int
+	UnsubGraceMs          int
+	QuoteTTLMs            int
+	StaticTTLMs           int
+	AuthMode              string // auto | oauth | apikey
+	OAuthConfigPath       string
+	OAuthClientID         string
+	OAuthCallbackPort     int
+	AppKey                string
+	AppSecret             string
+	AccessToken           string
+	PushCandlestickMode   string // realtime | confirmed
+	Language              string // zh-CN | zh-HK | en
+	Region                string // "" | global | cn
+	UpstreamProxy         string // optional socks5/http/https proxy URL
 }
 
 // ResolveOAuthTokenPath returns the standard Longbridge OpenAPI OAuth token path.
@@ -96,23 +99,24 @@ func DefaultConfig(oauthConfigPath string) HubConfig {
 		oauthClientID = ReadSavedOAuthClientID(oauthConfigPath)
 	}
 	return HubConfig{
-		Hosts:               []string{"127.0.0.1"},
-		Port:                0,
-		RatePerSec:          6,
-		RateBurst:           6,
-		MaxConcurrent:       3,
-		MaxQueue:            200,
-		HistoryConcurrency:  1,
-		MaxSubscriptions:    480,
-		UnsubGraceMs:        60_000,
-		QuoteTTLMs:          2_500,
-		StaticTTLMs:         86_400_000,
-		AuthMode:            "oauth",
-		OAuthConfigPath:     oauthConfigPath,
-		OAuthClientID:       oauthClientID,
-		OAuthCallbackPort:   60355,
-		PushCandlestickMode: "realtime",
-		Language:            "zh-CN",
+		Hosts:                 []string{"127.0.0.1"},
+		Port:                  0,
+		RatePerSec:            6,
+		RateBurst:             6,
+		MaxConcurrent:         3,
+		MaxQueue:              200,
+		HistoryConcurrency:    1,
+		HistoryCursorContract: HistoryContractDeclaredUnverified,
+		MaxSubscriptions:      480,
+		UnsubGraceMs:          60_000,
+		QuoteTTLMs:            2_500,
+		StaticTTLMs:           86_400_000,
+		AuthMode:              "oauth",
+		OAuthConfigPath:       oauthConfigPath,
+		OAuthClientID:         oauthClientID,
+		OAuthCallbackPort:     60355,
+		PushCandlestickMode:   "realtime",
+		Language:              "zh-CN",
 	}
 }
 
@@ -221,6 +225,10 @@ func LoadConfig(lookupEnv func(string) string) (HubConfig, error) {
 	if err != nil {
 		return HubConfig{}, err
 	}
+	historyCursorContract, err := NormalizeHistoryContractDeclaration(lookupEnv("LB_HUB_HISTORY_CURSOR_CONTRACT"))
+	if err != nil {
+		return HubConfig{}, err
+	}
 	maxSubscriptions, err := readEnvInt(lookupEnv, "LB_HUB_MAX_SUBSCRIPTIONS", 480, 1, 500)
 	if err != nil {
 		return HubConfig{}, err
@@ -259,29 +267,30 @@ func LoadConfig(lookupEnv func(string) string) (HubConfig, error) {
 	}
 
 	return HubConfig{
-		Hosts:               parseHosts(lookupEnv("LB_HUB_HOSTS")),
-		Port:                port,
-		APIToken:            strings.TrimSpace(lookupEnv("LB_HUB_API_TOKEN")),
-		RatePerSec:          ratePerSec,
-		RateBurst:           rateBurst,
-		MaxConcurrent:       maxConcurrent,
-		MaxQueue:            maxQueue,
-		HistoryConcurrency:  historyConcurrency,
-		MaxSubscriptions:    maxSubscriptions,
-		UnsubGraceMs:        unsubGraceMs,
-		QuoteTTLMs:          quoteTTLMs,
-		StaticTTLMs:         staticTTLMs,
-		AuthMode:            authModeRaw,
-		OAuthConfigPath:     oauthConfigPath,
-		OAuthClientID:       oauthClientID,
-		OAuthCallbackPort:   oauthCallbackPort,
-		AppKey:              strings.TrimSpace(lookupEnv("LONGBRIDGE_APP_KEY")),
-		AppSecret:           strings.TrimSpace(lookupEnv("LONGBRIDGE_APP_SECRET")),
-		AccessToken:         strings.TrimSpace(lookupEnv("LONGBRIDGE_ACCESS_TOKEN")),
-		PushCandlestickMode: pushCandlestickMode,
-		Language:            language,
-		Region:              regionRaw,
-		UpstreamProxy:       upstreamProxy,
+		Hosts:                 parseHosts(lookupEnv("LB_HUB_HOSTS")),
+		Port:                  port,
+		APIToken:              strings.TrimSpace(lookupEnv("LB_HUB_API_TOKEN")),
+		RatePerSec:            ratePerSec,
+		RateBurst:             rateBurst,
+		MaxConcurrent:         maxConcurrent,
+		MaxQueue:              maxQueue,
+		HistoryConcurrency:    historyConcurrency,
+		HistoryCursorContract: historyCursorContract,
+		MaxSubscriptions:      maxSubscriptions,
+		UnsubGraceMs:          unsubGraceMs,
+		QuoteTTLMs:            quoteTTLMs,
+		StaticTTLMs:           staticTTLMs,
+		AuthMode:              authModeRaw,
+		OAuthConfigPath:       oauthConfigPath,
+		OAuthClientID:         oauthClientID,
+		OAuthCallbackPort:     oauthCallbackPort,
+		AppKey:                strings.TrimSpace(lookupEnv("LONGBRIDGE_APP_KEY")),
+		AppSecret:             strings.TrimSpace(lookupEnv("LONGBRIDGE_APP_SECRET")),
+		AccessToken:           strings.TrimSpace(lookupEnv("LONGBRIDGE_ACCESS_TOKEN")),
+		PushCandlestickMode:   pushCandlestickMode,
+		Language:              language,
+		Region:                regionRaw,
+		UpstreamProxy:         upstreamProxy,
 	}, nil
 }
 

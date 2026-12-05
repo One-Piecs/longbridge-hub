@@ -13,7 +13,7 @@
 | 认证 | OAuth（已保存的 token 文件，access token 在有效期内），`authMode=oauth` |
 | 区域 | `LB_HUB_REGION=cn`（与既有部署一致） |
 | 端口 | 独立探针实例 `127.0.0.1:44131`；既有实例（44130）未触碰 |
-| 规模 | 全程 **11 次** vendor wire 命令（两段探针会话），无 301606/301607，无退避，`historyGuard.active=false` |
+| 规模 | 全程 **13 次** vendor wire 命令（三段探针会话），无 301606/301607，无退避，`historyGuard.active=false` |
 
 ## 2. 探测项与结果
 
@@ -89,6 +89,18 @@
 1. 供应商历史**确实提供** Pre/Post/Overnight 行。Hub 对 `session=all` 透传、对 `intraday` 过滤的行为与真实数据形状一致；Overnight 仍按"未验收时段隔离"处理，不因此放宽确认语义。
 2. 日期区间 + `session=all` 的页不按单个 RTH 自然日对齐（跨到次日 00:59Z），因此"日期模式"不能假设页 = 一天的 RTH。
 3. **元数据陷阱**：`returnedCount == requestedCount == 1000` 时供应商侧没有任何"还有更多"的信号，`truncated=false` 却被我们此前的定义读作"没少给"。现已修正为新增 `atCap`：页用满强制上限即置位，提醒采集端"未截断 ≠ 完整"。覆盖 `TestHistoryPageMetadataFlagsCapSizedPages`。
+
+### P11 声明 probed 契约后的 strict 模式实跑（2 次 wire）
+
+以 `LB_HUB_HISTORY_CURSOR_CONTRACT=probed-2026-12-05` 重启探针实例后：
+
+| 请求 | 结果 |
+|---|---|
+| `GET /health` | `historyContract={declared: probed-2026-12-05, timezone: market-local, boundary: inclusive, version: probed-2026-12-05, strictReady: true, evidence: probe-2026-12-05}` |
+| `contract=strict-v1&mode=offset&datetime=2026-12-04T15:58:00&count=1` | 200/78ms，1 行 `20:58Z`，`cursor` 回显 probed 三元组 + evidence，`atCap` 未出现（1 行远低于上限） |
+| `contract=strict-v1&mode=date&start=end=2026-12-04&count=1000` | 200/93ms，**390 行**（14:30–20:59Z），`truncated=true`，`atCap` 未出现（390 < 1000） |
+
+即：strict 放行后仍是同一条真实数据，游标声明与实测一致；默认部署不声明则保持 503。
 
 ## 3. 由此确定 / 仍未确定
 

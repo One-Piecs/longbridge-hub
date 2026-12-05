@@ -50,6 +50,17 @@ type HistoryGuard struct {
 // the post-restart guard behaviour has not been agreed with the vendor contract.
 const HistoryGuardRestartSemanticsUnknown = "UNKNOWN"
 
+// HistoryContractHealth reports which cursor contract the deployment declares and
+// whether strict history mode may be served under it.
+type HistoryContractHealth struct {
+	Declared    string `json:"declared"`
+	Timezone    string `json:"timezone"`
+	Boundary    string `json:"boundary"`
+	Version     string `json:"version"`
+	StrictReady bool   `json:"strictReady"`
+	Evidence    string `json:"evidence,omitempty"`
+}
+
 type GatewayHealth struct {
 	Status                  string                      `json:"status"`
 	AuthRequired            bool                        `json:"authRequired"`
@@ -60,6 +71,7 @@ type GatewayHealth struct {
 	Caches                  GatewayCachesHealth         `json:"caches"`
 	HistoryUnsupportedUntil *int64                      `json:"historyUnsupportedUntil"`
 	HistoryGuard            HistoryGuard                `json:"historyGuard"`
+	HistoryContract         HistoryContractHealth       `json:"historyContract"`
 	PushDroppedCount        int64                       `json:"pushDroppedCount,omitzero"`
 	IngressDrops            *IngressDropStats           `json:"ingressDrops,omitempty"`
 	StaleEpochDroppedCount  int64                       `json:"staleEpochDroppedCount,omitzero"`
@@ -225,6 +237,26 @@ func ingressStaleEpochDrops(upstream UpstreamQuoteClient) int64 {
 	return 0
 }
 
+// historyContractHealth projects the cursor contract into health so an operator
+// can see whether strict history mode is actually servable.
+func historyContractHealth(contract HistoryCursorContract) HistoryContractHealth {
+	return HistoryContractHealth{
+		Declared:    gDeclared(contract),
+		Timezone:    contract.Timezone,
+		Boundary:    contract.Boundary,
+		Version:     contract.Version,
+		StrictReady: contract.Verified(),
+		Evidence:    contract.Evidence,
+	}
+}
+
+func gDeclared(contract HistoryCursorContract) string {
+	if contract.Verified() {
+		return HistoryContractDeclaredProbed
+	}
+	return HistoryContractDeclaredUnverified
+}
+
 func (g *MarketGateway) GetHealth(ctx context.Context) (GatewayHealth, error) {
 	upstream, err := g.upstream.Meta(ctx)
 	if err != nil {
@@ -298,6 +330,7 @@ func (g *MarketGateway) GetHealth(ctx context.Context) (GatewayHealth, error) {
 			Kline:      g.klineCache.Stats(),
 		},
 		HistoryUnsupportedUntil: histUntil,
+		HistoryContract:         historyContractHealth(g.HistoryCursorContract("")),
 		HistoryGuard: HistoryGuard{
 			Active:           histUntil != nil,
 			UntilMs:          histUntil,
@@ -494,7 +527,7 @@ func (g *MarketGateway) GetHistoryCandlesticks(ctx context.Context, opts History
 // HistoryCursorContract reports the vendor cursor semantics the hub asserts for
 // this request. Unverified dimensions stay UNKNOWN rather than being inferred.
 func (g *MarketGateway) HistoryCursorContract(datetime string) HistoryCursorContract {
-	contract := UnverifiedHistoryCursorContract(datetime)
+	contract := HistoryCursorContractFor(g.config.HistoryCursorContract, datetime)
 	if observer, ok := g.upstream.(interface {
 		HistoryCursorTimezone() string
 		HistoryCursorBoundary() string

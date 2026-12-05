@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"strconv"
@@ -290,14 +291,20 @@ func (s *HubServer) routesHandler() http.Handler {
 			}, headOnly)
 
 		case "/v1/kline/history":
+			strict := false
 			if contracts, present := q["contract"]; present {
-				if len(contracts) == 1 && contracts[0] == "strict-v1" {
-					s.handleRouteError(w, NewHubError(503, "HISTORY_CONTRACT_UNAVAILABLE",
-						"strict history contract requires a verified cursor; timezone, boundary and version are UNVERIFIED ("+HistoryContractVersion+") until an authorized real probe runs"))
-				} else {
+				if len(contracts) != 1 || contracts[0] != "strict-v1" {
 					s.handleRouteError(w, NewHubError(400, "UNSUPPORTED_HISTORY_CONTRACT", "unsupported history contract"))
+					return
 				}
-				return
+				declared := s.gateway.HistoryCursorContract(q.Get("datetime"))
+				if !declared.Verified() {
+					s.handleRouteError(w, NewHubError(503, "HISTORY_CONTRACT_UNAVAILABLE",
+						fmt.Sprintf("strict history contract requires a verified cursor; timezone=%s boundary=%s version=%s (declare %s only after an authorized probe)",
+							declared.Timezone, declared.Boundary, declared.Version, HistoryContractDeclaredProbed)))
+					return
+				}
+				strict = true
 			}
 			symbol, err := NormalizeSymbol(q.Get("symbol"))
 			if err != nil {
@@ -345,6 +352,12 @@ func (s *HubServer) routesHandler() http.Handler {
 				s.handleRouteError(w, err)
 				return
 			}
+			if strict {
+				if err := ValidateStrictHistoryParams(q.Get("mode"), mode, start, end, datetime); err != nil {
+					s.handleRouteError(w, err)
+					return
+				}
+			}
 
 			forwardRaw := strings.ToLower(strings.TrimSpace(q.Get("forward")))
 			if forwardRaw == "" {
@@ -378,7 +391,7 @@ func (s *HubServer) routesHandler() http.Handler {
 				s.handleRouteError(w, err)
 				return
 			}
-			s.writeJSON(w, http.StatusOK, map[string]any{
+			payload := map[string]any{
 				"symbol":    symbol,
 				"market":    market,
 				"period":    period,
@@ -393,7 +406,11 @@ func (s *HubServer) routesHandler() http.Handler {
 				// Per-page metadata lets a collector tell a short page from a
 				// complete one without assuming unverified cursor semantics.
 				"metadata": NewHistoryPageMetadata(count, 1000, candles, s.gateway.HistoryCursorContract(datetime)),
-			}, headOnly)
+			}
+			if strict {
+				payload["contract"] = "strict-v1"
+			}
+			s.writeJSON(w, http.StatusOK, payload, headOnly)
 
 		case "/v1/depth":
 			symbol, err := NormalizeSymbol(q.Get("symbol"))

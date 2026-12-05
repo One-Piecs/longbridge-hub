@@ -73,7 +73,9 @@ func TestStrictContractRejectionNamesUnverifiedDimensions(t *testing.T) {
 	readJSONBody(t, resp, &body)
 	errObj, _ := body["error"].(map[string]any)
 	message, _ := errObj["message"].(string)
-	for _, needle := range []string{"timezone", "boundary", "UNVERIFIED", HistoryContractVersion} {
+	// The rejection must name the concrete unverified dimensions and the
+	// declaration that would unlock strict mode, not just say "not verified".
+	for _, needle := range []string{"timezone=UNKNOWN", "boundary=UNKNOWN", HistoryContractVersion, HistoryContractDeclaredProbed} {
 		if !strings.Contains(message, needle) {
 			t.Fatalf("rejection message %q does not name %q", message, needle)
 		}

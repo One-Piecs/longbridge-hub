@@ -145,3 +145,8 @@
   - 额度记账核对：`wireRequestCount` 与三桶 token 一致（历史命令全部计入 history 桶），`historyGuard.active=false`。
 - 本轮复验（真实上游已参与；单元/集成仍无外网依赖）：见下一条复验记录。
 - 本轮复验（临时 protobuf v1.36.12、GOPROXY=off；真实上游探针已单独记录）：完整普通测试 281 项通过；`go test -race ./...` 281 项通过；`go vet ./...` exit 0；`gofmt -l hub/` 为空；`git diff --check` 干净；CGO=0 的 windows/amd64、darwin/arm64、linux/amd64 构建 exit 0。
+- **H09/H10 提升（契约可声明 + strict 实跑）**：新增 `LB_HUB_HISTORY_CURSOR_CONTRACT`（默认 `unverified`，可选 `probed-2026-12-05`）。默认仍回显 `timezone/boundary=UNKNOWN`、`version=r0-unverified`，`contract=strict-v1` 仍 503；声明 probed 后回显 `market-local`/`inclusive`/`probed-2026-12-05`/`evidence=probe-2026-12-05`，并放行 strict。strict 额外规则：必须显式 `mode=date|offset`、offset 必带 `datetime`、date 要求 `start<=end`、拒绝混用参数；响应回显 `contract=strict-v1`。health 新增 `historyContract{declared,timezone,boundary,version,strictReady,evidence}`。
+  - 真实侧验证（P11，2 次 wire）：声明后 `/health` `strictReady=true`；strict offset count=1 返回 200 且命中锚点 `20:58Z`；strict date 返回 200/390 行、`truncated=true`、`atCap` 未置位。
+  - 覆盖：`TestStrictHistoryModeStaysClosedWithoutProbedDeclaration`、`TestStrictHistoryModeServedWithProbedDeclaration`、`TestStrictHistoryModeRejectsAmbiguousParameters`（5 个子例）、`TestLoadConfigHistoryCursorContract`、`TestUnverifiedContractShapeUnchanged`；原 `TestStrictContractRejectionNamesUnverifiedDimensions` 断言改为要求消息点名 `timezone=UNKNOWN`/`boundary=UNKNOWN`/版本/可解锁声明。
+  - 仍未完成：与 MDS 冻结契约、重复页/重叠页保证。
+- 本轮复验（真实上游已参与 strict 实跑；单元/集成无外网依赖）：完整普通测试 291 项通过；`go test -race ./...` 291 项通过；`go vet ./...` exit 0；`gofmt -l hub/` 为空；`git diff --check` 干净；CGO=0 五目标构建全部 exit 0。

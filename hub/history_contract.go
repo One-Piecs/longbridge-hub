@@ -1,17 +1,30 @@
 package hub
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
-// The vendor offset cursor is addressed by a calendar date plus HH:mm text. The
-// hub has not yet probed a live, already-closed regular session, so it cannot
-// assert which timezone that text is interpreted in, whether the boundary minute
-// is inclusive, or how duplicate/stalled minutes behave.
+// The vendor offset cursor is addressed by a calendar date plus HH:mm text.
 //
-// Rather than inferring those semantics from upstream payloads, the contract is
-// recorded explicitly and every unverified dimension stays UNKNOWN. History
-// evidence remains BLOCKED until an authorized real probe runs.
+// A real authorized probe on 2026-12-05 (docs/remediation/docs/upstream-probe-2026-12-05.md)
+// established two dimensions: the naive datetime is interpreted in market local
+// time with DST applied, and the anchor minute is inclusive. Those values are
+// only declared when the operator explicitly opts in; the default stays
+// UNKNOWN so no collector is told a semantic the deployment did not verify.
 const (
-	// HistoryContractVersion identifies the cursor contract the hub asserts.
+	// HistoryCursorProbeDate is when the cursor semantics were established
+	// against the live vendor.
+	HistoryCursorProbeDate = "2026-12-05"
+
+	// HistoryContractDeclaredUnverified is the default declaration.
+	HistoryContractDeclaredUnverified = "unverified"
+
+	// HistoryContractDeclaredProbed is the opt-in declaration backed by the probe.
+	HistoryContractDeclaredProbed = "probed-" + HistoryCursorProbeDate
+
+	// HistoryContractVersion is kept as the name of the unverified version so
+	// existing clients and tests keep referring to the same string.
 	HistoryContractVersion = "r0-unverified"
 
 	// HistoryCursorTimezoneUnknown marks unverified cursor timezone semantics.
@@ -19,7 +32,55 @@ const (
 
 	// HistoryCursorBoundaryUnknown marks unverified boundary inclusivity.
 	HistoryCursorBoundaryUnknown = "UNKNOWN"
+
+	// HistoryCursorTimezoneMarketLocal is the probed timezone semantic: the
+	// cursor text is market local time and follows DST.
+	HistoryCursorTimezoneMarketLocal = "market-local"
+
+	// HistoryCursorBoundaryInclusive is the probed boundary semantic: the anchor
+	// minute itself is part of the returned page.
+	HistoryCursorBoundaryInclusive = "inclusive"
 )
+
+// NormalizeHistoryContractDeclaration validates the operator-declared cursor
+// contract. An unknown value is rejected instead of silently falling back.
+func NormalizeHistoryContractDeclaration(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", HistoryContractDeclaredUnverified:
+		return HistoryContractDeclaredUnverified, nil
+	case HistoryContractDeclaredProbed:
+		return HistoryContractDeclaredProbed, nil
+	default:
+		return "", fmt.Errorf("invalid history cursor contract %q (use %q or %q)", raw, HistoryContractDeclaredUnverified, HistoryContractDeclaredProbed)
+	}
+}
+
+// HistoryCursorContractFor builds the contract to report for one request under
+// the declared contract mode.
+func HistoryCursorContractFor(declared, datetime string) HistoryCursorContract {
+	contract := HistoryCursorContract{
+		Timezone:       HistoryCursorTimezoneUnknown,
+		Boundary:       HistoryCursorBoundaryUnknown,
+		Version:        HistoryContractVersion,
+		Input:          datetime,
+		SecondsDropped: historyCursorDropsSeconds(datetime),
+	}
+	if declared == HistoryContractDeclaredProbed {
+		contract.Timezone = HistoryCursorTimezoneMarketLocal
+		contract.Boundary = HistoryCursorBoundaryInclusive
+		contract.Version = HistoryContractDeclaredProbed
+		contract.Evidence = "probe-" + HistoryCursorProbeDate
+	}
+	return contract
+}
+
+// Verified reports whether the contract may gate strict history mode: only a
+// probed declaration with no UNKNOWN dimension qualifies.
+func (c HistoryCursorContract) Verified() bool {
+	return c.Timezone != HistoryCursorTimezoneUnknown &&
+		c.Boundary != HistoryCursorBoundaryUnknown &&
+		strings.HasPrefix(c.Version, "probed-")
+}
 
 // HistoryCursorContract describes what is actually known about one history
 // cursor request. Fields are additive so legacy clients keep their shape.
@@ -32,6 +93,8 @@ type HistoryCursorContract struct {
 	// SecondsDropped reports that the caller supplied a second-precision cursor
 	// the vendor cannot address; the hub does not pretend the second survived.
 	SecondsDropped bool `json:"secondsDropped,omitempty"`
+	// Evidence names the probe record the declared values rest on.
+	Evidence string `json:"evidence,omitempty"`
 }
 
 // HistoryPageConstraints declares the parameter rules the hub actually enforces
@@ -97,11 +160,43 @@ func ValidateHistoryMode(modeParam, start, end, datetime string) (string, error)
 	}
 }
 
-func unverifiedHistoryConstraints(maxCount int) HistoryPageConstraints {
+// ValidateStrictHistoryParams applies the extra rules of contract=strict-v1: the
+// mode must be explicit and each mode must carry its own required parameters.
+// Legacy auto-detection stays available on the default contract.
+func ValidateStrictHistoryParams(rawMode, mode, start, end, datetime string) error {
+	// Auto-detection is a legacy convenience; strict mode needs the caller to say
+	// which cursor it is advancing.
+	switch strings.ToLower(strings.TrimSpace(rawMode)) {
+	case "date", "offset":
+	default:
+		return NewHubError(400, "INVALID_HISTORY_MODE", "strict contract requires an explicit mode=date or mode=offset")
+	}
+	switch mode {
+	case "date":
+		if start == "" || end == "" {
+			return NewHubError(400, "INVALID_HISTORY_PARAMS", "strict date mode requires both start and end")
+		}
+		if start > end {
+			return NewHubError(400, "INVALID_HISTORY_PARAMS", "strict date mode requires start <= end")
+		}
+	case "offset":
+		if datetime == "" {
+			return NewHubError(400, "INVALID_HISTORY_PARAMS", "strict offset mode requires datetime")
+		}
+	default:
+		return NewHubError(400, "INVALID_HISTORY_MODE", "strict contract requires an explicit mode=date or mode=offset")
+	}
+	return nil
+}
+
+func historyPageConstraints(maxCount int, cursorTimezone string) HistoryPageConstraints {
+	if cursorTimezone == "" {
+		cursorTimezone = HistoryCursorTimezoneUnknown
+	}
 	return HistoryPageConstraints{
 		MaxCount:       maxCount,
 		Modes:          []string{"offset", "date"},
-		CursorTimezone: HistoryCursorTimezoneUnknown,
+		CursorTimezone: cursorTimezone,
 	}
 }
 
@@ -125,7 +220,7 @@ func NewHistoryPageMetadata(requested, maxCount int, candles []NormalizedCandles
 		Truncated:      len(candles) < effective,
 		AtCap:          maxCount > 0 && len(candles) >= maxCount,
 		Cursor:         cursor,
-		Constraints:    unverifiedHistoryConstraints(maxCount),
+		Constraints:    historyPageConstraints(maxCount, cursor.Timezone),
 	}
 	if len(candles) > 0 {
 		first, last := candles[0].Time, candles[0].Time
@@ -142,13 +237,7 @@ func NewHistoryPageMetadata(requested, maxCount int, candles []NormalizedCandles
 // UnverifiedHistoryCursorContract is the contract to report when nothing about
 // the cursor has been proven against a real upstream.
 func UnverifiedHistoryCursorContract(datetime string) HistoryCursorContract {
-	return HistoryCursorContract{
-		Timezone:       HistoryCursorTimezoneUnknown,
-		Boundary:       HistoryCursorBoundaryUnknown,
-		Version:        HistoryContractVersion,
-		Input:          datetime,
-		SecondsDropped: historyCursorDropsSeconds(datetime),
-	}
+	return HistoryCursorContractFor(HistoryContractDeclaredUnverified, datetime)
 }
 
 func historyCursorDropsSeconds(datetime string) bool {
