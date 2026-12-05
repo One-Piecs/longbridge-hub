@@ -50,8 +50,8 @@ func TestLiveCandleRingOrdersAndSeparatesSessions(t *testing.T) {
 		{Time: 200, Session: TradeSessionPre, Close: 2},
 		{Time: 100, Session: TradeSessionIntraday, Close: 1},
 	})
-	rows = mergeCandleSeries(rows, NormalizedCandlestick{Time: 200, Session: TradeSessionIntraday, Close: 3})
-	rows = mergeCandleSeries(rows, NormalizedCandlestick{Time: 150, Session: TradeSessionPre, Close: 4})
+	rows, _ = mergeCandleSeries(rows, NormalizedCandlestick{Time: 200, Session: TradeSessionIntraday, Close: 3})
+	rows, _ = mergeCandleSeries(rows, NormalizedCandlestick{Time: 150, Session: TradeSessionPre, Close: 4})
 	if len(rows) != 4 {
 		t.Fatalf("expected four distinct rows, got %+v", rows)
 	}

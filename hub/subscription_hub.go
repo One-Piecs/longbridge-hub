@@ -141,6 +141,13 @@ type SubscriptionStats struct {
 	LiveCandleSeries         int   `json:"liveCandleSeries"`
 	BootstrapUncertainCount  int64 `json:"bootstrapUncertainCount,omitzero"`
 	TransportEpochGapCount   int64 `json:"transportEpochGapCount,omitzero"`
+	// StaleCandleMergeCount counts live rows rejected because the cache already
+	// held a newer revision or a confirmed version of the same bar.
+	StaleCandleMergeCount int64 `json:"staleCandleMergeCount,omitzero"`
+	// CandleMergeConflictCount counts two different states claiming the same bar
+	// revision. That is not resolvable locally, so the series is marked
+	// uncertain and the event is dropped instead of picking a winner.
+	CandleMergeConflictCount int64 `json:"candleMergeConflictCount,omitzero"`
 }
 
 // SubscriptionHub multiplexes upstream WebSocket subscriptions with refcounting,
@@ -174,6 +181,11 @@ type SubscriptionHub struct {
 
 	closed             bool
 	bootstrapUncertain int64
+	// Candle rows whose state lost to the cached one (older revision, or a
+	// provisional duplicate of a confirmed bar) and rows that contradict the
+	// cached row at the same revision are not broadcast.
+	staleCandleMerges    int64
+	candleMergeConflicts int64
 
 	// Downstream backpressure accounting. Slow clients must never silently lose
 	// control, snapshot or confirmed frames; those either get a gap frame or the
@@ -1080,6 +1092,8 @@ func (h *SubscriptionHub) Stats() SubscriptionStats {
 		LiveCandleSeries:         len(h.liveCandles),
 		BootstrapUncertainCount:  h.bootstrapUncertain,
 		TransportEpochGapCount:   h.epochGapCount,
+		StaleCandleMergeCount:    h.staleCandleMerges,
+		CandleMergeConflictCount: h.candleMergeConflicts,
 	}
 }
 
@@ -1495,44 +1509,69 @@ func mergeSessionPrevClose(current, snapshot *NormalizedPrePostQuote) *Normalize
 	return &copy
 }
 
+// markCandleUncertainLocked stops trusting a series and returns the clients that
+// still need to be told to reconcile. The caller must hold h.mu.
+func (h *SubscriptionHub) markCandleUncertainLocked(key string) []OutboundSocket {
+	sub := h.candleSubs[key]
+	if sub == nil {
+		return nil
+	}
+	if sub.bootstrap != nil {
+		sub.bootstrap.uncertain = true
+		sub.bootstrap.pending = nil
+	}
+	if cached := h.liveCandles[key]; cached != nil {
+		cached.uncertain = true
+	} else if sub.bootstrap == nil {
+		h.liveCandles[key] = &liveCandleEntry{session: sub.session, uncertain: true}
+	}
+	if sub.ambiguousNotified {
+		return nil
+	}
+	sub.ambiguousNotified = true
+	return h.matchingClientsLocked(func(c *ClientSession) bool {
+		if _, ok := c.candleKeys[key]; !ok {
+			return false
+		}
+		if pending := c.candlePending[key]; pending != nil {
+			pending.ambiguous = true
+			return false
+		}
+		return true
+	})
+}
+
 func (h *SubscriptionHub) handleCandlestickPush(event NormalizedPushCandlestick) {
 	key := event.Symbol + ":" + string(event.Period)
 
 	h.mu.Lock()
 	if event.Candlestick.Ambiguous {
-		sub := h.candleSubs[key]
-		if sub == nil {
-			h.mu.Unlock()
-			return
-		}
-		if sub.bootstrap != nil {
-			sub.bootstrap.uncertain = true
-			sub.bootstrap.pending = nil
-		}
-		if cached := h.liveCandles[key]; cached != nil {
-			cached.uncertain = true
-		} else if sub.bootstrap == nil {
-			h.liveCandles[key] = &liveCandleEntry{session: sub.session, uncertain: true}
-		}
-		var targets []OutboundSocket
-		if !sub.ambiguousNotified {
-			sub.ambiguousNotified = true
-			targets = h.matchingClientsLocked(func(c *ClientSession) bool {
-				if _, ok := c.candleKeys[key]; !ok {
-					return false
-				}
-				if pending := c.candlePending[key]; pending != nil {
-					pending.ambiguous = true
-					return false
-				}
-				return true
-			})
-		}
+		targets := h.markCandleUncertainLocked(key)
 		h.mu.Unlock()
 		for _, ws := range targets {
 			h.sendError(ws, "CANDLE_AMBIGUOUS", "Candlestick requires historical reconciliation")
 		}
 		return
+	}
+	// The live cache is the shared truth for already-subscribed clients: an older
+	// state must not overwrite a newer one just because it arrived later.
+	if existing, ok := h.liveCandles[key]; ok {
+		bars, outcome := mergeCandleSeries(existing.bars, event.Candlestick)
+		existing.bars = bars
+		switch outcome {
+		case candleMergeStale:
+			h.staleCandleMerges++
+			h.mu.Unlock()
+			return
+		case candleMergeConflict:
+			h.candleMergeConflicts++
+			targets := h.markCandleUncertainLocked(key)
+			h.mu.Unlock()
+			for _, ws := range targets {
+				h.sendError(ws, "CANDLE_AMBIGUOUS", "Two states claim the same candlestick revision; historical reconciliation required")
+			}
+			return
+		}
 	}
 	if sub := h.candleSubs[key]; sub != nil && sub.bootstrap != nil && !sub.bootstrap.uncertain {
 		if len(sub.bootstrap.pending) >= maxCandleRing {
@@ -1541,9 +1580,6 @@ func (h *SubscriptionHub) handleCandlestickPush(event NormalizedPushCandlestick)
 		} else {
 			sub.bootstrap.pending = append(sub.bootstrap.pending, event.Candlestick)
 		}
-	}
-	if existing, ok := h.liveCandles[key]; ok {
-		existing.bars = mergeCandleSeries(existing.bars, event.Candlestick)
 	}
 	targets := h.matchingClientsLocked(func(c *ClientSession) bool {
 		requested, ok := c.candleKeys[key]
@@ -1984,18 +2020,57 @@ func minFloatPtr(cur, next *float64) *float64 {
 	return new(min(*cur, *next))
 }
 
-func mergeCandleSeries(bars []NormalizedCandlestick, incoming NormalizedCandlestick) []NormalizedCandlestick {
+// candleMergeOutcome says what the live cache did with an incoming row. A live
+// cache is shared state: arrival order must not let an older state overwrite a
+// newer one.
+type candleMergeOutcome int
+
+const (
+	candleMergeInserted candleMergeOutcome = iota
+	candleMergeReplaced
+	candleMergeDuplicate
+	candleMergeStale
+	candleMergeConflict
+)
+
+// mergeCandleSeries merges one row into a ring of bars keyed by bar identity.
+// Revision wins over arrival order, and a confirmed row is never regressed to a
+// provisional one. Two different row bodies claiming the same revision cannot
+// be ordered locally, so they report a conflict instead of picking a winner.
+func mergeCandleSeries(bars []NormalizedCandlestick, incoming NormalizedCandlestick) ([]NormalizedCandlestick, candleMergeOutcome) {
 	idx, found := slices.BinarySearchFunc(bars, incoming, compareCandleIdentity)
+	if !found {
+		next := slices.Insert(slices.Clone(bars), idx, incoming)
+		if len(next) > maxCandleRing {
+			next = slices.Clone(next[len(next)-maxCandleRing:])
+		}
+		return next, candleMergeInserted
+	}
+	existing := bars[idx]
+	if reflect.DeepEqual(existing, incoming) {
+		return bars, candleMergeDuplicate
+	}
+	existingFinal := existing.Quality == CandleQualityConfirmed
+	incomingFinal := incoming.Quality == CandleQualityConfirmed
+	switch {
+	case incoming.Revision > existing.Revision:
+		// Revision is ordinal progress within an epoch; it wins over arrival.
+	case incoming.Revision < existing.Revision:
+		return bars, candleMergeStale
+	case existingFinal && !incomingFinal:
+		return bars, candleMergeStale
+	case existingFinal && incomingFinal:
+		// Two different bodies claiming the same confirmed revision cannot be
+		// ordered locally. Picking arrival order would silently rewrite a final
+		// row, so neither is trusted.
+		return bars, candleMergeConflict
+	default:
+		// Legacy rows carry no revision and no finality; the vendor's later
+		// body for the same bar is the only state available, so accept it.
+	}
 	next := slices.Clone(bars)
-	if found {
-		next[idx] = incoming
-	} else {
-		next = slices.Insert(next, idx, incoming)
-	}
-	if len(next) > maxCandleRing {
-		next = slices.Clone(next[len(next)-maxCandleRing:])
-	}
-	return next
+	next[idx] = incoming
+	return next, candleMergeReplaced
 }
 
 func mergeCandleBootstrap(initial []NormalizedCandlestick, bootstrap *candleBootstrap) ([]NormalizedCandlestick, bool) {

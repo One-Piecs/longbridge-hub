@@ -104,3 +104,10 @@
   - 新增测试：`TestIngressDropsClassifiedByPushType`、`TestHealthExposesIngressDropBreakdown`、`TestOverflowInvalidatesOnlyDroppedSymbols`、`TestDrainedOverflowLatchIsNotReplayed`、`TestOverflowWithUndecodableSampleFallsBackToGlobal`、`TestOverflowSamplesBoundedFallsBackToGlobal`、`TestUnsubscribeResubscribeKeepsRequestedSessionFilter`、`TestCanceledSessionUpgradeKeepsIntradayFilter`。
   - 仍未完成：按已验证 wire 序列号的精确缺口、可靠 barrier、供应商成交分类与稳定成交身份；H02/H06 仍不标完成。
 - 本轮复验（临时 protobuf v1.36.12、GOPROXY=off、无真实上游）：完整普通测试 259 项通过；`go test -race ./...` 259 项通过；`go vet ./...` exit 0；`gofmt -l hub/` 为空；`git diff --check` 干净；CGO=0 五目标构建全部 exit 0。锁定版本与真实数据/MDS 联调/R5 门禁仍未验证。
+- 批量推进（H08 实时缓存按 revision/finality 合并）：
+  - **真实缺陷**：`mergeCandleSeries` 对同一 bar identity 无条件 `next[idx] = incoming`，即“到达顺序覆盖已知较新状态”。迟到的高 revision 行会被旧 revision 覆盖，更严重的是已确认行（`quality=CONFIRMED`）会被同 revision 的 provisional 行改写；共享 live 缓存的多个订阅者会一起看到回退。
+  - 现返回合并结论：incoming revision 更大 → 替换；更小 → `stale`（丢弃不广播，计 `staleCandleMergeCount`）；existing 已确认而 incoming 未确认 → `stale`；两者都已确认却 body 不同（同 revision 无法本地定序）→ `conflict`：**不择一**，把 series 标 uncertain（live 缓存不再可复用）、计 `candleMergeConflictCount`，向订阅者发 `CANDLE_AMBIGUOUS` 要求对账；无 revision/无 finality 的 legacy 行仍按原语义接受后到 body。
+  - 顺带把 ambiguous 分支的失效处理抽成 `markCandleUncertainLocked`，两条路径（上游标记歧义 / 同 revision 矛盾）共用同一套“清 staging、拆 pending、只通知一次”的逻辑。`SubscriptionStats` 新增 `staleCandleMergeCount`、`candleMergeConflictCount`（health 自动可见）。
+  - 覆盖：`TestLiveCacheKeepsNewerRevisionForSameBar`、`TestLiveCacheRejectsProvisionalRegressionOfConfirmedRow`、`TestLiveCacheConflictingConfirmedRevisionStopsSeries`（三条在修复前均失败）；`TestSubscriptionHubCandlestickRingOutOfOrderAndRollback` 保留 legacy 语义。
+  - 仍未完成：seed 与 delta 的成交量切点仍无法证明（bootstrap 冲突时继续 fail closed）、可靠序列号、跨 epoch 的 revision 语义；H08/T08 仍不标完成。
+- 本轮复验（临时 protobuf v1.36.12、GOPROXY=off、无真实上游）：完整普通测试 262 项通过；`go test -race ./...` 262 项通过；`go vet ./...` exit 0；`gofmt -l hub/` 为空；`git diff --check` 干净；CGO=0 五目标构建全部 exit 0。
