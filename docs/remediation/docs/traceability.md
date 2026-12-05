@@ -63,7 +63,7 @@
 - 本地完成：T01、T03、T07、T10、T13；J01、J02、J03、J05、J08、J12、J13、J16、J17、J21。
 - 部分（本地断言已覆盖，剩余依赖真实上游或 MDS）：T02、T04、T06、T08、T09、T11、T12、T14；J04、J06、J07、J09、J10、J11、J14、J18、J19、J20。
 - BLOCKED：T05、T15、T16；J22、J23、J24。
-- 真实上游证据：`upstream-probe-2026-12-05.md`（连接、日历、历史单页、游标时区/边界、休市空页、额度记账，共 7 次 vendor 命令）。
+- 真实上游证据：`upstream-probe-2026-12-05.md`（P1–P15：连接、US/HK/CN 日历与历史单页、游标时区/边界、休市空页、实时订阅帧形状、额度记账，共 26 次 vendor 命令，五段探针会话）。
 - `F22`（Legacy 变体）可复用 J03/J04 的 Mock 事件流，但「390 行完整仍保持待复核」的判定属 MDS。
 
 复现命令：
@@ -75,4 +75,4 @@ GOCACHE=/tmp/longbridge-hub-go-cache GOPROXY=off \
   go test -race -modfile=/tmp/longbridge-hub-test.mod ./... -count=1
 ```
 
-`/tmp/longbridge-hub-test.mod` 是把 protobuf 临时固定到 v1.36.12 的测试 modfile；项目 `go.mod` 未改动，锁定依赖验证仍未完成。
+`go.mod` 已固定 `google.golang.org/protobuf v1.36.12`，探针二进制就是按该依赖构建的；`/tmp/longbridge-hub-test.mod` 只是同版本的测试 modfile，用于在 `GOPROXY=off` 下离线跑测试。仍未做的是发布侧的 `go mod verify` / vendor / CI 跨平台校验。
