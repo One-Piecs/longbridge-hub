@@ -16,7 +16,7 @@
 | T02 | `TestOverflowLeavesAuditableEvidence`、`TestOverflowLatchConsumedWithoutPushQueueCapacity`、`TestInvalidationReportsBoundedGap`、`TestOverflowInvalidatesOnlyDroppedSymbols`、`TestOverflowSamplesBoundedFallsBackToGlobal` | 部分 | 丢包计数、独立 latch、有界 gap、保留行标 ambiguous 已覆盖；「390 行俱全但内容错误」的对账属 MDS |
 | T03 | `TestStalledClientIsolationKeepsHealthyClientWhole`、`TestReliableFrameUnderBackpressureAnnouncesGapAndCloses`、`TestProvisionalFrameUnderBackpressureIsCountedNotFatal`、`TestCommandQueueByteBudgetClosesClient`、`TestCommandQueueOverflowClosesClient`、`TestControlFramesDrainBeforeMarketData`、`TestClientPingAnsweredWhileSubscribeInFlight` | 本地完成 | 慢客户端隔离与可靠帧 gap+1013 已覆盖；背压由 socket 替身注入，不是真实 TCP 缓冲 |
 | T04 | `TestReconnectRecoveryReachesReadyAndAdvancesEpoch`、`TestResubscribeFailureStaysDegraded`、`TestStaleEpochPacketsQuarantinedUntilReady`、`TestCancelledSubscriptionIsNotResurrectedByRecoveryRound`、`TestRecoveryRoundWithoutCancelDoesNotRevert` | 部分 | 恢复状态机、有界重试、new epoch、取消不复活已覆盖；3 分钟真实断线与供应商世代标识 BLOCKED |
-| T05 | — | BLOCKED | 需要 reliable-v1 连接序号、connectionId 与 MDS 持久锚点 |
+| T05 | `TestReliable*`（序号部分） | BLOCKED（需 MDS 持久锚点与双方联调；序号侧已具备） | 需要 reliable-v1 连接序号、connectionId 与 MDS 持久锚点 |
 | T06 | `TestIndistinguishableTradesRaiseAmbiguityWithoutClaimingDeduplication`、`TestLateTradeOnConfirmedBarEmitsRevision`、`TestLateTradeForEarlierBarProducesRevision`、`TestLateTradeOutsideWindowReportsBoundedGap`、`TestTradeFingerprintCapacityFailsClosed`、`TestTradePriceUsesEventTimeWithinBar`、`TestFinalizeDueRolloverWaitsAndLateTradeReportsAmbiguity` | 部分 | 乱序/同价同量/迟到修订/窗口外 gap 已覆盖；稳定成交 ID 与供应商成交分类 BLOCKED |
 | T07 | `TestCandleRequestedSessionFiltersSnapshotAndPush`、`TestUnsubscribeResubscribeKeepsRequestedSessionFilter`、`TestCanceledSessionUpgradeKeepsIntradayFilter`、`TestEpochChangePreservesRequestedSessionFilter` | 本地完成 | 两种订阅顺序、退订重订阅、取消升级、重连后过滤均断言 intraday 客户端收不到非 RTH 行 |
 | T08 | `TestCandleBootstrapPublishesAckSnapshotThenDelta`、`TestCandleBootstrapRejectsUncertainSnapshot`、`TestUncertainUpgradeNotifiesExistingAndNewSubscribers`、`TestBootstrapOverlapDoesNotSumVolume`、`TestBootstrapDistinctIdentitiesKeepOwnVolume`、`TestSnapshotDoesNotDiscardUnrepresentedOrConfirmedDelta`、`TestSeedOverlapAndLateTradeRequireReconciliation`、`TestLiveCacheKeepsNewerRevisionForSameBar`、`TestLiveCacheConflictingConfirmedRevisionStopsSeries` | 部分 | 有界 staging、冲突即 fail closed、不双计成交、不覆盖更高 revision 已覆盖；序号型 watermark BLOCKED |
@@ -54,8 +54,8 @@
 | J19 | `TestPressureHistoryBurstStaysWithinBudget`、`TestPressureHistoryBurstKeepsLiveTrafficServed`、`TestControlAdmissionWithHistorySlotSaturated`、`TestRateLimiterRecordsDispatchWaitPerClass` | 部分（Mock 基线已跑并记录；冻结生产 p95/p99 门限仍需双方确认） |
 | J20 | `TestPriorityRateLimiterQueueOverflowAnd301606Backoff`、`TestReservedControlStillHonorsBackoff`、`TestHistoryWireCommandsUseSeparateBudget`、`TestHealthDeclaresHistoryGuardIsProcessLocal` | 部分（重启后 guard BLOCKED） |
 | J21 | T13 组 | 本地完成 |
-| J22 | — | BLOCKED（reliable 能力协商未实现） |
-| J23 | — | BLOCKED（连接序号/scope 未实现） |
+| J22 | `TestReliableCapabilitiesIsFirstFrame`、`TestUnsupportedStreamProtocolRejected`、`TestUnsupportedContractsFailClosed` | 部分（能力协商与首帧、未实现能力不声明、未知协议 fail closed 已落地；缺能力/身份变化的下游 fail-closed 客户端行为属 MDS 侧） |
+| J23 | `TestReliableSequenceIsContiguous`、`TestReliablePongDoesNotConsumeSequence`、`TestReliableSequenceExhaustionClosesSocket` | 部分（connection scope 连续序号、keepalive 不占号、耗尽即关闭已落地；同 seq 冲突/跳号的**下游**判定与跨 epoch 关连接待 Stage 2） |
 | J24 | — | BLOCKED（MDS 侧） |
 
 ## 3. 汇总

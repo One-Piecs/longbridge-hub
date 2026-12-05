@@ -8,6 +8,10 @@
 ## 2. 新版选择、能力与状态
 建议 `GET /v1/stream?protocol=reliable-v1` 显式协商；通过已有 Bearer 鉴权，不将 token 写入 URL。默认无 protocol 时保持 Legacy；不支持的显式版本返回错误或关闭，客户端必须收到并检查 capabilities 后才订阅。Reliable 默认禁用；R0 确认 URI 与 MDS 客户端一致。所有业务帧和控制帧（含 capabilities/ack/snapshot/error/gap/recovery）按 **connection scope** 连续序号；WebSocket ping/pong 不占序号。首帧 capabilities sequence="1"，后续单一 serializer 分配序号；任何需要过滤/合并的事件在分配序号前完成。每次新连接生成唯一 connectionId，streamEpoch 为上游会话不透明字符串（跨 Hub 进程不重复），绝不将其作为数字比较。epoch 改变时旧连接尽力发送 gap（使用旧身份），随后关闭；新连接重新握手，序号从1开始。旧连接帧不能进入新连接状态。该 close-on-epoch-change 选择比原报告更保守，需 R0 双方确认。
 
+**实现状态（Stage 1，已落地）**：`GET /v1/stream?protocol=reliable-v1` 已可选；能力帧为首帧且占用 `sequence="1"`；每连接 `connectionId`（16 字节随机十六进制）与不透明 `streamEpoch`（进程随机前缀 + 上游 epoch，绝不为裸数字）；`hubCommit` 取自二进制真实 ldflags（未注入时为 `unknown`，不伪造）；所有业务/控制帧在单一序列化点打上 `connectionId/streamEpoch/sequence`，`sequence` 为无前导零十进制字符串；ping/pong 不占序号；序号到 `math.MaxUint64` 时关闭连接（1011）而不回绕；legacy（不带 protocol）帧形状与首帧 `welcome` 完全不变；未知 protocol 返回 400。
+
+Stage 1 的 features 只声明已服务的能力：`scoped_sequence`、`revision`、`observed_at`、`gap`、`session_filter`。`epoch`（上游 epoch 变化时关闭旧连接）、`snapshot_watermark`、`recovery_state` 刻意**不声明**，实现落地后再加。
+
 能力帧包含 protocol、hubCommit、connectionId、sequenceScope="connection"、streamEpoch、sequence、features。features 至少包括 epoch, scoped_sequence, revision, observed_at, gap, snapshot_watermark, recovery_state, session_filter。commit 必须来自真实构建信息，不可伪造。Reliable 连接收到缺失/未知必需能力、身份变化、序列跳跃、同 seq 不同 payload、未知关键帧，必须停止使用实时数据并触发修复；不自动降级。完全相同 scope+seq+payload 可幂等去重。sequence 为无前导零的 uint64 十进制字符串，达到上限前关闭并重连。
 
 ## 3. 订阅与快照

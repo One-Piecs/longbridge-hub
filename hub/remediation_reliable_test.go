@@ -1,0 +1,252 @@
+package hub
+
+import (
+	"fmt"
+	"math"
+	"net/http"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+func startStreamServer(t *testing.T) (*mockServerUpstream, string) {
+	t.Helper()
+	mock := &mockServerUpstream{meta: UpstreamMeta{Ready: true, Status: "connected", AuthMode: "oauth", Epoch: 7}}
+	cfg := makeTestConfig("secret-hub-token")
+	gw := NewMarketGateway(MarketGatewayOptions{Upstream: mock, Config: cfg})
+	srv := NewHubServer(gw, cfg)
+	addrs, err := srv.Start()
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { _ = srv.Stop(t.Context()) })
+	return mock, fmt.Sprintf("ws://127.0.0.1:%d/v1/stream", addrs[0].Port)
+}
+
+func dialStream(t *testing.T, url, token string) *websocket.Conn {
+	t.Helper()
+	header := http.Header{}
+	header.Set("Authorization", "Bearer "+token)
+	conn, _, err := websocket.DefaultDialer.Dial(url, header)
+	if err != nil {
+		t.Fatalf("dial %s: %v", url, err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	return conn
+}
+
+func readStreamFrame(t *testing.T, conn *websocket.Conn) map[string]any {
+	t.Helper()
+	var msg map[string]any
+	if err := conn.ReadJSON(&msg); err != nil {
+		t.Fatalf("read frame: %v", err)
+	}
+	return msg
+}
+
+func frameSequence(t *testing.T, msg map[string]any) uint64 {
+	t.Helper()
+	raw, ok := msg["sequence"].(string)
+	if !ok {
+		t.Fatalf("frame %v has no string sequence", msg["type"])
+	}
+	seq, err := strconv.ParseUint(raw, 10, 64)
+	if err != nil {
+		t.Fatalf("sequence %q is not decimal: %v", raw, err)
+	}
+	if len(raw) > 1 && raw[0] == '0' {
+		t.Fatalf("sequence %q has a leading zero", raw)
+	}
+	return seq
+}
+
+// PROTOCOL §2: the capability frame is first and owns sequence 1, and it may only
+// advertise features the hub actually serves.
+func TestReliableCapabilitiesIsFirstFrame(t *testing.T) {
+	_, url := startStreamServer(t)
+	conn := dialStream(t, url+"?protocol=reliable-v1", "secret-hub-token")
+
+	msg := readStreamFrame(t, conn)
+	if msg["type"] != "capabilities" {
+		t.Fatalf("first frame = %v, want capabilities", msg["type"])
+	}
+	if got := frameSequence(t, msg); got != 1 {
+		t.Fatalf("capabilities sequence = %d, want 1", got)
+	}
+	if msg["protocol"] != ReliableProtocolVersion {
+		t.Fatalf("protocol = %v", msg["protocol"])
+	}
+	if msg["sequenceScope"] != "connection" {
+		t.Fatalf("sequenceScope = %v, want connection", msg["sequenceScope"])
+	}
+	for _, field := range []string{"connectionId", "streamEpoch", "hubCommit"} {
+		if value, _ := msg[field].(string); value == "" {
+			t.Fatalf("capabilities.%s is empty", field)
+		}
+	}
+	if _, ok := msg["clientId"].(float64); !ok {
+		t.Fatalf("capabilities.clientId = %v", msg["clientId"])
+	}
+	if _, ok := msg["maxSubscriptions"].(float64); !ok {
+		t.Fatalf("capabilities.maxSubscriptions = %v", msg["maxSubscriptions"])
+	}
+
+	features, _ := msg["features"].([]any)
+	advertised := make(map[string]bool, len(features))
+	for _, feature := range features {
+		name, _ := feature.(string)
+		advertised[name] = true
+	}
+	for _, want := range reliableFeatures {
+		if !advertised[want] {
+			t.Fatalf("feature %q missing from %v", want, features)
+		}
+	}
+	// Claiming a feature that is not served would tell a collector it can rely on
+	// frames the hub never sends.
+	for _, notYet := range reliableUnimplementedFeatures {
+		if advertised[notYet] {
+			t.Fatalf("unimplemented feature %q was advertised", notYet)
+		}
+	}
+}
+
+// PROTOCOL §2: every business/control frame on a reliable connection is
+// connection-scoped and contiguous.
+func TestReliableSequenceIsContiguous(t *testing.T) {
+	mock, url := startStreamServer(t)
+	conn := dialStream(t, url+"?protocol=reliable-v1", "secret-hub-token")
+
+	if got := frameSequence(t, readStreamFrame(t, conn)); got != 1 {
+		t.Fatalf("capabilities sequence = %d", got)
+	}
+	if err := conn.WriteJSON(map[string]any{"action": "subscribe_candlesticks", "symbol": "SOXL.US", "period": "1m", "session": "all"}); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+
+	wantOrder := []string{"ack", "candlesticks_snapshot"}
+	for i, wantType := range wantOrder {
+		msg := readStreamFrame(t, conn)
+		if msg["type"] != wantType {
+			t.Fatalf("frame %d = %v, want %s", i+2, msg["type"], wantType)
+		}
+		if seq := frameSequence(t, msg); seq != uint64(i+2) {
+			t.Fatalf("%s sequence = %d, want %d", wantType, seq, i+2)
+		}
+		// Every reliable frame carries the same identity.
+		if id, _ := msg["connectionId"].(string); id == "" {
+			t.Fatalf("%s has no connectionId", wantType)
+		}
+		if epoch, _ := msg["streamEpoch"].(string); epoch == "" {
+			t.Fatalf("%s has no streamEpoch", wantType)
+		}
+	}
+
+	mock.getListeners().OnCandlestick(NormalizedPushCandlestick{Symbol: "SOXL.US", Period: Period1m, IsConfirmed: true, Candlestick: NormalizedCandlestick{
+		Time: 1795617060, Timestamp: unixToISOUTC(1795617060), Session: TradeSessionIntraday, Close: 45, Volume: 1, Quality: CandleQualityConfirmed,
+	}})
+	msg := readStreamFrame(t, conn)
+	if msg["type"] != "candlestick" {
+		t.Fatalf("delta frame = %v", msg["type"])
+	}
+	if seq := frameSequence(t, msg); seq != 4 {
+		t.Fatalf("delta sequence = %d, want 4", seq)
+	}
+}
+
+// PROTOCOL §2: keepalive frames are not part of the sequence.
+func TestReliablePongDoesNotConsumeSequence(t *testing.T) {
+	mock, url := startStreamServer(t)
+	conn := dialStream(t, url+"?protocol=reliable-v1", "secret-hub-token")
+	if got := frameSequence(t, readStreamFrame(t, conn)); got != 1 {
+		t.Fatalf("capabilities sequence = %d", got)
+	}
+	if err := conn.WriteJSON(map[string]any{"action": "subscribe_candlesticks", "symbol": "SOXL.US", "period": "1m", "session": "all"}); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	var lastSeq uint64
+	for range 2 {
+		msg := readStreamFrame(t, conn)
+		lastSeq = frameSequence(t, msg)
+	}
+
+	if err := conn.WriteJSON(map[string]any{"action": "ping"}); err != nil {
+		t.Fatalf("ping: %v", err)
+	}
+	pong := readStreamFrame(t, conn)
+	if pong["type"] != "pong" {
+		t.Fatalf("frame after ping = %v, want pong", pong["type"])
+	}
+	if _, present := pong["sequence"]; present {
+		t.Fatalf("pong consumed a sequence: %+v", pong)
+	}
+
+	mock.getListeners().OnCandlestick(NormalizedPushCandlestick{Symbol: "SOXL.US", Period: Period1m, IsConfirmed: true, Candlestick: NormalizedCandlestick{
+		Time: 1795617120, Timestamp: unixToISOUTC(1795617120), Session: TradeSessionIntraday, Close: 45, Volume: 1, Quality: CandleQualityConfirmed,
+	}})
+	msg := readStreamFrame(t, conn)
+	if got, want := frameSequence(t, msg), lastSeq+1; got != want {
+		t.Fatalf("sequence after pong = %d, want %d", got, want)
+	}
+}
+
+// Legacy clients keep their exact stream: welcome first, no envelope fields.
+func TestLegacyStreamHasNoReliableEnvelope(t *testing.T) {
+	_, url := startStreamServer(t)
+	conn := dialStream(t, url, "secret-hub-token")
+
+	msg := readStreamFrame(t, conn)
+	if msg["type"] != "welcome" {
+		t.Fatalf("legacy first frame = %v, want welcome", msg["type"])
+	}
+	for _, field := range []string{"connectionId", "streamEpoch", "sequence", "sequenceScope"} {
+		if _, present := msg[field]; present {
+			t.Fatalf("legacy welcome carries reliable field %q: %+v", field, msg)
+		}
+	}
+}
+
+func TestUnsupportedStreamProtocolRejected(t *testing.T) {
+	_, url := startStreamServer(t)
+	header := http.Header{}
+	header.Set("Authorization", "Bearer secret-hub-token")
+	conn, resp, err := websocket.DefaultDialer.Dial(url+"?protocol=reliable-v2", header)
+	if err == nil {
+		_ = conn.Close()
+		t.Fatal("unsupported protocol was accepted")
+	}
+	if resp == nil || resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %v, want 400", resp)
+	}
+	_ = resp.Body.Close()
+}
+
+// PROTOCOL §2: the sequence must never wrap. Exhaustion closes the connection so
+// the client reconnects instead of accepting reordered state.
+func TestReliableSequenceExhaustionClosesSocket(t *testing.T) {
+	sock := newFakeSocket()
+	reliable := newReliableOutboundSocket(sock, "cid", "epoch")
+	reliable.seq = math.MaxUint64 - 1
+
+	if err := reliable.Send([]byte(`{"type":"candlestick"}`)); err != nil {
+		t.Fatalf("send near the limit: %v", err)
+	}
+	if err := reliable.Send([]byte(`{"type":"candlestick"}`)); err == nil {
+		t.Fatal("exhausted sequence was wrapped instead of failing")
+	}
+	if sock.IsOpen() {
+		t.Fatal("socket was not closed after sequence exhaustion")
+	}
+
+	sock.mu.Lock()
+	defer sock.mu.Unlock()
+	if len(sock.sent) != 1 {
+		t.Fatalf("frames sent = %d, want the single pre-exhaustion frame", len(sock.sent))
+	}
+	if seq, _ := sock.sent[0]["sequence"].(string); seq != strconv.FormatUint(math.MaxUint64, 10) {
+		t.Fatalf("sequence = %v, want %d", sock.sent[0]["sequence"], uint64(math.MaxUint64))
+	}
+}

@@ -22,6 +22,9 @@ var (
 )
 
 func main() {
+	// The capability frame must advertise the commit the binary was built from,
+	// not a placeholder, so the ldflags-injected value is published before serve.
+	hub.BuildCommit = commit
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintf(os.Stderr, "[longbridge-hub] Fatal error: %v\n", err)
 		os.Exit(1)

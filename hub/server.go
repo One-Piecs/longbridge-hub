@@ -544,8 +544,15 @@ func (s *HubServer) handleStreamUpgrade(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
-	if _, present := r.URL.Query()["protocol"]; present {
-		http.Error(w, "Unsupported stream protocol", http.StatusBadRequest)
+	// Reliable v1 is opt-in: an absent protocol keeps the legacy stream byte for
+	// byte, an unknown protocol fails closed instead of degrading.
+	reliableRequested := false
+	switch strings.TrimSpace(r.URL.Query().Get("protocol")) {
+	case "":
+	case ReliableProtocolVersion:
+		reliableRequested = true
+	default:
+		http.Error(w, "Unsupported stream protocol (supported: "+ReliableProtocolVersion+")", http.StatusBadRequest)
 		return
 	}
 
@@ -554,7 +561,29 @@ func (s *HubServer) handleStreamUpgrade(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	wsConn := newGorillaOutboundConn(conn)
+	base := newGorillaOutboundConn(conn)
+	wsConn := OutboundSocket(base)
+	var reliableSocket *reliableOutboundSocket
+	if reliableRequested {
+		// The epoch is opaque and process-scoped; a degraded upstream yields 0 but
+		// the value is still unique per hub process.
+		var upstreamEpoch int64
+		if meta, metaErr := s.gateway.GetMeta(r.Context()); metaErr == nil {
+			upstreamEpoch = meta.Epoch
+		}
+		connectionID, connErr := NewConnectionID()
+		if connErr != nil {
+			_ = base.Close(1011, "connection identity unavailable")
+			return
+		}
+		streamEpoch, epochErr := NewStreamEpoch(upstreamEpoch)
+		if epochErr != nil {
+			_ = base.Close(1011, "stream epoch unavailable")
+			return
+		}
+		reliableSocket = newReliableOutboundSocket(base, connectionID, streamEpoch)
+		wsConn = reliableSocket
+	}
 	session := s.gateway.Subscriptions.RegisterClient(wsConn)
 
 	conn.SetReadLimit(wsReadLimitBytes)
@@ -563,7 +592,16 @@ func (s *HubServer) handleStreamUpgrade(w http.ResponseWriter, r *http.Request) 
 		return conn.SetReadDeadline(time.Now().Add(wsPongWait))
 	})
 
-	wsConn.startWriter()
+	base.startWriter()
+	if reliableSocket != nil {
+		// Capabilities is the mandatory first frame, so it is sent before any
+		// subscription traffic can enqueue behind it and it receives sequence 1.
+		if err := reliableSocket.SendCapabilities(session.ID, s.gateway.Subscriptions.MaxSubscriptions()); err != nil {
+			_ = wsConn.Close(1011, "capabilities unavailable")
+			s.gateway.Subscriptions.RemoveClient(session)
+			return
+		}
+	}
 
 	// Commands run on one bounded worker instead of the read loop: a slow
 	// subscription must never stop the socket from being read, or the client's

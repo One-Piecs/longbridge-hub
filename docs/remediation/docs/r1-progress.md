@@ -165,3 +165,12 @@
   - **发布侧门禁**：新增 `make verify` → `scripts/verify.sh`（gofmt、`go mod verify`、`go vet`、`go test -race`、五目标 CGO=0 构建、`git diff --check`），首跑真实拦下一个未格式化的新测试文件；结果记录在 `docs/remediation/docs/release-check.md`。
   - 说明：wire token 计量在 `LongbridgeUpstream.wsDo`，压力测试用的是 stub，因此该测试不断言 token 数（由 wsDo 级测试覆盖），只断言调度器侧不变量。
 - 本轮复验：`make verify` exit 0（gofmt clean、`go mod verify` ok、`go vet` ok、`go test -race` 293 项通过、五目标纯 Go 构建通过、`git diff --check` 干净）。
+- **reliable-v1 Stage 1 落地（H02/H04/H08/J22/J23 的载体）**：
+  - `?protocol=reliable-v1` 可选协商；未知 protocol 400（不静默降级）；不带 protocol 的 legacy 帧与首帧 `welcome` 逐字段不变（`TestLegacyStreamHasNoReliableEnvelope`）。
+  - 每连接身份与序号：`connectionId`（随机 128 位十六进制）、`streamEpoch`（进程随机前缀 + 上游 epoch，绝不为裸数字）、`hubCommit` 取自真实 ldflags（缺省 `unknown`，不伪造）。
+  - **单序列化点**：`reliableOutboundSocket.SendClass` 在自己的锁内先分配 `sequence` 再入队，因此线上顺序恒等于序号顺序；`sequence` 为无前导零十进制字符串；ping/pong 不计号（`TestReliablePongDoesNotConsumeSequence`）。
+  - 能力帧为首帧且占 `sequence="1"`；features 只声明已实现能力，`epoch/snapshot_watermark/recovery_state` 刻意不声明并有测试断言（`TestReliableCapabilitiesIsFirstFrame`）。
+  - 序号耗尽（`math.MaxUint64`）关闭连接 1011 而不回绕（`TestReliableSequenceExhaustionClosesSocket`，race 下同样通过）。
+  - 过程修正：最初把关闭放在 goroutine 里以避开自锁，`-race` 让测试读到未加锁字段而失败——改为在锁外同步关闭，语义更确定。
+  - 未做（Stage 2）：snapshot watermark 语义与可靠行包装、gap 帧的 `affectedSymbols/rangeKnown/start/end` 完整形状、上游 epoch 变化关闭旧连接、`recovery_state` 帧、下游同 seq 冲突判定。
+- 本轮复验：`make verify` exit 0（含新增 5 个 reliable 用例）。

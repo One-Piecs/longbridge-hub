@@ -73,8 +73,12 @@ type OutboundSocket interface {
 
 // ClientSession represents one connected /v1/stream WebSocket client.
 type ClientSession struct {
-	ID            int64
-	WS            OutboundSocket
+	ID int64
+	WS OutboundSocket
+	// Reliable marks a protocol=reliable-v1 connection. Such a client receives a
+	// capabilities frame instead of the legacy welcome, because an unknown frame
+	// type would make a strict reliable client fail closed.
+	Reliable      bool
 	marketKeys    map[string]struct{}
 	candleKeys    map[string]SessionMode
 	candlePending map[string]*clientCandlePending
@@ -258,9 +262,11 @@ func NewSubscriptionHub(opts SubscriptionHubOptions) *SubscriptionHub {
 
 func (h *SubscriptionHub) RegisterClient(ws OutboundSocket) *ClientSession {
 	h.mu.Lock()
+	_, reliable := reliableSocketOf(ws)
 	session := &ClientSession{
 		ID:            h.nextClientID,
 		WS:            ws,
+		Reliable:      reliable,
 		marketKeys:    make(map[string]struct{}),
 		candleKeys:    make(map[string]SessionMode),
 		candlePending: make(map[string]*clientCandlePending),
@@ -271,6 +277,10 @@ func (h *SubscriptionHub) RegisterClient(ws OutboundSocket) *ClientSession {
 	maxSubs := h.maxSubscriptions
 	h.mu.Unlock()
 
+	if reliable {
+		// Capabilities owns the first frame on a reliable connection.
+		return session
+	}
 	h.sendJSON(ws, map[string]any{
 		"type":             "welcome",
 		"clientId":         session.ID,
@@ -278,6 +288,14 @@ func (h *SubscriptionHub) RegisterClient(ws OutboundSocket) *ClientSession {
 		"timestamp":        ts,
 	})
 	return session
+}
+
+// MaxSubscriptions reports the per-client subscription cap advertised during
+// registration.
+func (h *SubscriptionHub) MaxSubscriptions() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.maxSubscriptions
 }
 
 func (h *SubscriptionHub) RemoveClient(session *ClientSession) {
