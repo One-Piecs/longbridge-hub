@@ -9,9 +9,58 @@ import (
 )
 
 type singleflightCall[T any] struct {
-	wg  sync.WaitGroup
-	val T
-	err error
+	done     chan struct{}
+	cancel   context.CancelFunc
+	waiters  int
+	val      T
+	err      error
+	priority *sharedPriority
+}
+
+type sharedPriorityKey struct{}
+
+type sharedPriority struct {
+	mu        sync.Mutex
+	high      bool
+	next      uint64
+	promoters map[uint64]func()
+}
+
+func (p *sharedPriority) promote() {
+	p.mu.Lock()
+	if p.high {
+		p.mu.Unlock()
+		return
+	}
+	p.high = true
+	callbacks := make([]func(), 0, len(p.promoters))
+	for _, callback := range p.promoters {
+		callbacks = append(callbacks, callback)
+	}
+	p.mu.Unlock()
+	for _, callback := range callbacks {
+		callback()
+	}
+}
+
+func (p *sharedPriority) register(callback func()) func() {
+	p.mu.Lock()
+	p.next++
+	id := p.next
+	if p.promoters == nil {
+		p.promoters = make(map[uint64]func())
+	}
+	p.promoters[id] = callback
+	high := p.high
+	p.mu.Unlock()
+	if high {
+		callback()
+	}
+	return func() {
+		p.mu.Lock()
+		delete(p.promoters, id)
+		p.mu.Unlock()
+	}
 }
 
 // Singleflight deduplicates concurrent in-flight requests sharing a cache key.
@@ -27,40 +76,62 @@ func NewSingleflight[T any]() *Singleflight[T] {
 }
 
 func (s *Singleflight[T]) Do(ctx context.Context, key string, fn func(context.Context) (T, error)) (T, bool, error) {
+	return s.DoPriority(ctx, key, PriorityHigh, fn)
+}
+
+func (s *Singleflight[T]) DoPriority(ctx context.Context, key string, priority Priority, fn func(context.Context) (T, error)) (T, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		var zero T
+		return zero, false, err
+	}
 	s.mu.Lock()
-	if existing, ok := s.inflight[key]; ok {
-		s.mu.Unlock()
-		done := make(chan struct{})
-		go func() {
-			existing.wg.Wait()
-			close(done)
-		}()
-		select {
-		case <-done:
-			return existing.val, true, existing.err
-		case <-ctx.Done():
-			var zero T
-			return zero, true, ctx.Err()
+	call, coalesced := s.inflight[key]
+	if !coalesced {
+		sharedCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		call = &singleflightCall[T]{done: make(chan struct{}), cancel: cancel, priority: &sharedPriority{high: priority != PriorityLow}}
+		sharedCtx = context.WithValue(sharedCtx, sharedPriorityKey{}, call.priority)
+		s.inflight[key] = call
+		go s.run(key, call, sharedCtx, fn)
+	}
+	call.waiters++
+	s.mu.Unlock()
+	if coalesced && priority != PriorityLow {
+		call.priority.promote()
+	}
+
+	select {
+	case <-call.done:
+		return call.val, coalesced, call.err
+	case <-ctx.Done():
+		s.mu.Lock()
+		call.waiters--
+		if call.waiters == 0 && s.inflight[key] == call {
+			delete(s.inflight, key)
+			call.cancel()
 		}
+		s.mu.Unlock()
+		var zero T
+		return zero, coalesced, ctx.Err()
 	}
+}
 
-	call := &singleflightCall[T]{}
-	call.wg.Add(1)
-	s.inflight[key] = call
-	s.mu.Unlock()
-
-	val, err := fn(ctx)
-	call.val = val
-	call.err = err
-	call.wg.Done()
-
-	s.mu.Lock()
-	if s.inflight[key] == call {
-		delete(s.inflight, key)
-	}
-	s.mu.Unlock()
-
-	return val, false, err
+func (s *Singleflight[T]) run(key string, call *singleflightCall[T], ctx context.Context, fn func(context.Context) (T, error)) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			call.err = errors.New("singleflight task panicked")
+		}
+		call.cancel()
+		s.mu.Lock()
+		if s.inflight[key] == call {
+			delete(s.inflight, key)
+		}
+		close(call.done)
+		s.mu.Unlock()
+	}()
+	call.val, call.err = fn(ctx)
 }
 
 func (s *Singleflight[T]) PendingCount() int {

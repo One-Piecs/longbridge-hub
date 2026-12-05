@@ -18,11 +18,18 @@ import (
 )
 
 const (
-	wsReadLimitBytes   = 256 * 1024
-	wsPingInterval     = 25 * time.Second
-	wsPongWait         = 60 * time.Second
-	wsWriteWait        = 10 * time.Second
-	wsSendQueueDepth   = 256
+	// wsCommandQueueDepth bounds per-client pending commands by count.
+	wsCommandQueueDepth = 64
+	// wsCommandQueueBytes bounds the total bytes of queued commands. A count-only
+	// limit still allows 64 * wsReadLimitBytes (16 MiB) per connection, which a
+	// flooding client can use to amplify memory use across many connections.
+	wsCommandQueueBytes = 1 << 20 // 1 MiB
+	wsReadLimitBytes    = 256 * 1024
+	wsPingInterval      = 25 * time.Second
+	wsPongWait          = 60 * time.Second
+	wsWriteWait         = 10 * time.Second
+	wsSendQueueDepth    = 256
+	wsControlQueueDepth = 32
 )
 
 type BoundServerAddress struct {
@@ -283,6 +290,15 @@ func (s *HubServer) routesHandler() http.Handler {
 			}, headOnly)
 
 		case "/v1/kline/history":
+			if contracts, present := q["contract"]; present {
+				if len(contracts) == 1 && contracts[0] == "strict-v1" {
+					s.handleRouteError(w, NewHubError(503, "HISTORY_CONTRACT_UNAVAILABLE",
+						"strict history contract requires a verified cursor; timezone, boundary and version are UNVERIFIED ("+HistoryContractVersion+") until an authorized real probe runs"))
+				} else {
+					s.handleRouteError(w, NewHubError(400, "UNSUPPORTED_HISTORY_CONTRACT", "unsupported history contract"))
+				}
+				return
+			}
 			symbol, err := NormalizeSymbol(q.Get("symbol"))
 			if err != nil {
 				s.handleRouteError(w, err)
@@ -324,15 +340,10 @@ func (s *HubServer) routesHandler() http.Handler {
 				return
 			}
 
-			modeParam := strings.ToLower(strings.TrimSpace(q.Get("mode")))
-			mode := "offset"
-			switch {
-			case modeParam == "offset":
-				mode = "offset"
-			case modeParam == "date":
-				mode = "date"
-			case start != "" || end != "":
-				mode = "date"
+			mode, err := ValidateHistoryMode(q.Get("mode"), start, end, datetime)
+			if err != nil {
+				s.handleRouteError(w, err)
+				return
 			}
 
 			forwardRaw := strings.ToLower(strings.TrimSpace(q.Get("forward")))
@@ -376,6 +387,12 @@ func (s *HubServer) routesHandler() http.Handler {
 				"mode":      mode,
 				"candles":   candles,
 				"coalesced": coalesced,
+				// Cursor semantics are reported, not inferred: unverified
+				// dimensions stay UNKNOWN for the collector to reconcile.
+				"cursor": s.gateway.HistoryCursorContract(datetime),
+				// Per-page metadata lets a collector tell a short page from a
+				// complete one without assuming unverified cursor semantics.
+				"metadata": NewHistoryPageMetadata(count, 1000, candles, s.gateway.HistoryCursorContract(datetime)),
 			}, headOnly)
 
 		case "/v1/depth":
@@ -510,6 +527,10 @@ func (s *HubServer) handleStreamUpgrade(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
+	if _, present := r.URL.Query()["protocol"]; present {
+		http.Error(w, "Unsupported stream protocol", http.StatusBadRequest)
+		return
+	}
 
 	conn, err := s.upgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -527,8 +548,40 @@ func (s *HubServer) handleStreamUpgrade(w http.ResponseWriter, r *http.Request) 
 
 	wsConn.startWriter()
 
+	// Commands run on one bounded worker instead of the read loop: a slow
+	// subscription must never stop the socket from being read, or the client's
+	// pong would stop refreshing the read deadline and the connection would drop.
+	// A single worker keeps per-client command order intact.
+	connCtx, cancelConn := context.WithCancel(context.Background())
+	cmdCh := make(chan []byte, wsCommandQueueDepth)
+	// Single producer (read loop) adds bytes after a successful enqueue; single
+	// consumer (worker) subtracts them on dequeue. The running total is therefore
+	// the bytes currently occupying cmdCh (plus at most one in-flight message).
+	var pendingCmdBytes atomic.Int64
+	workerDone := make(chan struct{})
+	s.serveWG.Go(func() {
+		defer close(workerDone)
+		for {
+			select {
+			case <-connCtx.Done():
+				return
+			case data, ok := <-cmdCh:
+				if !ok {
+					return
+				}
+				pendingCmdBytes.Add(-int64(len(data)))
+				s.gateway.Subscriptions.HandleClientMessage(connCtx, session, data)
+			}
+		}
+	})
+
 	s.serveWG.Go(func() {
 		defer func() {
+			// Cancel first: in-flight commands then take their existing rollback
+			// path, so no command can outlive the client session.
+			cancelConn()
+			close(cmdCh)
+			<-workerDone
 			s.gateway.Subscriptions.RemoveClient(session)
 			_ = wsConn.Close(websocket.CloseNormalClosure, "")
 		}()
@@ -537,8 +590,28 @@ func (s *HubServer) handleStreamUpgrade(w http.ResponseWriter, r *http.Request) 
 			if err != nil {
 				return
 			}
-			if msgType == websocket.TextMessage || msgType == websocket.BinaryMessage {
-				s.gateway.Subscriptions.HandleClientMessage(context.Background(), session, data)
+			if msgType != websocket.TextMessage && msgType != websocket.BinaryMessage {
+				continue
+			}
+			// Keepalive is answered inline; it must never queue behind a command.
+			if s.gateway.Subscriptions.TryHandleFastPath(session, data) {
+				continue
+			}
+			// Enforce both the count and byte budgets. A count-only bound still
+			// lets a client queue 16 MiB via max-size frames; the byte budget
+			// caps actual memory use per connection.
+			if pendingCmdBytes.Load()+int64(len(data)) > wsCommandQueueBytes {
+				_ = wsConn.Close(1013, "command queue byte budget exceeded")
+				return
+			}
+			select {
+			case cmdCh <- data:
+				pendingCmdBytes.Add(int64(len(data)))
+			default:
+				// Bounded: a client that floods commands is disconnected rather
+				// than buffered without limit.
+				_ = wsConn.Close(1013, "command queue overflow")
+				return
 			}
 		}
 	})
@@ -578,22 +651,41 @@ func (s *HubServer) writeJSON(w http.ResponseWriter, status int, payload any, he
 	}
 }
 
+type outboundFrame struct {
+	data  []byte
+	class outboundFrameClass
+}
+
 // gorillaOutboundConn wraps *websocket.Conn with a single writer goroutine and
-// non-blocking bounded send queue.
+// a bounded send queue. Provisional frames with the same identity are coalesced
+// in place: a slow client receives the newest tick instead of a stale one.
 type gorillaOutboundConn struct {
-	conn        *websocket.Conn
-	sendCh      chan []byte
-	doneCh      chan struct{}
-	closeOnce   sync.Once
-	closed      atomic.Bool
+	conn          *websocket.Conn
+	framesMu      sync.Mutex
+	frames        []outboundFrame
+	controlFrames []outboundFrame
+	notify        chan struct{}
+	doneCh        chan struct{}
+	closeOnce     sync.Once
+	closed        atomic.Bool
+
 	bufferedAmt atomic.Int64
 }
 
 func newGorillaOutboundConn(conn *websocket.Conn) *gorillaOutboundConn {
 	return &gorillaOutboundConn{
-		conn:   conn,
-		sendCh: make(chan []byte, wsSendQueueDepth),
-		doneCh: make(chan struct{}),
+		conn:          conn,
+		frames:        make([]outboundFrame, 0, wsSendQueueDepth),
+		controlFrames: make([]outboundFrame, 0, wsControlQueueDepth),
+		notify:        make(chan struct{}, 1),
+		doneCh:        make(chan struct{}),
+	}
+}
+
+func (g *gorillaOutboundConn) signalLocked() {
+	select {
+	case g.notify <- struct{}{}:
+	default:
 	}
 }
 
@@ -610,21 +702,66 @@ func (g *gorillaOutboundConn) BufferedAmount() int {
 }
 
 func (g *gorillaOutboundConn) Send(data []byte) error {
+	return g.SendClass(data, outboundReliable)
+}
+
+// SendClass enqueues a frame, coalescing provisional frames that a later frame
+// of the same identity supersedes. Reliable frames are never merged: a client
+// cannot reconstruct them from a newer frame.
+func (g *gorillaOutboundConn) SendClass(data []byte, class outboundFrameClass) error {
 	if g.closed.Load() {
 		return errors.New("socket closed")
 	}
 	n := int64(len(data))
-	g.bufferedAmt.Add(n)
-	select {
-	case g.sendCh <- data:
-		return nil
-	case <-g.doneCh:
-		g.bufferedAmt.Add(-n)
+	g.framesMu.Lock()
+	defer g.framesMu.Unlock()
+	if g.closed.Load() {
 		return errors.New("socket closed")
-	default:
-		g.bufferedAmt.Add(-n)
+	}
+	if class == outboundControl {
+		if len(g.controlFrames) >= wsControlQueueDepth || g.bufferedAmt.Load()+n > maxBufferedBytes {
+			return errors.New("control queue full")
+		}
+		g.controlFrames = append(g.controlFrames, outboundFrame{data: data, class: class})
+		g.bufferedAmt.Add(n)
+		g.signalLocked()
+		return nil
+	}
+	if class == outboundProvisional {
+		id := outboundFrameIdentity(data)
+		if id != "" {
+			for i, queued := range g.frames {
+				if queued.class == outboundProvisional && outboundFrameIdentity(queued.data) == id {
+					g.bufferedAmt.Add(n - int64(len(queued.data)))
+					g.frames[i] = outboundFrame{data: data, class: class}
+					g.signalLocked()
+					return nil
+				}
+			}
+		}
+	}
+	if len(g.frames) >= wsSendQueueDepth || g.bufferedAmt.Load()+n > maxBufferedBytes {
 		return errors.New("send queue full")
 	}
+	g.frames = append(g.frames, outboundFrame{data: data, class: class})
+	g.bufferedAmt.Add(n)
+	g.signalLocked()
+	return nil
+}
+
+// outboundFrameIdentity groups provisional ticks that supersede one another.
+// An empty identity means the frame cannot be safely coalesced.
+func outboundFrameIdentity(data []byte) string {
+	var frame struct {
+		Type    string `json:"type"`
+		Symbol  string `json:"symbol"`
+		Period  string `json:"period"`
+		Channel string `json:"channel"`
+	}
+	if json.Unmarshal(data, &frame) != nil || frame.Type == "" {
+		return ""
+	}
+	return frame.Type + "|" + frame.Symbol + "|" + frame.Period + "|" + frame.Channel
 }
 
 func (g *gorillaOutboundConn) Close(code int, reason string) error {
@@ -640,6 +777,30 @@ func (g *gorillaOutboundConn) Close(code int, reason string) error {
 	return nil
 }
 
+// nextFrame drains the control queue before market data so a backlog of ticks
+// cannot delay a welcome, ack, gap or error the client is waiting on.
+func (g *gorillaOutboundConn) nextFrame() ([]byte, bool) {
+	g.framesMu.Lock()
+	defer g.framesMu.Unlock()
+	var queue *[]outboundFrame
+	switch {
+	case len(g.controlFrames) > 0:
+		queue = &g.controlFrames
+	case len(g.frames) > 0:
+		queue = &g.frames
+	default:
+		// Reset to fresh buffers instead of retaining slices we sliced past
+		// during a long-lived connection.
+		g.controlFrames = make([]outboundFrame, 0, wsControlQueueDepth)
+		g.frames = make([]outboundFrame, 0, wsSendQueueDepth)
+		return nil, false
+	}
+	msg := (*queue)[0].data
+	(*queue)[0].data = nil
+	*queue = (*queue)[1:]
+	return msg, true
+}
+
 func (g *gorillaOutboundConn) writeLoop() {
 	ticker := time.NewTicker(wsPingInterval)
 	defer func() {
@@ -651,11 +812,17 @@ func (g *gorillaOutboundConn) writeLoop() {
 		select {
 		case <-g.doneCh:
 			return
-		case msg := <-g.sendCh:
-			g.bufferedAmt.Add(-int64(len(msg)))
-			_ = g.conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
-			if err := g.conn.WriteMessage(websocket.TextMessage, msg); err != nil {
-				return
+		case <-g.notify:
+			for {
+				msg, ok := g.nextFrame()
+				if !ok {
+					break
+				}
+				g.bufferedAmt.Add(-int64(len(msg)))
+				_ = g.conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
+				if err := g.conn.WriteMessage(websocket.TextMessage, msg); err != nil {
+					return
+				}
 			}
 		case <-ticker.C:
 			_ = g.conn.SetWriteDeadline(time.Now().Add(wsWriteWait))

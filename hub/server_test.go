@@ -24,6 +24,9 @@ type mockServerUpstream struct {
 	staticCalls       atomic.Int32
 	candlestickCalls  atomic.Int32
 	historyCalls      atomic.Int32
+	// subscribeStarted/subscribeGate let a test hold a subscribe command open.
+	subscribeStarted chan struct{}
+	subscribeGate    chan struct{}
 }
 
 func (m *mockServerUpstream) SetListeners(l UpstreamListeners) {
@@ -226,7 +229,20 @@ func (m *mockServerUpstream) TradingDays(_ context.Context, market MarketCode, _
 	return NormalizedTradingDays{Market: market, TradingDays: []string{"2026-11-25"}, HalfTradingDays: make([]string, 0)}, nil
 }
 
-func (m *mockServerUpstream) Subscribe(context.Context, []string, []SubscribeChannel) error {
+func (m *mockServerUpstream) Subscribe(ctx context.Context, _ []string, _ []SubscribeChannel) error {
+	if m.subscribeStarted != nil {
+		select {
+		case m.subscribeStarted <- struct{}{}:
+		default:
+		}
+	}
+	if m.subscribeGate != nil {
+		select {
+		case <-m.subscribeGate:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	return nil
 }
 func (m *mockServerUpstream) Unsubscribe(context.Context, []string, []SubscribeChannel) error {

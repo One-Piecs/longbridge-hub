@@ -35,14 +35,24 @@ type GatewayCachesHealth struct {
 }
 
 type GatewayHealth struct {
-	Status                  string              `json:"status"`
-	AuthRequired            bool                `json:"authRequired"`
-	UptimeSec               int64               `json:"uptimeSec"`
-	Upstream                UpstreamMeta        `json:"upstream"`
-	RateLimiter             RateLimiterStats    `json:"rateLimiter"`
-	Subscriptions           SubscriptionStats   `json:"subscriptions"`
-	Caches                  GatewayCachesHealth `json:"caches"`
-	HistoryUnsupportedUntil *int64              `json:"historyUnsupportedUntil"`
+	Status                  string                      `json:"status"`
+	AuthRequired            bool                        `json:"authRequired"`
+	UptimeSec               int64                       `json:"uptimeSec"`
+	Upstream                UpstreamMeta                `json:"upstream"`
+	RateLimiter             RateLimiterStats            `json:"rateLimiter"`
+	Subscriptions           SubscriptionStats           `json:"subscriptions"`
+	Caches                  GatewayCachesHealth         `json:"caches"`
+	HistoryUnsupportedUntil *int64                      `json:"historyUnsupportedUntil"`
+	PushDroppedCount        int64                       `json:"pushDroppedCount,omitzero"`
+	IngressDrops            *IngressDropStats           `json:"ingressDrops,omitempty"`
+	StaleEpochDroppedCount  int64                       `json:"staleEpochDroppedCount,omitzero"`
+	CalendarSkippedCount    int64                       `json:"calendarSkippedCount,omitzero"`
+	CalendarSkipBreakdown   *CalendarSkipStats          `json:"calendarSkipBreakdown,omitempty"`
+	DownstreamDroppedCount  int64                       `json:"downstreamDroppedCount,omitzero"`
+	DownstreamDrops         *DownstreamDropStats        `json:"downstreamDrops,omitempty"`
+	DownstreamOverflowCount int64                       `json:"downstreamOverflowCount,omitzero"`
+	DirtyCandleSeriesCount  int                         `json:"dirtyCandleSeriesCount,omitzero"`
+	Calendars               map[string]CalendarCoverage `json:"calendars,omitempty"`
 }
 
 type QuotesResponse struct {
@@ -128,6 +138,12 @@ func NewMarketGateway(opts MarketGatewayOptions) *MarketGateway {
 		MaxQueueSize:  cfg.MaxQueue,
 		Now:           nowFn,
 	})
+	// Quota is charged per wire command at wsDo, not per logical task. Share the
+	// limiter with the upstream so refreshes/resubscribes outside the scheduler
+	// are billed too; no nested task is created by the charge.
+	if setter, ok := opts.Upstream.(interface{ SetWireLimiter(*PriorityRateLimiter) }); ok {
+		setter.SetWireLimiter(limiter)
+	}
 	subs := NewSubscriptionHub(SubscriptionHubOptions{
 		Upstream:         opts.Upstream,
 		Limiter:          limiter,
@@ -137,24 +153,24 @@ func NewMarketGateway(opts MarketGatewayOptions) *MarketGateway {
 	})
 
 	g := &MarketGateway{
-		Limiter:     limiter,
+		Limiter:       limiter,
 		Subscriptions: subs,
-		upstream:    opts.Upstream,
-		config:      cfg,
-		now:         nowFn,
-		startedAt:   nowFn(),
-		quoteTTL:    time.Duration(cfg.QuoteTTLMs) * time.Millisecond,
-		staticTTL:   time.Duration(cfg.StaticTTLMs) * time.Millisecond,
-		quoteCache:  NewTTLCache[string, NormalizedQuote](2000, nowFn),
-		staticCache: NewTTLCache[string, NormalizedStaticInfo](4000, nowFn),
-		klineCache:  NewTTLCache[string, []NormalizedCandlestick](2000, nowFn),
-		sfCandles:   NewSingleflight[[]NormalizedCandlestick](),
-		sfDepth:     NewSingleflight[NormalizedDepth](),
-		sfTrades:    NewSingleflight[[]NormalizedTrade](),
-		sfIntraday:  NewSingleflight[[]NormalizedIntradayLine](),
-		sfCalc:      NewSingleflight[[]NormalizedCalcIndex](),
-		sfSession:   NewSingleflight[[]NormalizedTradingSession](),
-		sfDays:      NewSingleflight[NormalizedTradingDays](),
+		upstream:      opts.Upstream,
+		config:        cfg,
+		now:           nowFn,
+		startedAt:     nowFn(),
+		quoteTTL:      time.Duration(cfg.QuoteTTLMs) * time.Millisecond,
+		staticTTL:     time.Duration(cfg.StaticTTLMs) * time.Millisecond,
+		quoteCache:    NewTTLCache[string, NormalizedQuote](2000, nowFn),
+		staticCache:   NewTTLCache[string, NormalizedStaticInfo](4000, nowFn),
+		klineCache:    NewTTLCache[string, []NormalizedCandlestick](2000, nowFn),
+		sfCandles:     NewSingleflight[[]NormalizedCandlestick](),
+		sfDepth:       NewSingleflight[NormalizedDepth](),
+		sfTrades:      NewSingleflight[[]NormalizedTrade](),
+		sfIntraday:    NewSingleflight[[]NormalizedIntradayLine](),
+		sfCalc:        NewSingleflight[[]NormalizedCalcIndex](),
+		sfSession:     NewSingleflight[[]NormalizedTradingSession](),
+		sfDays:        NewSingleflight[NormalizedTradingDays](),
 	}
 
 	g.quoteBatcher = NewSymbolBatcher(SymbolBatcherOptions[NormalizedQuote]{
@@ -180,6 +196,15 @@ func (g *MarketGateway) GetMeta(ctx context.Context) (UpstreamMeta, error) {
 	return g.upstream.Meta(ctx)
 }
 
+// ingressStaleEpochDrops reads the quarantine counter for health without
+// forcing every upstream implementation to expose it.
+func ingressStaleEpochDrops(upstream UpstreamQuoteClient) int64 {
+	if observer, ok := upstream.(interface{ StaleEpochDroppedCount() int64 }); ok {
+		return observer.StaleEpochDroppedCount()
+	}
+	return 0
+}
+
 func (g *MarketGateway) GetHealth(ctx context.Context) (GatewayHealth, error) {
 	upstream, err := g.upstream.Meta(ctx)
 	if err != nil {
@@ -199,6 +224,46 @@ func (g *MarketGateway) GetHealth(ctx context.Context) (GatewayHealth, error) {
 		histUntil = new(g.historyUnsupportedUntil.UnixMilli())
 	}
 	g.histMu.Unlock()
+	var pushDropped int64
+	var ingressDrops *IngressDropStats
+	if observer, ok := g.upstream.(interface{ PushDroppedCount() int64 }); ok {
+		pushDropped = observer.PushDroppedCount()
+	}
+	if observer, ok := g.upstream.(interface{ IngressDropStats() IngressDropStats }); ok {
+		stats := observer.IngressDropStats()
+		if stats.Total > 0 {
+			stats.Total = pushDropped
+			ingressDrops = &stats
+		}
+	}
+	staleEpochDropped := ingressStaleEpochDrops(g.upstream)
+	var dirtySeries int
+	if observer, ok := g.upstream.(interface{ DirtyCandleSeriesCount() int }); ok {
+		dirtySeries = observer.DirtyCandleSeriesCount()
+	}
+	var calendars map[string]CalendarCoverage
+	if observer, ok := g.upstream.(interface {
+		CalendarCoverages() map[MarketCode]CalendarCoverage
+	}); ok {
+		coverages := observer.CalendarCoverages()
+		if len(coverages) > 0 {
+			calendars = make(map[string]CalendarCoverage, len(coverages))
+			for market, coverage := range coverages {
+				calendars[string(market)] = coverage
+			}
+		}
+	}
+	var calendarSkipped int64
+	if observer, ok := g.upstream.(interface{ CalendarSkippedCount() int64 }); ok {
+		calendarSkipped = observer.CalendarSkippedCount()
+	}
+	var skipBreakdown *CalendarSkipStats
+	if observer, ok := g.upstream.(interface{ CalendarSkipStats() CalendarSkipStats }); ok {
+		stats := observer.CalendarSkipStats()
+		if stats.Total > 0 {
+			skipBreakdown = &stats
+		}
+	}
 
 	return GatewayHealth{
 		Status:        status,
@@ -213,6 +278,16 @@ func (g *MarketGateway) GetHealth(ctx context.Context) (GatewayHealth, error) {
 			Kline:      g.klineCache.Stats(),
 		},
 		HistoryUnsupportedUntil: histUntil,
+		PushDroppedCount:        pushDropped,
+		IngressDrops:            ingressDrops,
+		StaleEpochDroppedCount:  staleEpochDropped,
+		CalendarSkippedCount:    calendarSkipped,
+		CalendarSkipBreakdown:   skipBreakdown,
+		DownstreamDroppedCount:  g.Subscriptions.DownstreamDroppedCount(),
+		DownstreamDrops:         g.Subscriptions.downstreamDropsHealth(),
+		DownstreamOverflowCount: g.Subscriptions.DownstreamOverflowCount(),
+		DirtyCandleSeriesCount:  dirtySeries,
+		Calendars:               calendars,
 	}, nil
 }
 
@@ -321,7 +396,7 @@ func (g *MarketGateway) GetCandlesticks(ctx context.Context, symbol string, peri
 		}, nil
 	}
 
-	bars, coalesced, err := g.sfCandles.Do(ctx, cacheKey, func(c context.Context) ([]NormalizedCandlestick, error) {
+	bars, coalesced, err := g.sfCandles.DoPriority(ctx, cacheKey, priority, func(c context.Context) ([]NormalizedCandlestick, error) {
 		return ScheduleTyped(g.Limiter, c, priority, "candlesticks", func(inner context.Context) ([]NormalizedCandlestick, error) {
 			return g.upstream.Candlesticks(inner, symbol, period, count, adjust, session)
 		})
@@ -369,7 +444,7 @@ func (g *MarketGateway) GetHistoryCandlesticks(ctx context.Context, opts History
 		key = fmt.Sprintf("hist:offset:%s:%s:%s:%s:%t:%s:%d", opts.Symbol, opts.Period, opts.Adjust, opts.Session, opts.Forward, opts.Datetime, count)
 	}
 
-	bars, coalesced, err := g.sfCandles.Do(ctx, key, func(c context.Context) ([]NormalizedCandlestick, error) {
+	bars, coalesced, err := g.sfCandles.DoPriority(ctx, key, priority, func(c context.Context) ([]NormalizedCandlestick, error) {
 		return ScheduleTyped(g.Limiter, c, priority, "history_candlesticks", func(inner context.Context) ([]NormalizedCandlestick, error) {
 			if opts.Mode == "date" {
 				return g.upstream.HistoryCandlesticksByDate(inner, opts.Symbol, opts.Period, opts.Adjust, opts.Start, opts.End, opts.Session)
@@ -389,8 +464,24 @@ func (g *MarketGateway) GetHistoryCandlesticks(ctx context.Context, opts History
 	return sortCandlesCopy(bars), coalesced, nil
 }
 
+// HistoryCursorContract reports the vendor cursor semantics the hub asserts for
+// this request. Unverified dimensions stay UNKNOWN rather than being inferred.
+func (g *MarketGateway) HistoryCursorContract(datetime string) HistoryCursorContract {
+	contract := UnverifiedHistoryCursorContract(datetime)
+	if observer, ok := g.upstream.(interface {
+		HistoryCursorTimezone() string
+		HistoryCursorBoundary() string
+		HistoryContractVersion() string
+	}); ok {
+		contract.Timezone = observer.HistoryCursorTimezone()
+		contract.Boundary = observer.HistoryCursorBoundary()
+		contract.Version = observer.HistoryContractVersion()
+	}
+	return contract
+}
+
 func (g *MarketGateway) GetDepth(ctx context.Context, symbol string, priority Priority) (NormalizedDepth, error) {
-	depth, _, err := g.sfDepth.Do(ctx, "depth:"+symbol, func(c context.Context) (NormalizedDepth, error) {
+	depth, _, err := g.sfDepth.DoPriority(ctx, "depth:"+symbol, priority, func(c context.Context) (NormalizedDepth, error) {
 		return ScheduleTyped(g.Limiter, c, priority, "depth", func(inner context.Context) (NormalizedDepth, error) {
 			return g.upstream.Depth(inner, symbol)
 		})
@@ -406,7 +497,7 @@ func (g *MarketGateway) GetDepth(ctx context.Context, symbol string, priority Pr
 
 func (g *MarketGateway) GetTrades(ctx context.Context, symbol string, count int, priority Priority) ([]NormalizedTrade, error) {
 	key := fmt.Sprintf("trades:%s:%d", symbol, count)
-	trades, _, err := g.sfTrades.Do(ctx, key, func(c context.Context) ([]NormalizedTrade, error) {
+	trades, _, err := g.sfTrades.DoPriority(ctx, key, priority, func(c context.Context) ([]NormalizedTrade, error) {
 		return ScheduleTyped(g.Limiter, c, priority, "trades", func(inner context.Context) ([]NormalizedTrade, error) {
 			return g.upstream.Trades(inner, symbol, count)
 		})
@@ -419,7 +510,7 @@ func (g *MarketGateway) GetTrades(ctx context.Context, symbol string, count int,
 
 func (g *MarketGateway) GetIntraday(ctx context.Context, symbol string, session SessionMode, priority Priority) ([]NormalizedIntradayLine, error) {
 	key := fmt.Sprintf("intraday:%s:%s", symbol, session)
-	lines, _, err := g.sfIntraday.Do(ctx, key, func(c context.Context) ([]NormalizedIntradayLine, error) {
+	lines, _, err := g.sfIntraday.DoPriority(ctx, key, priority, func(c context.Context) ([]NormalizedIntradayLine, error) {
 		return ScheduleTyped(g.Limiter, c, priority, "intraday", func(inner context.Context) ([]NormalizedIntradayLine, error) {
 			return g.upstream.Intraday(inner, symbol, session)
 		})
@@ -439,7 +530,7 @@ func (g *MarketGateway) GetCalcIndexes(ctx context.Context, symbols []string, in
 	}
 	slices.Sort(sortedIdxs)
 	key := "calc:" + strings.Join(sortedSyms, ",") + ":" + strings.Join(sortedIdxs, ",")
-	items, _, err := g.sfCalc.Do(ctx, key, func(c context.Context) ([]NormalizedCalcIndex, error) {
+	items, _, err := g.sfCalc.DoPriority(ctx, key, priority, func(c context.Context) ([]NormalizedCalcIndex, error) {
 		return ScheduleTyped(g.Limiter, c, priority, "calcIndexes", func(inner context.Context) ([]NormalizedCalcIndex, error) {
 			return g.upstream.CalcIndexes(inner, symbols, indexes)
 		})
@@ -451,7 +542,7 @@ func (g *MarketGateway) GetCalcIndexes(ctx context.Context, symbols []string, in
 }
 
 func (g *MarketGateway) GetTradingSession(ctx context.Context, priority Priority) ([]NormalizedTradingSession, error) {
-	sessions, _, err := g.sfSession.Do(ctx, "tradingSession", func(c context.Context) ([]NormalizedTradingSession, error) {
+	sessions, _, err := g.sfSession.DoPriority(ctx, "tradingSession", priority, func(c context.Context) ([]NormalizedTradingSession, error) {
 		return ScheduleTyped(g.Limiter, c, priority, "tradingSession", g.upstream.TradingSession)
 	})
 	if sessions == nil {
@@ -462,7 +553,7 @@ func (g *MarketGateway) GetTradingSession(ctx context.Context, priority Priority
 
 func (g *MarketGateway) GetTradingDays(ctx context.Context, market MarketCode, begin, end string, priority Priority) (NormalizedTradingDays, error) {
 	key := fmt.Sprintf("tradingDays:%s:%s:%s", market, begin, end)
-	days, _, err := g.sfDays.Do(ctx, key, func(c context.Context) (NormalizedTradingDays, error) {
+	days, _, err := g.sfDays.DoPriority(ctx, key, priority, func(c context.Context) (NormalizedTradingDays, error) {
 		return ScheduleTyped(g.Limiter, c, priority, "tradingDays", func(inner context.Context) (NormalizedTradingDays, error) {
 			return g.upstream.TradingDays(inner, market, begin, end)
 		})

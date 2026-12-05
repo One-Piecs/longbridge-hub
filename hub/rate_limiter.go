@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"strings"
 	"sync"
 	"time"
 )
@@ -15,16 +16,24 @@ type RateLimiterOptions struct {
 	Burst         int
 	MaxConcurrent int
 	MaxQueueSize  int
-	Now           func() time.Time
+	// HistoryRatePerSec/HistoryBurst optionally give history wire commands their
+	// own budget. Defaults are conservative because the vendor quota is not yet
+	// probed; the isolation itself does not depend on the exact numbers.
+	HistoryRatePerSec float64
+	HistoryBurst      int
+	Now               func() time.Time
 }
 
 type RateLimiterStats struct {
-	InFlight         int   `json:"inFlight"`
-	QueuedHigh       int   `json:"queuedHigh"`
-	QueuedLow        int   `json:"queuedLow"`
-	TotalExecuted    int64 `json:"totalExecuted"`
-	TotalRateLimited int64 `json:"totalRateLimited"`
-	BackoffUntil     int64 `json:"backoffUntil"`
+	InFlight              int   `json:"inFlight"`
+	QueuedHigh            int   `json:"queuedHigh"`
+	QueuedLow             int   `json:"queuedLow"`
+	TotalExecuted         int64 `json:"totalExecuted"`
+	TotalRateLimited      int64 `json:"totalRateLimited"`
+	WireTokensConsumed    int64 `json:"wireTokensConsumed"`
+	HistoryWireTokensUsed int64 `json:"historyWireTokensUsed"`
+	ControlWireTokensUsed int64 `json:"controlWireTokensUsed"`
+	BackoffUntil          int64 `json:"backoffUntil"`
 }
 
 type queuedTask struct {
@@ -45,23 +54,34 @@ type taskResult struct {
 // PriorityRateLimiter combines a priority queue (high before low), concurrency limit,
 // fractional token bucket, and adaptive exponential backoff on upstream 301606.
 type PriorityRateLimiter struct {
-	mu            sync.Mutex
-	ratePerSec    float64
-	burst         float64
-	maxConcurrent int
-	maxQueueSize  int
-	now           func() time.Time
+	mu                sync.Mutex
+	ratePerSec        float64
+	burst             float64
+	historyRatePerSec float64
+	historyBurst      float64
+	maxConcurrent     int
+	maxQueueSize      int
+	controlReserve    int
+	now               func() time.Time
 
 	tokens                float64
 	lastRefill            time.Time
+	historyTokens         float64
+	historyLastRefill     time.Time
+	controlTokens         float64
+	controlLastRefill     time.Time
 	inFlight              int
 	totalExecuted         int64
 	totalRateLimited      int64
+	wireTokensConsumed    int64
+	historyWireTokensUsed int64
+	controlWireTokensUsed int64
 	consecutiveRateLimits int
 	backoffUntil          time.Time
 
 	highQueue  []*queuedTask
 	lowQueue   []*queuedTask
+	highStreak int
 	drainTimer *time.Timer
 	closed     bool
 }
@@ -87,14 +107,29 @@ func NewPriorityRateLimiter(opts RateLimiterOptions) *PriorityRateLimiter {
 	if maxQ <= 0 {
 		maxQ = 200
 	}
+	historyRate := opts.HistoryRatePerSec
+	if historyRate <= 0 {
+		historyRate = max(1, rate/4)
+	}
+	historyBurst := opts.HistoryBurst
+	if historyBurst <= 0 {
+		historyBurst = max(2, burst/2)
+	}
 	return &PriorityRateLimiter{
-		ratePerSec:    rate,
-		burst:         float64(burst),
-		maxConcurrent: maxConc,
-		maxQueueSize:  maxQ,
-		now:           nowFn,
-		tokens:        float64(burst),
-		lastRefill:    nowFn(),
+		ratePerSec:        rate,
+		burst:             float64(burst),
+		historyRatePerSec: historyRate,
+		historyBurst:      float64(historyBurst),
+		maxConcurrent:     maxConc,
+		maxQueueSize:      maxQ,
+		controlReserve:    min(8, max(1, maxQ/10)),
+		now:               nowFn,
+		tokens:            float64(burst),
+		lastRefill:        nowFn(),
+		historyTokens:     float64(historyBurst),
+		historyLastRefill: nowFn(),
+		controlTokens:     float64(burst),
+		controlLastRefill: nowFn(),
 	}
 }
 
@@ -123,7 +158,8 @@ func (l *PriorityRateLimiter) do(ctx context.Context, priority Priority, label s
 		l.mu.Unlock()
 		return nil, NewHubError(503, "HUB_SHUTTING_DOWN", "Gateway is shutting down"), false
 	}
-	if len(l.highQueue)+len(l.lowQueue) >= l.maxQueueSize {
+	queued := len(l.highQueue) + len(l.lowQueue)
+	if queued >= l.maxQueueSize && (!isControlTask(label) || queued-l.maxQueueSize >= l.controlReserve) {
 		l.mu.Unlock()
 		return nil, NewHubError(429, "HUB_QUEUE_FULL", "Upstream request queue full"), false
 	}
@@ -142,6 +178,10 @@ func (l *PriorityRateLimiter) do(ctx context.Context, priority Priority, label s
 	}
 	l.pumpLocked()
 	l.mu.Unlock()
+	if shared, ok := ctx.Value(sharedPriorityKey{}).(*sharedPriority); ok {
+		unregister := shared.register(func() { l.promoteQueued(task) })
+		defer unregister()
+	}
 
 	select {
 	case res := <-task.done:
@@ -173,6 +213,22 @@ func (l *PriorityRateLimiter) do(ctx context.Context, priority Priority, label s
 		}
 		return nil, ctx.Err(), false
 	}
+}
+
+func isControlTask(label string) bool {
+	return strings.HasPrefix(label, "ws.subscribe") || strings.HasPrefix(label, "ws.unsubscribe") || strings.HasPrefix(label, "ws.rollback") || strings.HasPrefix(label, "ws.control_")
+}
+
+func (l *PriorityRateLimiter) promoteQueued(task *queuedTask) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if task.removed || task.priority != PriorityLow || l.closed {
+		return
+	}
+	l.lowQueue = removeQueuedTask(l.lowQueue, task)
+	task.priority = PriorityHigh
+	l.highQueue = append(l.highQueue, task)
+	l.pumpLocked()
 }
 
 func scheduleWireOperation[T any](l *PriorityRateLimiter, ctx context.Context, priority Priority, label string, fn func(context.Context) (T, error)) (T, error, bool) {
@@ -215,7 +271,96 @@ func (l *PriorityRateLimiter) notifyUpstreamRateLimitLocked() {
 		l.backoffUntil = until
 	}
 	l.tokens = 0
+	l.historyTokens = 0
+	l.controlTokens = 0
 	l.schedulePumpLocked(delay)
+}
+
+// consumeWireToken charges exactly one token for a command actually written to
+// the vendor socket. It deliberately does NOT create a queuedTask or occupy an
+// inFlight slot: wsDo is called from inside a limiter task, so scheduling a
+// nested task here would deadlock once every concurrency slot is taken by a
+// caller waiting on its own nested task. Token admission and backoff are
+// applied directly instead, with ctx cancellation honored while waiting.
+//
+// History commands use a separate bucket so a history burst cannot starve the
+// subscription/quote traffic that shares the ordinary wire quota.
+func (l *PriorityRateLimiter) consumeWireToken(ctx context.Context, group string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	history := group == wireGroupHistory
+	control := group == wireGroupControl
+	for {
+		l.mu.Lock()
+		if l.closed {
+			l.mu.Unlock()
+			return NewHubError(503, "HUB_SHUTTING_DOWN", "Gateway is shutting down")
+		}
+		now := l.now()
+		if l.backoffUntil.After(now) {
+			wait := l.backoffUntil.Sub(now)
+			l.mu.Unlock()
+			select {
+			case <-time.After(wait):
+				continue
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		var tokens float64
+		var rate float64
+		switch {
+		case history:
+			l.refillHistoryTokensLocked(now)
+			tokens, rate = l.historyTokens, l.historyRatePerSec
+		case control:
+			l.refillControlTokensLocked(now)
+			tokens, rate = l.controlTokens, l.ratePerSec
+		default:
+			l.refillTokensLocked(now)
+			tokens, rate = l.tokens, l.ratePerSec
+		}
+		if tokens >= 1 {
+			switch {
+			case history:
+				l.historyTokens--
+				l.historyWireTokensUsed++
+			case control:
+				l.controlTokens--
+				l.controlWireTokensUsed++
+			default:
+				l.tokens--
+				l.wireTokensConsumed++
+			}
+			l.mu.Unlock()
+			return nil
+		}
+		waitSec := (1 - tokens) / rate
+		wait := time.Duration(math.Ceil(waitSec*1000)) * time.Millisecond
+		l.mu.Unlock()
+		select {
+		case <-time.After(wait):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func (l *PriorityRateLimiter) refillControlTokensLocked(now time.Time) {
+	if now.After(l.controlLastRefill) {
+		elapsedSec := now.Sub(l.controlLastRefill).Seconds()
+		l.controlTokens = min(float64(l.burst), l.controlTokens+elapsedSec*l.ratePerSec)
+		l.controlLastRefill = now
+	}
+}
+
+func (l *PriorityRateLimiter) refillHistoryTokensLocked(now time.Time) {
+	if now.After(l.historyLastRefill) {
+		elapsedSec := now.Sub(l.historyLastRefill).Seconds()
+		l.historyTokens = min(l.historyBurst, l.historyTokens+elapsedSec*l.historyRatePerSec)
+		l.historyLastRefill = now
+	}
 }
 
 func (l *PriorityRateLimiter) Stats() RateLimiterStats {
@@ -226,12 +371,15 @@ func (l *PriorityRateLimiter) Stats() RateLimiterStats {
 		backoffMs = l.backoffUntil.UnixMilli()
 	}
 	return RateLimiterStats{
-		InFlight:         l.inFlight,
-		QueuedHigh:       len(l.highQueue),
-		QueuedLow:        len(l.lowQueue),
-		TotalExecuted:    l.totalExecuted,
-		TotalRateLimited: l.totalRateLimited,
-		BackoffUntil:     backoffMs,
+		InFlight:              l.inFlight,
+		QueuedHigh:            len(l.highQueue),
+		QueuedLow:             len(l.lowQueue),
+		TotalExecuted:         l.totalExecuted,
+		TotalRateLimited:      l.totalRateLimited,
+		WireTokensConsumed:    l.wireTokensConsumed,
+		HistoryWireTokensUsed: l.historyWireTokensUsed,
+		ControlWireTokensUsed: l.controlWireTokensUsed,
+		BackoffUntil:          backoffMs,
 	}
 }
 
@@ -276,11 +424,13 @@ func (l *PriorityRateLimiter) refillTokensLocked(now time.Time) {
 }
 
 func (l *PriorityRateLimiter) nextTaskLocked() *queuedTask {
-	if len(l.highQueue) > 0 {
+	const maxHighStreak = 8
+	if len(l.highQueue) > 0 && (len(l.lowQueue) == 0 || l.highStreak < maxHighStreak) {
 		task := l.highQueue[0]
 		copy(l.highQueue, l.highQueue[1:])
 		l.highQueue[len(l.highQueue)-1] = nil
 		l.highQueue = l.highQueue[:len(l.highQueue)-1]
+		l.highStreak = min(maxHighStreak, l.highStreak+1)
 		return task
 	}
 	if len(l.lowQueue) > 0 {
@@ -288,6 +438,7 @@ func (l *PriorityRateLimiter) nextTaskLocked() *queuedTask {
 		copy(l.lowQueue, l.lowQueue[1:])
 		l.lowQueue[len(l.lowQueue)-1] = nil
 		l.lowQueue = l.lowQueue[:len(l.lowQueue)-1]
+		l.highStreak = 0
 		return task
 	}
 	return nil
@@ -320,13 +471,10 @@ func (l *PriorityRateLimiter) pumpLocked() {
 			l.schedulePumpLocked(l.backoffUntil.Sub(now))
 			return
 		}
-		l.refillTokensLocked(now)
-		if l.tokens < 1 {
-			waitSec := (1 - l.tokens) / l.ratePerSec
-			wait := time.Duration(math.Ceil(waitSec*1000)) * time.Millisecond
-			l.schedulePumpLocked(wait)
-			return
-		}
+		// Token quota is no longer charged at task admission: it is charged per
+		// wire command in consumeWireToken. Admission is governed only by
+		// concurrency and backoff, so a task never double-charges and quota wait
+		// happens without nesting a scheduler task inside this one.
 
 		task := l.nextTaskLocked()
 		if task == nil {
@@ -338,7 +486,6 @@ func (l *PriorityRateLimiter) pumpLocked() {
 			continue
 		}
 
-		l.tokens--
 		l.inFlight++
 		l.totalExecuted++
 

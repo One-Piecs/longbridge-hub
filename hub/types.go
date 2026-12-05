@@ -77,6 +77,7 @@ const (
 type TradeSessionName string
 
 const (
+	TradeSessionUnknown   TradeSessionName = "Unknown"
 	TradeSessionIntraday  TradeSessionName = "Intraday"
 	TradeSessionPre       TradeSessionName = "Pre"
 	TradeSessionPost      TradeSessionName = "Post"
@@ -206,6 +207,16 @@ type NormalizedPushQuote struct {
 	CurrentTurnover *float64         `json:"currentTurnover"`
 }
 
+// CandleQuality marks row-level finality. PROVISIONAL rows may still be
+// revised; CONFIRMED means the hub finished synthesizing the bar (never
+// VERIFIED against durable history).
+type CandleQuality string
+
+const (
+	CandleQualityProvisional CandleQuality = "PROVISIONAL"
+	CandleQualityConfirmed   CandleQuality = "CONFIRMED"
+)
+
 type NormalizedCandlestick struct {
 	Time      int64            `json:"time"`
 	Timestamp string           `json:"timestamp"`
@@ -216,6 +227,23 @@ type NormalizedCandlestick struct {
 	Volume    int64            `json:"volume"`
 	Turnover  *float64         `json:"turnover"`
 	Session   TradeSessionName `json:"session"`
+	// Revision starts at 0 and increments on late modifications of the same
+	// bar identity. Omitempty keeps legacy wire bytes unchanged for old rows.
+	Revision   int64         `json:"revision,omitempty"`
+	ObservedAt string        `json:"observedAt,omitempty"`
+	Quality    CandleQuality `json:"quality,omitempty"`
+	// Ambiguous records replay/dedup uncertainty that prevents treating the
+	// row as clean; not serialized on the legacy protocol.
+	Ambiguous bool `json:"-"`
+}
+
+// CandleGap bounds the interval a series could not verify. From is the last bar
+// the hub still considers clean; To is the first observation that could not be
+// reconciled, or 0 when the boundary is unknown (e.g. ingress overflow).
+type CandleGap struct {
+	From   int64  `json:"from"`
+	To     int64  `json:"to"`
+	Reason string `json:"reason"`
 }
 
 type NormalizedPushCandlestick struct {
@@ -224,6 +252,7 @@ type NormalizedPushCandlestick struct {
 	Period      PeriodKey             `json:"period"`
 	IsConfirmed bool                  `json:"isConfirmed"`
 	Candlestick NormalizedCandlestick `json:"candlestick"`
+	Gap         *CandleGap            `json:"gap,omitempty"`
 }
 
 type NormalizedStaticInfo struct {
@@ -348,6 +377,14 @@ type UpstreamMeta struct {
 	MemberID   *int64                `json:"memberId,omitzero"`
 	QuoteLevel string                `json:"quoteLevel,omitempty"`
 	Packages   []UpstreamPackageInfo `json:"packages"`
+	// Epoch and Recovery* expose transport generation and reconnect progress so a
+	// degraded upstream is never indistinguishable from READY.
+	Epoch                   int64  `json:"epoch,omitzero"`
+	RecoveryState           string `json:"recoveryState,omitempty"`
+	RecoveryAttempts        int64  `json:"recoveryAttempts,omitzero"`
+	RecoveryFailures        int64  `json:"recoveryFailures,omitzero"`
+	RecoveryBarrierVerified bool   `json:"recoveryBarrierVerified,omitzero"`
+	WireRequestCount        int64  `json:"wireRequestCount,omitzero"`
 }
 
 // UpstreamListeners receives live upstream push events.
@@ -357,6 +394,9 @@ type UpstreamListeners struct {
 	OnDepth       func(NormalizedDepth)
 	OnTrades      func(symbol string, trades []NormalizedTrade)
 	OnBrokers     func(NormalizedBrokers)
+	// OnEpochChange reports a new transport generation after a reconnect. State
+	// derived from the previous generation is not reusable and must be dropped.
+	OnEpochChange func(epoch int64)
 }
 
 // UpstreamQuoteClient abstracts Longbridge OpenAPI read-only quote calls.

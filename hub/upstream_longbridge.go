@@ -26,9 +26,14 @@ import (
 )
 
 const (
-	defaultQuoteWSURL = "wss://openapi-quote.longbridge.com/v2"
-	metaCacheTTL      = 5 * time.Minute
-	wsRequestTimeout  = 15 * time.Second
+	defaultQuoteWSURL  = "wss://openapi-quote.longbridge.com/v2"
+	metaCacheTTL       = 5 * time.Minute
+	wsRequestTimeout   = 15 * time.Second
+	calendarRetryDelay = 30 * time.Second
+	// calendarTTL is the cached calendar lifetime; it is renewed at 80% of that
+	// so a long-running hub never synthesizes against an expired calendar.
+	calendarTTL           = 24 * time.Hour
+	calendarSweepInterval = time.Minute
 )
 
 var upstreamCodeRe = regexp.MustCompile(`\b(301\d{3})\b`)
@@ -143,9 +148,72 @@ type incomingPush struct {
 	packet *protocol.Packet
 }
 
+type calendarRefreshState struct {
+	cancel    context.CancelFunc
+	nextRetry time.Time
+}
+
+// Recovery states mirror DESIGN.md §4. READY only claims transport recovery in
+// legacy mode: the hub still cannot prove the vendor did not drop frames, so
+// MDS must keep reconciling history.
+const (
+	RecoveryStateConnected     = "CONNECTED"
+	RecoveryStateDegraded      = "DEGRADED"
+	RecoveryStateReconnecting  = "RECONNECTING"
+	RecoveryStateResubscribing = "RESUBSCRIBING"
+	RecoveryStateRecovering    = "RECOVERING"
+	RecoveryStateReady         = "READY"
+)
+
+const (
+	recoveryMaxAttempts    = 5
+	recoveryInitialDelay   = time.Second
+	recoveryMaxDelay       = 30 * time.Second
+	recoveryRequestTimeout = 15 * time.Second
+)
+
 // LongbridgeUpstream is a strictly read-only Longbridge Quote OpenAPI adapter
 // running over a single openapi-protocol WebSocket connection.
 // Never initializes TradeContext or calls account/order mutation APIs.
+// calendarSkipCounters records skipped push packets by the reason the calendar
+// check failed. Total is incremented once per affected packet, matching the
+// legacy calendarSkippedCount semantics.
+type calendarSkipCounters struct {
+	total          atomic.Int64
+	missing        atomic.Int64
+	stale          atomic.Int64
+	outOfRange     atomic.Int64
+	nonTradingDay  atomic.Int64
+	unknownSession atomic.Int64
+}
+
+func (c *calendarSkipCounters) record(reason string) {
+	c.total.Add(1)
+	switch reason {
+	case "missing":
+		c.missing.Add(1)
+	case "stale":
+		c.stale.Add(1)
+	case "out_of_range":
+		c.outOfRange.Add(1)
+	case "non_trading_day":
+		c.nonTradingDay.Add(1)
+	case "unknown_session":
+		c.unknownSession.Add(1)
+	}
+}
+
+func (c *calendarSkipCounters) snapshot() CalendarSkipStats {
+	return CalendarSkipStats{
+		Total:          c.total.Load(),
+		Missing:        c.missing.Load(),
+		Stale:          c.stale.Load(),
+		OutOfRange:     c.outOfRange.Load(),
+		NonTradingDay:  c.nonTradingDay.Load(),
+		UnknownSession: c.unknownSession.Load(),
+	}
+}
+
 type LongbridgeUpstream struct {
 	config HubConfig
 
@@ -161,6 +229,7 @@ type LongbridgeUpstream struct {
 	closed            bool
 	pushWorkerStarted bool
 	lastPanicLogUnix  atomic.Int64
+	calendarRefresh   map[MarketCode]*calendarRefreshState
 
 	subMu         sync.Mutex
 	directSubs    map[string]map[SubscribeChannel]bool
@@ -171,9 +240,59 @@ type LongbridgeUpstream struct {
 
 	candleAgg *candlestickAggregator
 
-	pushCh   chan incomingPush
-	pushStop chan struct{}
-	pushWG   sync.WaitGroup
+	pushCh       chan incomingPush
+	pushStop     chan struct{}
+	overflowWake chan struct{}
+	pushWG       sync.WaitGroup
+	pushDropped  atomic.Int64
+	// ingressDrops breaks capacity drops down by pushed packet type. Losing a
+	// trade packet and losing a quote packet require different reconciliation,
+	// and the total alone cannot say which lane was truncated.
+	ingressDrops ingressDropCounters
+	// overflowSamples retains a bounded copy of the dropped packets so the
+	// control path can narrow invalidation to the symbols that actually lost
+	// frames instead of poisoning every series in the hub. Wrapping the ring, or
+	// a sample whose symbol cannot be decoded, degrades to the conservative
+	// global invalidation.
+	overflowMu      sync.Mutex
+	overflowSamples []incomingPush
+	overflowWrapped bool
+	overflowPending atomic.Bool
+	// staleEpochDropped counts push callbacks quarantined while the recovery
+	// state machine is between epochs. SDK callbacks carry no generation tag, so
+	// a late frame from a previous transport cannot be distinguished by content.
+	staleEpochDropped atomic.Int64
+	calendarSkips     calendarSkipCounters
+	finalizeTicks     <-chan time.Time
+
+	// epoch identifies the current upstream transport. It increments on every
+	// dial and on every SDK-reported reconnect so stale observations cannot be
+	// attributed to the live connection.
+	epoch            atomic.Int64
+	recoveryMu       sync.RWMutex
+	recoveryState    string
+	recoveryBarrier  bool
+	recoveryBaseline int64
+	recoveryAttempts atomic.Int64
+	recoveryFailures atomic.Int64
+	recoveryRunning  atomic.Bool
+
+	// wireRequests counts every quota-consuming command actually written to the
+	// vendor socket, independent of how many logical requests produced it.
+	wireRequests atomic.Int64
+
+	// wireLimiter charges the shared token budget once per wire command. It is
+	// installed by the gateway; nil when the upstream is driven directly (tests).
+	wireLimiter *PriorityRateLimiter
+}
+
+// SetWireLimiter installs the shared rate limiter whose tokens are consumed
+// once per wire command at wsDo, so quota reflects actual socket writes rather
+// than the number of logical (possibly multi-command) requests.
+func (u *LongbridgeUpstream) SetWireLimiter(l *PriorityRateLimiter) {
+	u.mu.Lock()
+	u.wireLimiter = l
+	u.mu.Unlock()
 }
 
 func NewLongbridgeUpstream(cfg HubConfig) *LongbridgeUpstream {
@@ -188,6 +307,9 @@ func NewLongbridgeUpstream(cfg HubConfig) *LongbridgeUpstream {
 		candleAgg:       newCandlestickAggregator(cfg.PushCandlestickMode),
 		pushCh:          make(chan incomingPush, 4096),
 		pushStop:        make(chan struct{}),
+		overflowWake:    make(chan struct{}, 1),
+		calendarRefresh: make(map[MarketCode]*calendarRefreshState),
+		recoveryState:   RecoveryStateConnected,
 	}
 }
 
@@ -356,7 +478,7 @@ func (u *LongbridgeUpstream) connectWithConfig(ctx context.Context, authMode str
 		u.enqueuePush(uint32(quotev1.Command_PushBrokersData), p)
 	})
 	cl.AfterReconnected(func() {
-		u.resubscribeAll()
+		u.beginReconnectEpoch()
 	})
 
 	var tokenMu sync.Mutex
@@ -423,9 +545,16 @@ func (u *LongbridgeUpstream) connectWithConfig(ctx context.Context, authMode str
 	u.authStatus = "connected"
 	u.authReason = ""
 	u.cachedMeta = nil
+	epoch := u.epoch.Add(1)
+	u.setRecoveryState(RecoveryStateConnected)
+	u.notifyEpochChange(epoch)
 	if !u.pushWorkerStarted {
 		u.pushWorkerStarted = true
 		u.pushWG.Go(u.runPushWorker)
+		// The overflow latch gets its own consumer: a full push queue must not
+		// be able to delay invalidation of the live tails it just invalidated.
+		u.pushWG.Go(u.runOverflowController)
+		u.pushWG.Go(u.runCalendarRefresher)
 	}
 	u.mu.Unlock()
 
@@ -505,6 +634,172 @@ func (u *LongbridgeUpstream) setDegraded(authMode, status, reason string) {
 	u.authStatus = status
 	u.authReason = reason
 	u.cachedMeta = nil
+	u.setRecoveryState(RecoveryStateDegraded)
+}
+
+// UpstreamEpoch identifies the current transport generation.
+func (u *LongbridgeUpstream) UpstreamEpoch() int64 {
+	return u.epoch.Load()
+}
+
+// RecoveryState reports the reconnect state machine position.
+func (u *LongbridgeUpstream) RecoveryState() string {
+	u.recoveryMu.RLock()
+	defer u.recoveryMu.RUnlock()
+	if u.recoveryState == "" {
+		return RecoveryStateConnected
+	}
+	return u.recoveryState
+}
+
+func (u *LongbridgeUpstream) RecoveryAttempts() int64 { return u.recoveryAttempts.Load() }
+
+// StaleEpochDroppedCount reports push callbacks discarded while a new transport
+// generation was being established. These are intentional, not capacity drops.
+func (u *LongbridgeUpstream) StaleEpochDroppedCount() int64 {
+	return u.staleEpochDropped.Load()
+}
+
+// inRecoveryQuarantine reports whether the SDK may still be delivering frames
+// from the previous transport generation. CONNECTED, READY and DEGRADED are
+// live generations; only the transition states are quarantined.
+func (u *LongbridgeUpstream) inRecoveryQuarantine() bool {
+	u.recoveryMu.RLock()
+	defer u.recoveryMu.RUnlock()
+	switch u.recoveryState {
+	case RecoveryStateReconnecting, RecoveryStateResubscribing, RecoveryStateRecovering:
+		return true
+	default:
+		return false
+	}
+}
+
+func (u *LongbridgeUpstream) RecoveryFailures() int64 { return u.recoveryFailures.Load() }
+
+// RecoveryBarrierVerified reports whether the last completed recovery observed
+// no ingress overflow. It is not a vendor sequence guarantee.
+func (u *LongbridgeUpstream) RecoveryBarrierVerified() bool {
+	u.recoveryMu.RLock()
+	defer u.recoveryMu.RUnlock()
+	return u.recoveryBarrier
+}
+
+// CalendarCoverages reports cached calendar coverage/age per market.
+func (u *LongbridgeUpstream) CalendarCoverages() map[MarketCode]CalendarCoverage {
+	return u.candleAgg.CalendarCoverages(time.Now())
+}
+
+// DirtyCandleSeriesCount reports series that stopped synthesizing after an
+// unverifiable interval and need a fresh subscribe to recover.
+func (u *LongbridgeUpstream) DirtyCandleSeriesCount() int {
+	return u.candleAgg.dirtySeriesCount()
+}
+
+// WireRequestCount counts quota-consuming commands written to the vendor socket.
+func (u *LongbridgeUpstream) WireRequestCount() int64 {
+	return u.wireRequests.Load()
+}
+
+func (u *LongbridgeUpstream) setRecoveryState(state string) {
+	u.recoveryMu.Lock()
+	u.recoveryState = state
+	u.recoveryMu.Unlock()
+}
+
+// beginReconnectEpoch starts a new transport generation after the SDK
+// reconnected and drives the recovery state machine from it.
+func (u *LongbridgeUpstream) beginReconnectEpoch() {
+	epoch := u.epoch.Add(1)
+	u.setRecoveryState(RecoveryStateReconnecting)
+	// State observed through the previous generation is not reusable; invalidate
+	// the synthesized tails and let the hub drop its live caches.
+	u.notifyEpochChange(epoch)
+	u.pushWG.Go(u.runRecovery)
+}
+
+// notifyEpochChange tells listeners that live state from the previous transport
+// generation is stale. The first generation has no predecessor to invalidate.
+func (u *LongbridgeUpstream) notifyEpochChange(epoch int64) {
+	if epoch <= 1 {
+		return
+	}
+	u.dispatchCandleEvents(u.candleAgg.InvalidateAllWithReason("epoch", time.Now().Unix()))
+	u.mu.RLock()
+	listener := u.listeners.OnEpochChange
+	u.mu.RUnlock()
+	if listener != nil {
+		listener(epoch)
+	}
+}
+
+// runRecovery re-issues the desired subscriptions with bounded retries. A failed
+// round keeps the connection DEGRADED instead of pretending READY, as the SDK
+// reconnect callback cannot prove the wire state by itself.
+func (u *LongbridgeUpstream) runRecovery() {
+	if !u.recoveryRunning.CompareAndSwap(false, true) {
+		return
+	}
+	defer u.recoveryRunning.Store(false)
+
+	u.recoveryMu.Lock()
+	u.recoveryBaseline = u.pushDropped.Load()
+	u.recoveryBarrier = false
+	u.recoveryMu.Unlock()
+
+	delay := recoveryInitialDelay
+	for attempt := 1; attempt <= recoveryMaxAttempts; attempt++ {
+		if u.pushStopped() {
+			return
+		}
+		u.recoveryAttempts.Add(1)
+		u.setRecoveryState(RecoveryStateResubscribing)
+		err := u.resubscribeOnce()
+		if err == nil {
+			u.setRecoveryState(RecoveryStateRecovering)
+			if u.completeRecoveryBarrier() {
+				u.setRecoveryState(RecoveryStateReady)
+				return
+			}
+			u.recoveryFailures.Add(1)
+			u.setRecoveryState(RecoveryStateDegraded)
+		} else {
+			u.recoveryFailures.Add(1)
+			u.setRecoveryState(RecoveryStateDegraded)
+		}
+		if attempt == recoveryMaxAttempts {
+			return
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-u.pushStop:
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		delay = min(delay*2, recoveryMaxDelay)
+	}
+}
+
+func (u *LongbridgeUpstream) pushStopped() bool {
+	select {
+	case <-u.pushStop:
+		return true
+	default:
+		return false
+	}
+}
+
+// completeRecoveryBarrier accepts recovery only when no ingress frame was
+// dropped since this round began; dropped frames invalidate every live tail.
+func (u *LongbridgeUpstream) completeRecoveryBarrier() bool {
+	u.recoveryMu.Lock()
+	lastAttemptDropped := u.recoveryBaseline
+	u.recoveryMu.Unlock()
+	ok := u.pushDropped.Load() == lastAttemptDropped
+	u.recoveryMu.Lock()
+	u.recoveryBarrier = ok
+	u.recoveryMu.Unlock()
+	return ok
 }
 
 func (u *LongbridgeUpstream) SetListeners(listeners UpstreamListeners) {
@@ -523,6 +818,11 @@ func (u *LongbridgeUpstream) Close() error {
 	cl := u.client
 	u.client = nil
 	close(u.pushStop)
+	for _, state := range u.calendarRefresh {
+		if state.cancel != nil {
+			state.cancel()
+		}
+	}
 	u.mu.Unlock()
 
 	var err error
@@ -561,6 +861,26 @@ func (u *LongbridgeUpstream) logWSDoPanic(cmd quotev1.Command, r any) {
 	fmt.Fprintf(os.Stderr, "[longbridge-hub] recovered wsDo panic (%s): %v\n", cmd.String(), r)
 }
 
+const (
+	wireGroupWire    = "wire"
+	wireGroupHistory = "history"
+	wireGroupControl = "control"
+)
+
+// wireCommandGroup separates the vendor's history quota from the ordinary quote
+// quota. History commands are the only group known to have a distinct quota
+// code (301607); everything else shares the default wire budget.
+func wireCommandGroup(cmd quotev1.Command) string {
+	switch cmd {
+	case quotev1.Command_QueryHistoryCandlestick:
+		return wireGroupHistory
+	case quotev1.Command_Subscribe, quotev1.Command_Unsubscribe:
+		return wireGroupControl
+	default:
+		return wireGroupWire
+	}
+}
+
 func (u *LongbridgeUpstream) wsDo(ctx context.Context, cmd quotev1.Command, req proto.Message, resp proto.Message) (err error) {
 	cl, _, err := u.requireClient()
 	if err != nil {
@@ -575,12 +895,25 @@ func (u *LongbridgeUpstream) wsDo(ctx context.Context, cmd quotev1.Command, req 
 			err = NewHubError(503, "UPSTREAM_UNAVAILABLE", fmt.Sprintf("upstream quote websocket reconnecting (%s)", cmd.String()))
 		}
 	}()
+	// Charge quota for the command about to be written, before the per-request
+	// deadline starts: waiting for a token is admission, not socket I/O. This is
+	// the single point every wire command passes through, including refreshes
+	// and resubscribes that bypass the logical task scheduler.
+	u.mu.RLock()
+	wireLimiter := u.wireLimiter
+	u.mu.RUnlock()
+	if wireLimiter != nil {
+		if err := wireLimiter.consumeWireToken(ctx, wireCommandGroup(cmd)); err != nil {
+			return err
+		}
+	}
 	ctx, cancel := context.WithTimeout(ctx, wsRequestTimeout)
 	defer cancel()
 	pkt, err := cl.Do(ctx, &lbclient.Request{
 		Cmd:  uint32(cmd),
 		Body: req,
 	})
+	u.wireRequests.Add(1)
 	if err != nil {
 		if ctx.Err() != nil {
 			// The request was already written, so the upstream may have acted on it.
@@ -588,8 +921,11 @@ func (u *LongbridgeUpstream) wsDo(ctx context.Context, cmd quotev1.Command, req 
 		}
 		return MapLongbridgeError(err)
 	}
-	if resp == nil || pkt == nil {
+	if resp == nil {
 		return nil
+	}
+	if pkt == nil {
+		return NewHubError(502, "UPSTREAM_EMPTY_RESPONSE", fmt.Sprintf("missing response for %s", cmd.String()))
 	}
 	if err := pkt.Unmarshal(resp); err != nil {
 		return NewHubError(502, "UPSTREAM_DECODE_ERROR", fmt.Sprintf("decode %s: %v", cmd.String(), err))
@@ -608,12 +944,12 @@ func (u *LongbridgeUpstream) Meta(ctx context.Context) (UpstreamMeta, error) {
 			Packages: make([]UpstreamPackageInfo, 0),
 		}
 		u.mu.RUnlock()
-		return meta, nil
+		return u.withTransportState(meta), nil
 	}
 	if u.cachedMeta != nil && time.Now().Before(u.metaExp) {
 		meta := cloneMeta(*u.cachedMeta)
 		u.mu.RUnlock()
-		return meta, nil
+		return u.withTransportState(meta), nil
 	}
 	authMode := u.authMode
 	u.mu.RUnlock()
@@ -624,13 +960,13 @@ func (u *LongbridgeUpstream) Meta(ctx context.Context) (UpstreamMeta, error) {
 	}, &resp)
 	if err != nil {
 		mapped := MapLongbridgeError(err)
-		return UpstreamMeta{
+		return u.withTransportState(UpstreamMeta{
 			Ready:    false,
 			Status:   "error",
 			AuthMode: authMode,
 			Reason:   mapped.Message,
 			Packages: make([]UpstreamPackageInfo, 0),
-		}, nil
+		}), nil
 	}
 
 	pkgs := make([]UpstreamPackageInfo, 0)
@@ -667,7 +1003,7 @@ func (u *LongbridgeUpstream) Meta(ctx context.Context) (UpstreamMeta, error) {
 	u.metaExp = time.Now().Add(metaCacheTTL)
 	u.mu.Unlock()
 
-	return meta, nil
+	return u.withTransportState(meta), nil
 }
 
 func cloneMeta(m UpstreamMeta) UpstreamMeta {
@@ -680,6 +1016,18 @@ func cloneMeta(m UpstreamMeta) UpstreamMeta {
 		out.Packages = make([]UpstreamPackageInfo, 0)
 	}
 	return out
+}
+
+// withTransportState attaches the live transport generation and recovery
+// progress. Cached membership data must never mask a degraded connection.
+func (u *LongbridgeUpstream) withTransportState(meta UpstreamMeta) UpstreamMeta {
+	meta.Epoch = u.UpstreamEpoch()
+	meta.RecoveryState = u.RecoveryState()
+	meta.RecoveryAttempts = u.RecoveryAttempts()
+	meta.RecoveryFailures = u.RecoveryFailures()
+	meta.RecoveryBarrierVerified = u.RecoveryBarrierVerified()
+	meta.WireRequestCount = u.WireRequestCount()
+	return meta
 }
 
 func (u *LongbridgeUpstream) Quote(ctx context.Context, symbols []string) ([]NormalizedQuote, error) {
@@ -1148,7 +1496,7 @@ func (u *LongbridgeUpstream) SubscribeCandlesticks(ctx context.Context, symbol s
 		return nil, err
 	}
 	market := MustDetectMarket(symbol)
-	if !u.candleAgg.hasHalfDays(market) {
+	if !u.candleAgg.calendarCovers(market, time.Now()) {
 		_ = u.refreshHalfDays(ctx, market)
 	}
 
@@ -1245,18 +1593,105 @@ func (u *LongbridgeUpstream) ensureBoard(ctx context.Context, symbol string) (st
 }
 
 func (u *LongbridgeUpstream) refreshHalfDays(ctx context.Context, market MarketCode) error {
-	now := time.Now().UTC()
+	schedule, ok := scheduleFor(market, "")
+	if !ok {
+		return NewHubError(400, "INVALID_MARKET", "unknown calendar market")
+	}
+	startedAt := time.Now()
+	now := startedAt.In(schedule.location)
 	begin := now.AddDate(0, 0, -5).Format("2006-01-02")
 	end := now.AddDate(0, 0, 30).Format("2006-01-02")
 	days, err := u.TradingDays(ctx, market, begin, end)
 	if err != nil {
 		return err
 	}
-	u.candleAgg.setHalfDays(market, days.HalfTradingDays)
+	if len(days.TradingDays) == 0 {
+		return NewHubError(502, "CALENDAR_COVERAGE_UNKNOWN", "calendar returned no trading days")
+	}
+	for _, day := range append(slices.Clone(days.TradingDays), days.HalfTradingDays...) {
+		parsed, err := time.Parse("2006-01-02", day)
+		if err != nil || parsed.Format("2006-01-02") != day || day < begin || day > end {
+			return NewHubError(502, "CALENDAR_COVERAGE_UNKNOWN", "calendar returned an invalid trading day")
+		}
+	}
+	u.candleAgg.setCalendar(market, begin, end, days.TradingDays, days.HalfTradingDays, startedAt, calendarTTL)
 	return nil
 }
 
-func (u *LongbridgeUpstream) resubscribeAll() {
+func (u *LongbridgeUpstream) requestHalfDaysRefresh(market MarketCode) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.closed {
+		return
+	}
+	state := u.calendarRefresh[market]
+	if state == nil {
+		state = &calendarRefreshState{}
+		u.calendarRefresh[market] = state
+	}
+	if state.cancel != nil || time.Now().Before(state.nextRetry) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	state.cancel = cancel
+	u.pushWG.Go(func() {
+		_ = u.refreshHalfDays(ctx, market)
+		cancel()
+		u.mu.Lock()
+		state.cancel = nil
+		state.nextRetry = time.Now().Add(calendarRetryDelay)
+		u.mu.Unlock()
+	})
+}
+
+// runCalendarRefresher renews calendars before they expire. Calendar I/O never
+// runs on the push worker: the sweeper only schedules an async refresh, which is
+// deduplicated and backed off per market.
+func (u *LongbridgeUpstream) runCalendarRefresher() {
+	ticker := time.NewTicker(calendarSweepInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-u.pushStop:
+			return
+		case now := <-ticker.C:
+			u.refreshDueCalendars(now)
+		}
+	}
+}
+
+// refreshDueCalendars renews calendars for markets that still have series. An
+// idle hub keeps no calendar warm, and a market whose calendar was just fetched
+// is skipped until its renewal point.
+func (u *LongbridgeUpstream) refreshDueCalendars(now time.Time) {
+	for _, market := range u.candleAgg.marketsInUse() {
+		if u.candleAgg.calendarRenewalDue(market, now) {
+			u.requestHalfDaysRefresh(market)
+		}
+	}
+}
+
+// resubscribeAll re-issues the desired subscriptions and records the outcome in
+// the recovery state machine. The error is not swallowed: a failed round leaves
+// the connection DEGRADED until a later retry really succeeds.
+func (u *LongbridgeUpstream) resubscribeAll() error {
+	u.setRecoveryState(RecoveryStateResubscribing)
+	err := u.resubscribeOnce()
+	if err != nil {
+		u.recoveryFailures.Add(1)
+		u.setRecoveryState(RecoveryStateDegraded)
+		return err
+	}
+	u.setRecoveryState(RecoveryStateRecovering)
+	if !u.completeRecoveryBarrier() {
+		u.setRecoveryState(RecoveryStateDegraded)
+		return nil
+	}
+	u.setRecoveryState(RecoveryStateReady)
+	return nil
+}
+
+func (u *LongbridgeUpstream) resubscribeOnce() error {
 	type maskGroup struct {
 		subTypes []quotev1.SubType
 		symbols  []string
@@ -1302,36 +1737,278 @@ func (u *LongbridgeUpstream) resubscribeAll() {
 	}
 	u.subMu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), recoveryRequestTimeout)
 	defer cancel()
-	for _, g := range groups {
-		_ = u.wsDo(ctx, quotev1.Command_Subscribe, &quotev1.SubscribeRequest{
+	var errs []error
+	for mask, g := range groups {
+		if err := u.wsDo(ctx, quotev1.Command_Subscribe, &quotev1.SubscribeRequest{
 			Symbol:      g.symbols,
 			SubType:     g.subTypes,
 			IsFirstPush: false,
-		}, nil)
+		}, nil); err != nil {
+			errs = append(errs, fmt.Errorf("resubscribe mask %d (%d symbols): %w", mask, len(g.symbols), err))
+		}
 	}
+	return errors.Join(errs...)
+}
+
+// IngressDropStats reports capacity drops of upstream push packets by type.
+// It is a monotonic process-lifetime counter, not a gap boundary: the dropped
+// packets' symbols and affected intervals are unknown.
+type IngressDropStats struct {
+	Total   int64 `json:"total"`
+	Quotes  int64 `json:"quotes,omitempty"`
+	Trades  int64 `json:"trades,omitempty"`
+	Depth   int64 `json:"depth,omitempty"`
+	Brokers int64 `json:"brokers,omitempty"`
+	Other   int64 `json:"other,omitempty"`
+}
+
+type ingressDropCounters struct {
+	quotes  atomic.Int64
+	trades  atomic.Int64
+	depth   atomic.Int64
+	brokers atomic.Int64
+	other   atomic.Int64
+}
+
+func (c *ingressDropCounters) record(cmd uint32) {
+	switch quotev1.Command(cmd) {
+	case quotev1.Command_PushQuoteData:
+		c.quotes.Add(1)
+	case quotev1.Command_PushTradeData:
+		c.trades.Add(1)
+	case quotev1.Command_PushDepthData:
+		c.depth.Add(1)
+	case quotev1.Command_PushBrokersData:
+		c.brokers.Add(1)
+	default:
+		c.other.Add(1)
+	}
+}
+
+func (c *ingressDropCounters) snapshot() IngressDropStats {
+	stats := IngressDropStats{
+		Quotes:  c.quotes.Load(),
+		Trades:  c.trades.Load(),
+		Depth:   c.depth.Load(),
+		Brokers: c.brokers.Load(),
+		Other:   c.other.Load(),
+	}
+	stats.Total = stats.Quotes + stats.Trades + stats.Depth + stats.Brokers + stats.Other
+	return stats
 }
 
 func (u *LongbridgeUpstream) enqueuePush(cmd uint32, p *protocol.Packet) {
 	if p == nil {
 		return
 	}
+	// SDK callbacks carry no transport generation. During the reconnect window a
+	// frame from the previous connection would otherwise repopulate the caches
+	// that notifyEpochChange just cleared, resurrecting stale quotes and bars.
+	if u.inRecoveryQuarantine() {
+		u.staleEpochDropped.Add(1)
+		return
+	}
 	select {
 	case u.pushCh <- incomingPush{cmd: cmd, packet: p}:
 	case <-u.pushStop:
 	default:
-		// Drop oldest/overflow only if channel completely saturated.
+		u.pushDropped.Add(1)
+		u.ingressDrops.record(cmd)
+		u.recordOverflowSample(cmd, p)
+		u.overflowPending.Store(true)
+		u.setRecoveryState(RecoveryStateDegraded)
+		select {
+		case u.overflowWake <- struct{}{}:
+		default:
+		}
 	}
 }
 
+// maxOverflowSamples bounds what a single overflow incident costs in retained
+// packet memory. Past it the drop boundary is no longer per-symbol provable, so
+// the incident falls back to global invalidation.
+const maxOverflowSamples = 64
+
+// recordOverflowSample keeps the dropped packet for the control path. It runs on
+// the SDK callback thread, so it only appends under a short mutex and never
+// decodes.
+func (u *LongbridgeUpstream) recordOverflowSample(cmd uint32, p *protocol.Packet) {
+	u.overflowMu.Lock()
+	defer u.overflowMu.Unlock()
+	if len(u.overflowSamples) >= maxOverflowSamples {
+		u.overflowWrapped = true
+		return
+	}
+	u.overflowSamples = append(u.overflowSamples, incomingPush{cmd: cmd, packet: p})
+}
+
+// takeOverflowSamples claims the pending incident. pending stays false when no
+// drop happened since the last drain, so a drained latch is not replayed on
+// every subsequent packet.
+func (u *LongbridgeUpstream) takeOverflowSamples() (samples []incomingPush, wrapped bool, pending bool) {
+	if !u.overflowPending.Swap(false) {
+		return nil, false, false
+	}
+	u.overflowMu.Lock()
+	samples = u.overflowSamples
+	wrapped = u.overflowWrapped
+	u.overflowSamples = nil
+	u.overflowWrapped = false
+	u.overflowMu.Unlock()
+	return samples, wrapped, true
+}
+
+// drainOverflowLatch invalidates the tails that lost packets. With a decodable
+// sample set the blast radius is limited to those symbols; otherwise the whole
+// hub is conservatively invalidated, because an unknown symbol would leave a
+// hole that keeps being synthesized.
+func (u *LongbridgeUpstream) drainOverflowLatch(until int64) {
+	samples, wrapped, pending := u.takeOverflowSamples()
+	if !pending {
+		return
+	}
+	if wrapped || len(samples) == 0 {
+		u.dispatchCandleEvents(u.candleAgg.InvalidateAllWithReason("overflow", until))
+		return
+	}
+	symbols := make([]string, 0, len(samples))
+	seen := make(map[string]struct{}, len(samples))
+	for _, sample := range samples {
+		symbol := pushedSymbol(sample.cmd, sample.packet)
+		if symbol == "" {
+			u.dispatchCandleEvents(u.candleAgg.InvalidateAllWithReason("overflow", until))
+			return
+		}
+		if _, ok := seen[symbol]; ok {
+			continue
+		}
+		seen[symbol] = struct{}{}
+		symbols = append(symbols, symbol)
+	}
+	slices.Sort(symbols)
+	var events []NormalizedPushCandlestick
+	for _, symbol := range symbols {
+		events = append(events, u.candleAgg.InvalidateSymbolWithReason(symbol, "overflow", until)...)
+	}
+	u.dispatchCandleEvents(events)
+}
+
+// pushedSymbol decodes only what the drop path needs: which series lost a frame.
+// A packet without metadata is not decodable, so the caller falls back to the
+// conservative global invalidation instead of guessing.
+func pushedSymbol(cmd uint32, p *protocol.Packet) string {
+	if p == nil || p.Metadata == nil {
+		return ""
+	}
+	switch quotev1.Command(cmd) {
+	case quotev1.Command_PushQuoteData:
+		var pb quotev1.PushQuote
+		if err := p.Unmarshal(&pb); err != nil {
+			return ""
+		}
+		return pb.GetSymbol()
+	case quotev1.Command_PushTradeData:
+		var pb quotev1.PushTrade
+		if err := p.Unmarshal(&pb); err != nil {
+			return ""
+		}
+		return pb.GetSymbol()
+	case quotev1.Command_PushDepthData:
+		var pb quotev1.PushDepth
+		if err := p.Unmarshal(&pb); err != nil {
+			return ""
+		}
+		return pb.GetSymbol()
+	case quotev1.Command_PushBrokersData:
+		var pb quotev1.PushBrokers
+		if err := p.Unmarshal(&pb); err != nil {
+			return ""
+		}
+		return pb.GetSymbol()
+	}
+	return ""
+}
+
+// PushDroppedCount is a process-lifetime, monotonic overflow indicator.
+func (u *LongbridgeUpstream) PushDroppedCount() int64 {
+	return u.pushDropped.Load()
+}
+
+// IngressDropStats breaks the capacity drops down by push packet type.
+func (u *LongbridgeUpstream) IngressDropStats() IngressDropStats {
+	return u.ingressDrops.snapshot()
+}
+
+func (u *LongbridgeUpstream) CalendarSkippedCount() int64 {
+	return u.calendarSkips.total.Load()
+}
+
+// CalendarSkipStats breaks skipped pushes down by cause for health reporting.
+func (u *LongbridgeUpstream) CalendarSkipStats() CalendarSkipStats {
+	return u.calendarSkips.snapshot()
+}
+
 func (u *LongbridgeUpstream) runPushWorker() {
+	ticks := u.finalizeTicks
+	if ticks == nil {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		ticks = ticker.C
+	}
 	for {
 		select {
 		case <-u.pushStop:
 			return
+		case now, ok := <-ticks:
+			if !ok {
+				ticks = nil
+				continue
+			}
+			if u.overflowPending.Load() {
+				u.drainOverflowLatch(now.Unix())
+				continue
+			}
+			events := u.candleAgg.FinalizeDue(now)
+			if u.overflowPending.Load() {
+				u.drainOverflowLatch(now.Unix())
+				continue
+			}
+			u.dispatchCandleEvents(events)
 		case item := <-u.pushCh:
+			u.drainOverflowLatch(time.Now().Unix())
 			u.handlePushPacket(item)
+		}
+	}
+}
+
+// runOverflowController consumes the ingress overflow latch on a path that never
+// waits on the (possibly full) push queue. Without symbol or gap boundaries the
+// in-doubt window is unknown, so every affected series is conservatively
+// invalidated instead of continuing to synthesize from a hole.
+// runOverflowController consumes the ingress overflow latch on a path that never
+// waits on the (possibly full) push queue. Without symbol or gap boundaries the
+// in-doubt window is unknown, so every affected series is conservatively
+// invalidated instead of continuing to synthesize from a hole.
+func (u *LongbridgeUpstream) runOverflowController() {
+	for {
+		select {
+		case <-u.pushStop:
+			return
+		case <-u.overflowWake:
+			u.drainOverflowLatch(time.Now().Unix())
+		}
+	}
+}
+
+func (u *LongbridgeUpstream) dispatchCandleEvents(events []NormalizedPushCandlestick) {
+	u.mu.RLock()
+	listener := u.listeners.OnCandlestick
+	u.mu.RUnlock()
+	if listener != nil {
+		for _, event := range events {
+			listener(event)
 		}
 	}
 }
@@ -1355,15 +2032,20 @@ func (u *LongbridgeUpstream) handlePushPacket(item incomingPush) {
 		pq := u.mergeAndNormalizePushQuote(symbol, market, &pb)
 
 		if u.candleAgg.hasSymbol(symbol) {
-			if !u.candleAgg.hasHalfDays(market) {
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				_ = u.refreshHalfDays(ctx, market)
-				cancel()
-			}
-			events := u.candleAgg.onQuote(pq)
-			if listeners.OnCandlestick != nil {
-				for _, ev := range events {
-					listeners.OnCandlestick(ev)
+			eventTime := time.Unix(pq.Time, 0)
+			now := time.Now()
+			if reason := u.candleAgg.CalendarSkipReason(market, pq.TradeSession, eventTime, now); reason != "" {
+				u.calendarSkips.record(reason)
+				u.dispatchCandleEvents(u.candleAgg.InvalidateSymbolWithReason(symbol, "calendar:"+reason, eventTime.Unix()))
+				if !u.candleAgg.calendarCovers(market, now) {
+					u.requestHalfDaysRefresh(market)
+				}
+			} else {
+				events := u.candleAgg.onQuote(pq)
+				if listeners.OnCandlestick != nil {
+					for _, ev := range events {
+						listeners.OnCandlestick(ev)
+					}
 				}
 			}
 		}
@@ -1382,15 +2064,39 @@ func (u *LongbridgeUpstream) handlePushPacket(item incomingPush) {
 		trades := normalizeTrades(pb.GetTrade())
 
 		if u.candleAgg.hasSymbol(symbol) && len(trades) > 0 {
-			if !u.candleAgg.hasHalfDays(market) {
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				_ = u.refreshHalfDays(ctx, market)
-				cancel()
+			var usable []NormalizedTrade
+			var firstSkipReason string
+			var firstSkipAt int64
+			now := time.Now()
+			for _, trade := range trades {
+				reason := u.candleAgg.CalendarSkipReason(market, trade.TradeSession, time.Unix(trade.Time, 0), now)
+				if reason == "" {
+					usable = append(usable, trade)
+					continue
+				}
+				// One packet is one skipped input; attribute it to the first
+				// uncovered trade so the total keeps its prior semantics.
+				if firstSkipReason == "" {
+					firstSkipReason = reason
+					firstSkipAt = trade.Time
+				}
 			}
-			events := u.candleAgg.onTrades(symbol, market, trades)
-			if listeners.OnCandlestick != nil {
-				for _, ev := range events {
-					listeners.OnCandlestick(ev)
+			// Apply the covered trades first: data before the hole is still valid.
+			// Invalidation then stops the series, so nothing after the hole is
+			// synthesized into a bar.
+			if len(usable) > 0 {
+				events := u.candleAgg.onTrades(symbol, market, usable)
+				if listeners.OnCandlestick != nil {
+					for _, ev := range events {
+						listeners.OnCandlestick(ev)
+					}
+				}
+			}
+			if len(usable) < len(trades) {
+				u.calendarSkips.record(firstSkipReason)
+				u.dispatchCandleEvents(u.candleAgg.InvalidateSymbolWithReason(symbol, "calendar:"+firstSkipReason, firstSkipAt))
+				if !u.candleAgg.calendarCovers(market, now) {
+					u.requestHalfDaysRefresh(market)
 				}
 			}
 		}
@@ -1583,6 +2289,8 @@ func tradeSessionProto(session SessionMode) int32 {
 
 func mapProtoTradeSession(ts quotev1.TradeSession) TradeSessionName {
 	switch ts {
+	case quotev1.TradeSession_NORMAL_TRADE:
+		return TradeSessionIntraday
 	case quotev1.TradeSession_PRE_TRADE:
 		return TradeSessionPre
 	case quotev1.TradeSession_POST_TRADE:
@@ -1590,7 +2298,7 @@ func mapProtoTradeSession(ts quotev1.TradeSession) TradeSessionName {
 	case quotev1.TradeSession_OVERNIGHT_TRADE:
 		return TradeSessionOvernight
 	default:
-		return TradeSessionIntraday
+		return TradeSessionUnknown
 	}
 }
 
@@ -1725,6 +2433,23 @@ func normalizeTrades(rows []*quotev1.Trade) []NormalizedTrade {
 		})
 	}
 	return out
+}
+
+// HistoryCursorTimezone reports the timezone semantics the hub asserts for the
+// vendor offset cursor. Unverified against a live upstream, so UNKNOWN.
+func (u *LongbridgeUpstream) HistoryCursorTimezone() string {
+	return HistoryCursorTimezoneUnknown
+}
+
+// HistoryCursorBoundary reports whether the cursor minute boundary is inclusive.
+// Unverified, so UNKNOWN.
+func (u *LongbridgeUpstream) HistoryCursorBoundary() string {
+	return HistoryCursorBoundaryUnknown
+}
+
+// HistoryContractVersion reports the cursor contract version being served.
+func (u *LongbridgeUpstream) HistoryContractVersion() string {
+	return HistoryContractVersion
 }
 
 func compactDateAndMinute(datetimeStr string) (string, string) {

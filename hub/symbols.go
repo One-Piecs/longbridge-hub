@@ -306,7 +306,29 @@ func ParseOptionalDatetimeParam(raw, fieldName string) (string, error) {
 	if _, err := ParseDateParam(datePart, fieldName); err != nil {
 		return "", err
 	}
+	if len(trimmed) > len(datePart) {
+		if err := validateClockPart(trimmed[len(datePart)+1:], fieldName, raw); err != nil {
+			return "", err
+		}
+	}
 	return strings.Replace(trimmed, " ", "T", 1), nil
+}
+
+// validateClockPart rejects out-of-range HH:mm:ss so an ambiguous cursor is never
+// silently rewritten into a different minute.
+func validateClockPart(clock, fieldName, raw string) error {
+	parts := strings.Split(clock, ":")
+	if len(parts) != 3 {
+		return NewHubError(400, "INVALID_DATETIME", fmt.Sprintf("Invalid %s %q (expected YYYY-MM-DDTHH:mm:ss)", fieldName, raw))
+	}
+	limits := []int{23, 59, 59}
+	for i, part := range parts {
+		value, err := strconv.Atoi(part)
+		if err != nil || value < 0 || value > limits[i] {
+			return NewHubError(400, "INVALID_DATETIME", fmt.Sprintf("Invalid %s %q (time component out of range)", fieldName, raw))
+		}
+	}
+	return nil
 }
 
 // ParseChannels normalizes WS subscribe channel names, defaulting to ["quote"].

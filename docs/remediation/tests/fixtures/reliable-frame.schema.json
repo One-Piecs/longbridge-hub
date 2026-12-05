@@ -1,0 +1,401 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Proposed reliable-v1 frame shape (not deployed)",
+  "type": "object",
+  "required": [
+    "type",
+    "connectionId",
+    "streamEpoch",
+    "sequence"
+  ],
+  "properties": {
+    "type": {
+      "enum": [
+        "capabilities",
+        "ack",
+        "candlesticks_snapshot",
+        "candlestick",
+        "gap",
+        "upstream_reconnected",
+        "subscription_recovered",
+        "error"
+      ]
+    },
+    "connectionId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "streamEpoch": {
+      "type": "string",
+      "minLength": 1
+    },
+    "sequence": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,19}$"
+    },
+    "protocol": {
+      "const": "reliable-v1"
+    },
+    "hubCommit": {
+      "type": "string",
+      "minLength": 1
+    },
+    "sequenceScope": {
+      "const": "connection"
+    },
+    "features": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "symbol": {
+      "type": "string",
+      "minLength": 1
+    },
+    "period": {
+      "type": "string",
+      "minLength": 1
+    },
+    "requestedSession": {
+      "enum": [
+        "intraday",
+        "all"
+      ]
+    },
+    "effectiveSession": {
+      "enum": [
+        "intraday",
+        "all"
+      ]
+    },
+    "isConfirmed": {
+      "type": "boolean"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "observedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "quality": {
+      "enum": [
+        "PROVISIONAL",
+        "CONFIRMED"
+      ]
+    },
+    "candlestick": {
+      "$ref": "#/$defs/candle"
+    },
+    "candlesticks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/snapshotRow"
+      }
+    },
+    "watermark": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,19}$"
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "rangeKnown": {
+      "type": "boolean"
+    },
+    "affectedSymbols": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "start": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "end": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "recoveryState": {
+      "enum": [
+        "DEGRADED",
+        "RECONNECTING",
+        "RESUBSCRIBING",
+        "RECOVERING",
+        "READY"
+      ]
+    },
+    "generation": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "capabilities"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "required": [
+          "protocol",
+          "hubCommit",
+          "sequenceScope",
+          "features"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "ack"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "required": [
+          "symbol",
+          "period",
+          "requestedSession",
+          "effectiveSession"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "candlesticks_snapshot"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "required": [
+          "symbol",
+          "period",
+          "candlesticks",
+          "watermark",
+          "coverage"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "candlestick"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "required": [
+          "symbol",
+          "period",
+          "isConfirmed",
+          "revision",
+          "observedAt",
+          "quality",
+          "candlestick"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "gap"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "required": [
+          "reason",
+          "affectedSymbols",
+          "rangeKnown",
+          "start",
+          "end"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "upstream_reconnected"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "required": [
+          "recoveryState"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "subscription_recovered"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "required": [
+          "symbol",
+          "period",
+          "recoveryState",
+          "generation"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "error"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "required": [
+          "code",
+          "message"
+        ]
+      }
+    }
+  ],
+  "$defs": {
+    "candle": {
+      "type": "object",
+      "required": [
+        "time",
+        "timestamp",
+        "session",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume"
+      ],
+      "properties": {
+        "time": {
+          "type": "integer"
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "session": {
+          "enum": [
+            "Intraday",
+            "Pre",
+            "Post",
+            "Overnight"
+          ]
+        },
+        "open": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "high": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "low": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "close": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "volume": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "snapshotRow": {
+      "type": "object",
+      "required": [
+        "candlestick",
+        "isConfirmed",
+        "revision",
+        "observedAt",
+        "quality",
+        "finalKnown"
+      ],
+      "properties": {
+        "candlestick": {
+          "$ref": "#/$defs/candle"
+        },
+        "isConfirmed": {
+          "type": "boolean"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "quality": {
+          "enum": [
+            "PROVISIONAL",
+            "CONFIRMED"
+          ]
+        },
+        "observedAt": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "finalKnown": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

@@ -1,13 +1,14 @@
 package hub
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -20,6 +21,48 @@ const (
 	rollbackWireTimeout         = 10 * time.Second
 )
 
+// outboundFrameClass decides what happens to a frame when a client socket is
+// under backpressure (see DESIGN.md §4).
+type outboundFrameClass uint8
+
+const (
+	// outboundReliable covers frames the client cannot reconstruct locally:
+	// welcome/ack/snapshot/error/control, confirmed or revised candles and gap
+	// notices. These are never silently dropped.
+	outboundReliable outboundFrameClass = iota
+	// outboundProvisional covers market ticks superseded by a later frame in the
+	// same stream. They may be coalesced under backpressure, and each drop is
+	// counted so the loss is observable rather than silent.
+	outboundProvisional
+	// outboundControl covers welcome/ack/error/control/gap/snapshot frames.
+	// They share the reliability contract but travel on a separate bounded
+	// path so a backlog of market ticks cannot delay a control reply.
+	outboundControl
+)
+
+// DownstreamDropStats breaks dropped outbound frames down by class so an
+// operator can tell coalesced market ticks from lost reliable or control state.
+type DownstreamDropStats struct {
+	Provisional int64 `json:"provisional"`
+	Reliable    int64 `json:"reliable"`
+	Control     int64 `json:"control"`
+}
+
+func controlFrameType(data []byte) bool {
+	var frame struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(data, &frame) != nil {
+		return false
+	}
+	switch frame.Type {
+	case "welcome", "ack", "error", "control", "gap", "candlesticks_snapshot":
+		return true
+	default:
+		return false
+	}
+}
+
 // OutboundSocket abstracts a connected WebSocket client session for hub fan-out.
 type OutboundSocket interface {
 	IsOpen() bool
@@ -30,10 +73,17 @@ type OutboundSocket interface {
 
 // ClientSession represents one connected /v1/stream WebSocket client.
 type ClientSession struct {
-	ID         int64
-	WS         OutboundSocket
-	marketKeys map[string]struct{}
-	candleKeys map[string]struct{}
+	ID            int64
+	WS            OutboundSocket
+	marketKeys    map[string]struct{}
+	candleKeys    map[string]SessionMode
+	candlePending map[string]*clientCandlePending
+}
+
+type clientCandlePending struct {
+	events    []NormalizedPushCandlestick
+	overflow  bool
+	ambiguous bool
 }
 
 type marketSubEntry struct {
@@ -47,15 +97,27 @@ type marketSubEntry struct {
 	sessionGeneration uint64
 	lastSession       TradeSessionName
 	lastSessionTime   int64
+	// lastTransitionTime is the observation that last crossed a session or day
+	// boundary. Any refresh snapshot older than it predates the invalidation and
+	// must not restore the cleared prevClose references.
+	lastTransitionTime int64
 }
 
 type candleSubEntry struct {
-	symbol          string
-	period          PeriodKey
-	session         SessionMode
-	refCount        int
-	graceTimer      *time.Timer
-	graceGeneration uint64
+	symbol            string
+	period            PeriodKey
+	session           SessionMode
+	refCount          int
+	graceTimer        *time.Timer
+	graceGeneration   uint64
+	bootstrap         *candleBootstrap
+	ambiguousNotified bool
+}
+
+type candleBootstrap struct {
+	previous  []NormalizedCandlestick
+	pending   []NormalizedCandlestick
+	uncertain bool
 }
 
 type liveQuoteEntry struct {
@@ -64,18 +126,21 @@ type liveQuoteEntry struct {
 }
 
 type liveCandleEntry struct {
-	session SessionMode
-	bars    []NormalizedCandlestick
+	session   SessionMode
+	bars      []NormalizedCandlestick
+	uncertain bool
 }
 
 type SubscriptionStats struct {
-	ConnectedClients         int `json:"connectedClients"`
-	UniqueSymbols            int `json:"uniqueSymbols"`
-	MaxSubscriptions         int `json:"maxSubscriptions"`
-	MarketSubscriptions      int `json:"marketSubscriptions"`
-	CandlestickSubscriptions int `json:"candlestickSubscriptions"`
-	LiveQuoteSnapshots       int `json:"liveQuoteSnapshots"`
-	LiveCandleSeries         int `json:"liveCandleSeries"`
+	ConnectedClients         int   `json:"connectedClients"`
+	UniqueSymbols            int   `json:"uniqueSymbols"`
+	MaxSubscriptions         int   `json:"maxSubscriptions"`
+	MarketSubscriptions      int   `json:"marketSubscriptions"`
+	CandlestickSubscriptions int   `json:"candlestickSubscriptions"`
+	LiveQuoteSnapshots       int   `json:"liveQuoteSnapshots"`
+	LiveCandleSeries         int   `json:"liveCandleSeries"`
+	BootstrapUncertainCount  int64 `json:"bootstrapUncertainCount,omitzero"`
+	TransportEpochGapCount   int64 `json:"transportEpochGapCount,omitzero"`
 }
 
 // SubscriptionHub multiplexes upstream WebSocket subscriptions with refcounting,
@@ -107,7 +172,21 @@ type SubscriptionHub struct {
 	liveTrades  map[string][]NormalizedTrade
 	liveBrokers map[string]NormalizedBrokers
 
-	closed bool
+	closed             bool
+	bootstrapUncertain int64
+
+	// Downstream backpressure accounting. Slow clients must never silently lose
+	// control, snapshot or confirmed frames; those either get a gap frame or the
+	// connection is closed. Provisional market ticks may be coalesced on the
+	// wire but every drop is counted.
+	downstreamDropped        atomic.Int64
+	downstreamDroppedProvis  atomic.Int64
+	downstreamDroppedReliab  atomic.Int64
+	downstreamDroppedControl atomic.Int64
+	downstreamOverflow       atomic.Int64
+
+	// epochGapCount counts live-cache resets announced as gaps on reconnect.
+	epochGapCount int64
 }
 
 type SubscriptionHubOptions struct {
@@ -159,6 +238,7 @@ func NewSubscriptionHub(opts SubscriptionHubOptions) *SubscriptionHub {
 		OnDepth:       h.handleDepthPush,
 		OnTrades:      h.handleTradesPush,
 		OnBrokers:     h.handleBrokersPush,
+		OnEpochChange: h.handleTransportEpochChange,
 	})
 	go h.runQuoteRefresh()
 	return h
@@ -167,10 +247,11 @@ func NewSubscriptionHub(opts SubscriptionHubOptions) *SubscriptionHub {
 func (h *SubscriptionHub) RegisterClient(ws OutboundSocket) *ClientSession {
 	h.mu.Lock()
 	session := &ClientSession{
-		ID:         h.nextClientID,
-		WS:         ws,
-		marketKeys: make(map[string]struct{}),
-		candleKeys: make(map[string]struct{}),
+		ID:            h.nextClientID,
+		WS:            ws,
+		marketKeys:    make(map[string]struct{}),
+		candleKeys:    make(map[string]SessionMode),
+		candlePending: make(map[string]*clientCandlePending),
 	}
 	h.nextClientID++
 	h.clients[session] = struct{}{}
@@ -203,9 +284,32 @@ func (h *SubscriptionHub) RemoveClient(session *ClientSession) {
 	}
 	for key := range session.candleKeys {
 		delete(session.candleKeys, key)
+		delete(session.candlePending, key)
 		h.decrementCandleRefLocked(key)
 	}
 	h.mu.Unlock()
+}
+
+// TryHandleFastPath answers frames that must never wait behind a slow command
+// (today: keepalive) and reports whether the frame was consumed. Everything else
+// returns false and is queued for the per-client command worker.
+func (h *SubscriptionHub) TryHandleFastPath(session *ClientSession, rawData []byte) bool {
+	var rawObj map[string]json.RawMessage
+	if err := json.Unmarshal(rawData, &rawObj); err != nil || rawObj == nil {
+		return false
+	}
+	var action string
+	if rawAction, ok := rawObj["action"]; ok {
+		_ = json.Unmarshal(rawAction, &action)
+	}
+	if toLowerTrim(action) != "ping" {
+		return false
+	}
+	h.sendJSON(session.WS, map[string]any{
+		"type":      "pong",
+		"timestamp": h.now().UTC().Format("2006-01-02T15:04:05.000Z"),
+	})
+	return true
 }
 
 func (h *SubscriptionHub) HandleClientMessage(ctx context.Context, session *ClientSession, rawData []byte) {
@@ -723,12 +827,13 @@ func (h *SubscriptionHub) handleSubscribeCandlesticks(ctx context.Context, sessi
 	if exists && (entry.session == SessionAll || desiredSession == SessionAll) {
 		effectiveSession = SessionAll
 	}
-	_, alreadyInSession := session.candleKeys[key]
+	previousRequested, alreadyInSession := session.candleKeys[key]
 	addedToSession := !alreadyInSession
 	sessionUpgraded := exists && entry.session != effectiveSession
 
+	session.candleKeys[key] = desiredSession
 	if addedToSession {
-		session.candleKeys[key] = struct{}{}
+		session.candlePending[key] = &clientCandlePending{}
 	}
 	if !exists {
 		entry = &candleSubEntry{
@@ -749,8 +854,17 @@ func (h *SubscriptionHub) handleSubscribeCandlesticks(ctx context.Context, sessi
 		}
 		entry.session = effectiveSession
 	}
+	if needsUpstreamCall {
+		entry.bootstrap = &candleBootstrap{}
+		if previous := h.liveCandles[key]; previous != nil {
+			entry.bootstrap.previous = slices.Clone(previous.bars)
+			entry.bootstrap.uncertain = previous.uncertain
+		}
+	}
 	h.mu.Unlock()
 
+	bootstrapUncertain := false
+	var affected []OutboundSocket
 	if needsUpstreamCall {
 		initial, wireErr, started := scheduleWireOperation(h.limiter, ctx, PriorityHigh, "ws.subscribe_candlesticks", func(c context.Context) ([]NormalizedCandlestick, error) {
 			return h.upstream.SubscribeCandlesticks(c, symbol, period, effectiveSession)
@@ -764,7 +878,13 @@ func (h *SubscriptionHub) handleSubscribeCandlesticks(ctx context.Context, sessi
 			var rollbackWireFn func(context.Context) error
 
 			h.mu.Lock()
+			if !addedToSession {
+				if _, stillInSession := session.candleKeys[key]; stillInSession {
+					session.candleKeys[key] = previousRequested
+				}
+			}
 			if addedToSession {
+				delete(session.candlePending, key)
 				if _, stillInSession := session.candleKeys[key]; stillInSession {
 					delete(session.candleKeys, key)
 					if cur := h.candleSubs[key]; cur == entry {
@@ -774,6 +894,7 @@ func (h *SubscriptionHub) handleSubscribeCandlesticks(ctx context.Context, sessi
 			}
 			cur := h.candleSubs[key]
 			if cur == entry {
+				cur.bootstrap = nil
 				if cur.refCount <= 0 {
 					cur.graceGeneration++
 					if cur.graceTimer != nil {
@@ -810,32 +931,68 @@ func (h *SubscriptionHub) handleSubscribeCandlesticks(ctx context.Context, sessi
 		}
 		h.mu.Lock()
 		if !h.closed && h.candleSubs[key] == entry && entry.refCount > 0 {
-			h.liveCandles[key] = &liveCandleEntry{
-				session: effectiveSession,
-				bars:    sortAndTrimCandles(initial),
+			bars, uncertain := mergeCandleBootstrap(initial, entry.bootstrap)
+			bootstrapUncertain = uncertain
+			if uncertain {
+				h.liveCandles[key] = &liveCandleEntry{session: effectiveSession, uncertain: true}
+				h.bootstrapUncertain++
+				affected = h.matchingClientsLocked(func(c *ClientSession) bool {
+					_, subscribed := c.candleKeys[key]
+					return c != session && subscribed
+				})
+			} else {
+				h.liveCandles[key] = &liveCandleEntry{session: effectiveSession, bars: bars}
 			}
+			entry.bootstrap = nil
 		}
 		h.mu.Unlock()
 	}
 
-	releaseLane()
-
-	h.sendJSON(session.WS, map[string]any{
-		"type":    "ack",
-		"action":  "subscribe_candlesticks",
-		"symbol":  symbol,
-		"period":  period,
-		"session": effectiveSession,
-	})
-
 	h.mu.Lock()
 	var snapBars []NormalizedCandlestick
 	var snapSession SessionMode
-	if cached, ok := h.liveCandles[key]; ok && len(cached.bars) > 0 {
-		snapBars = slices.Clone(cached.bars)
-		snapSession = cached.session
+	if cached, ok := h.liveCandles[key]; ok {
+		bootstrapUncertain = bootstrapUncertain || cached.uncertain
+		if !cached.uncertain && len(cached.bars) > 0 {
+			for _, bar := range cached.bars {
+				if candleSessionMatches(desiredSession, bar.Session) {
+					snapBars = append(snapBars, bar)
+				}
+			}
+			snapSession = cached.session
+		}
+	}
+	if !bootstrapUncertain && len(snapBars) > 0 {
+		if pending := session.candlePending[key]; pending != nil && !pending.overflow {
+			pending.events = slices.DeleteFunc(pending.events, func(event NormalizedPushCandlestick) bool {
+				if event.IsConfirmed {
+					return false
+				}
+				_, inSnapshot := slices.BinarySearchFunc(snapBars, event.Candlestick, compareCandleIdentity)
+				return inSnapshot
+			})
+		}
 	}
 	h.mu.Unlock()
+	releaseLane()
+
+	h.sendJSON(session.WS, map[string]any{
+		"type":             "ack",
+		"action":           "subscribe_candlesticks",
+		"symbol":           symbol,
+		"period":           period,
+		"session":          effectiveSession,
+		"requestedSession": desiredSession,
+		"effectiveSession": effectiveSession,
+	})
+	if bootstrapUncertain {
+		for _, ws := range affected {
+			h.sendError(ws, "CANDLE_BOOTSTRAP_UNCERTAIN", "Candlestick snapshot requires historical reconciliation")
+		}
+		h.sendError(session.WS, "CANDLE_BOOTSTRAP_UNCERTAIN", "Candlestick snapshot requires historical reconciliation")
+		h.flushCandlePending(session, key)
+		return nil
+	}
 
 	if len(snapBars) > 0 {
 		h.sendJSON(session.WS, map[string]any{
@@ -846,6 +1003,7 @@ func (h *SubscriptionHub) handleSubscribeCandlesticks(ctx context.Context, sessi
 			"candlesticks": snapBars,
 		})
 	}
+	h.flushCandlePending(session, key)
 	return nil
 }
 
@@ -863,6 +1021,7 @@ func (h *SubscriptionHub) handleUnsubscribeCandlesticks(session *ClientSession, 
 	h.mu.Lock()
 	if _, ok := session.candleKeys[key]; ok {
 		delete(session.candleKeys, key)
+		delete(session.candlePending, key)
 		h.decrementCandleRefLocked(key)
 	}
 	h.mu.Unlock()
@@ -896,11 +1055,12 @@ func (h *SubscriptionHub) GetLiveCandlesticks(symbol string, period PeriodKey, c
 	key := symbol + ":" + string(period)
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if _, ok := h.candleSubs[key]; !ok {
+	entry, ok := h.candleSubs[key]
+	if !ok || entry.bootstrap != nil {
 		return nil, false
 	}
 	cached, ok := h.liveCandles[key]
-	if !ok || cached.session != session || len(cached.bars) < count {
+	if !ok || cached.uncertain || cached.session != session || len(cached.bars) < count {
 		return nil, false
 	}
 	start := len(cached.bars) - count
@@ -918,6 +1078,8 @@ func (h *SubscriptionHub) Stats() SubscriptionStats {
 		CandlestickSubscriptions: len(h.candleSubs),
 		LiveQuoteSnapshots:       len(h.liveQuotes),
 		LiveCandleSeries:         len(h.liveCandles),
+		BootstrapUncertainCount:  h.bootstrapUncertain,
+		TransportEpochGapCount:   h.epochGapCount,
 	}
 }
 
@@ -1090,6 +1252,11 @@ func (h *SubscriptionHub) handleQuotePush(event NormalizedPushQuote) {
 		transition := sub.lastSessionTime == 0 || sub.lastSession != event.TradeSession || quoteDay(event.Market, sub.lastSessionTime) != quoteDay(event.Market, event.Time)
 		if transition {
 			sub.sessionGeneration++
+			if sub.lastSessionTime != 0 {
+				// Only a real change between two observations invalidates the
+				// references already handed out; the first push is not a change.
+				sub.lastTransitionTime = event.Time
+			}
 			sub.lastQuoteAttempt = time.Time{}
 			if entry := h.liveQuotes[event.Symbol]; entry != nil {
 				q := entry.quote
@@ -1165,7 +1332,7 @@ func (h *SubscriptionHub) handleQuotePush(event NormalizedPushQuote) {
 	if invalidated != nil {
 		h.broadcastTargets(targets, map[string]any{"type": "quote_snapshot", "symbol": event.Symbol, "data": *invalidated})
 	}
-	h.broadcastTargets(targets, map[string]any{
+	h.broadcastProvisionalTargets(targets, map[string]any{
 		"type":   "quote",
 		"symbol": event.Symbol,
 		"data":   event,
@@ -1251,7 +1418,14 @@ func (h *SubscriptionHub) refreshQuoteBatch(generations []*marketSubEntry, epoch
 		if generation == nil || h.marketSubs[snapshot.Symbol+":quote"] != generation || generation.refCount <= 0 {
 			continue
 		}
-		h.mergeQuoteSnapshotLocked(snapshot, h.now(), generation.sessionGeneration == epochs[snapshot.Symbol])
+		if generation.sessionGeneration != epochs[snapshot.Symbol] {
+			// The snapshot was requested before a session or transport generation
+			// changed, so it describes the old generation. Applying it would
+			// rewrite cleared live state; it is dropped instead.
+			continue
+		}
+		freshRefs := generation.lastTransitionTime == 0 || snapshot.Time >= generation.lastTransitionTime
+		h.mergeQuoteSnapshotLocked(snapshot, h.now(), freshRefs)
 		q := h.liveQuotes[snapshot.Symbol].quote
 		targets := h.matchingClientsLocked(func(c *ClientSession) bool { _, ok := c.marketKeys[snapshot.Symbol+":quote"]; return ok })
 		deliveries = append(deliveries, delivery{q, targets})
@@ -1325,25 +1499,146 @@ func (h *SubscriptionHub) handleCandlestickPush(event NormalizedPushCandlestick)
 	key := event.Symbol + ":" + string(event.Period)
 
 	h.mu.Lock()
+	if event.Candlestick.Ambiguous {
+		sub := h.candleSubs[key]
+		if sub == nil {
+			h.mu.Unlock()
+			return
+		}
+		if sub.bootstrap != nil {
+			sub.bootstrap.uncertain = true
+			sub.bootstrap.pending = nil
+		}
+		if cached := h.liveCandles[key]; cached != nil {
+			cached.uncertain = true
+		} else if sub.bootstrap == nil {
+			h.liveCandles[key] = &liveCandleEntry{session: sub.session, uncertain: true}
+		}
+		var targets []OutboundSocket
+		if !sub.ambiguousNotified {
+			sub.ambiguousNotified = true
+			targets = h.matchingClientsLocked(func(c *ClientSession) bool {
+				if _, ok := c.candleKeys[key]; !ok {
+					return false
+				}
+				if pending := c.candlePending[key]; pending != nil {
+					pending.ambiguous = true
+					return false
+				}
+				return true
+			})
+		}
+		h.mu.Unlock()
+		for _, ws := range targets {
+			h.sendError(ws, "CANDLE_AMBIGUOUS", "Candlestick requires historical reconciliation")
+		}
+		return
+	}
+	if sub := h.candleSubs[key]; sub != nil && sub.bootstrap != nil && !sub.bootstrap.uncertain {
+		if len(sub.bootstrap.pending) >= maxCandleRing {
+			sub.bootstrap.uncertain = true
+			sub.bootstrap.pending = nil
+		} else {
+			sub.bootstrap.pending = append(sub.bootstrap.pending, event.Candlestick)
+		}
+	}
 	if existing, ok := h.liveCandles[key]; ok {
 		existing.bars = mergeCandleSeries(existing.bars, event.Candlestick)
 	}
 	targets := h.matchingClientsLocked(func(c *ClientSession) bool {
-		_, ok := c.candleKeys[key]
-		return ok
+		requested, ok := c.candleKeys[key]
+		if !ok || !candleSessionMatches(requested, event.Candlestick.Session) {
+			return false
+		}
+		if pending := c.candlePending[key]; pending != nil {
+			if !pending.overflow {
+				if len(pending.events) >= maxCandleRing {
+					pending.overflow = true
+					pending.events = nil
+				} else {
+					pending.events = append(pending.events, event)
+				}
+			}
+			return false
+		}
+		return true
 	})
 	h.mu.Unlock()
 
 	if len(targets) == 0 {
 		return
 	}
-	h.broadcastTargets(targets, map[string]any{
+	class := outboundProvisional
+	if event.IsConfirmed || event.Gap != nil {
+		// A confirmed bar, a revision or a gap boundary replaces provisional
+		// state, so the client cannot rebuild it from later ticks.
+		class = outboundReliable
+	}
+	frame := map[string]any{
 		"type":        "candlestick",
 		"symbol":      event.Symbol,
 		"period":      event.Period,
 		"isConfirmed": event.IsConfirmed,
 		"candlestick": event.Candlestick,
-	})
+	}
+	if event.Gap != nil {
+		frame["gap"] = event.Gap
+	}
+	h.broadcastTargetsClass(targets, frame, class)
+}
+
+func (h *SubscriptionHub) flushCandlePending(session *ClientSession, key string) {
+	for {
+		h.mu.Lock()
+		pending := session.candlePending[key]
+		if pending == nil {
+			h.mu.Unlock()
+			return
+		}
+		if pending.overflow {
+			delete(session.candlePending, key)
+			h.mu.Unlock()
+			h.sendError(session.WS, "CANDLE_PUBLICATION_OVERFLOW", "Candlestick stream requires historical reconciliation")
+			_ = session.WS.Close(1013, "Candlestick publication overflow")
+			h.RemoveClient(session)
+			return
+		}
+		if pending.ambiguous {
+			pending.ambiguous = false
+			h.mu.Unlock()
+			h.sendError(session.WS, "CANDLE_AMBIGUOUS", "Candlestick requires historical reconciliation")
+			continue
+		}
+		if len(pending.events) == 0 {
+			delete(session.candlePending, key)
+			h.mu.Unlock()
+			return
+		}
+		events := pending.events
+		pending.events = nil
+		h.mu.Unlock()
+		for _, event := range events {
+			class := outboundProvisional
+			if event.IsConfirmed || event.Candlestick.Revision > 0 || event.Gap != nil {
+				class = outboundReliable
+			}
+			frame := map[string]any{
+				"type": "candlestick", "symbol": event.Symbol, "period": event.Period,
+				"isConfirmed": event.IsConfirmed, "candlestick": event.Candlestick,
+			}
+			if event.Gap != nil {
+				frame["gap"] = event.Gap
+			}
+			h.sendJSONClass(session.WS, frame, class)
+		}
+	}
+}
+
+func candleSessionMatches(requested SessionMode, actual TradeSessionName) bool {
+	if actual == TradeSessionIntraday {
+		return true
+	}
+	return requested == SessionAll && (actual == TradeSessionPre || actual == TradeSessionPost || actual == TradeSessionOvernight)
 }
 
 func (h *SubscriptionHub) handleDepthPush(event NormalizedDepth) {
@@ -1359,7 +1654,7 @@ func (h *SubscriptionHub) handleDepthPush(event NormalizedDepth) {
 	if len(targets) == 0 {
 		return
 	}
-	h.broadcastTargets(targets, map[string]any{
+	h.broadcastProvisionalTargets(targets, map[string]any{
 		"type":   "depth",
 		"symbol": event.Symbol,
 		"data":   event,
@@ -1388,7 +1683,7 @@ func (h *SubscriptionHub) handleTradesPush(symbol string, trades []NormalizedTra
 	if trades == nil {
 		trades = make([]NormalizedTrade, 0)
 	}
-	h.broadcastTargets(targets, map[string]any{
+	h.broadcastProvisionalTargets(targets, map[string]any{
 		"type":   "trades",
 		"symbol": symbol,
 		"trades": trades,
@@ -1408,11 +1703,66 @@ func (h *SubscriptionHub) handleBrokersPush(event NormalizedBrokers) {
 	if len(targets) == 0 {
 		return
 	}
-	h.broadcastTargets(targets, map[string]any{
+	h.broadcastProvisionalTargets(targets, map[string]any{
 		"type":   "brokers",
 		"symbol": event.Symbol,
 		"data":   event,
 	})
+}
+
+// handleTransportEpochChange drops live state derived from a previous upstream
+// transport generation and tells every client that it must resync. Without a
+// verified upstream sequence the hub cannot bound the lost interval, so all live
+// caches are discarded instead of silently mixing generations.
+func (h *SubscriptionHub) handleTransportEpochChange(epoch int64) {
+	h.quoteBroadcastMu.Lock()
+	defer h.quoteBroadcastMu.Unlock()
+
+	h.mu.Lock()
+	h.liveQuotes = make(map[string]*liveQuoteEntry)
+	h.liveCandles = make(map[string]*liveCandleEntry)
+	h.liveDepth = make(map[string]NormalizedDepth)
+	h.liveTrades = make(map[string][]NormalizedTrade)
+	h.liveBrokers = make(map[string]NormalizedBrokers)
+	// Bumping the session generation invalidates any refresh already in flight:
+	// its snapshot belongs to the previous transport generation and must not
+	// repopulate the cache that was just cleared.
+	for _, sub := range h.marketSubs {
+		sub.sessionGeneration++
+		sub.lastSession, sub.lastSessionTime, sub.lastTransitionTime = "", 0, 0
+	}
+	for _, sub := range h.candleSubs {
+		if sub.bootstrap != nil {
+			sub.bootstrap.uncertain = true
+			sub.bootstrap.pending = nil
+		}
+	}
+	// Frames buffered for a client while its bootstrap was in flight were
+	// assembled from the previous generation, so they are dropped rather than
+	// replayed; the client gets the gap notice below instead.
+	for client := range h.clients {
+		for key, pending := range client.candlePending {
+			if pending == nil {
+				continue
+			}
+			pending.events = nil
+			pending.overflow = false
+			pending.ambiguous = true
+			client.candlePending[key] = pending
+		}
+	}
+	h.epochGapCount++
+	targets := h.matchingClientsLocked(func(*ClientSession) bool { return true })
+	h.mu.Unlock()
+
+	for _, ws := range targets {
+		h.sendJSON(ws, map[string]any{
+			"type":    "gap",
+			"code":    "TRANSPORT_EPOCH_CHANGED",
+			"message": "Upstream transport generation changed; live state must be resynced",
+			"epoch":   epoch,
+		})
+	}
 }
 
 func (h *SubscriptionHub) matchingClientsLocked(pred func(*ClientSession) bool) []OutboundSocket {
@@ -1426,21 +1776,34 @@ func (h *SubscriptionHub) matchingClientsLocked(pred func(*ClientSession) bool) 
 }
 
 func (h *SubscriptionHub) broadcastTargets(targets []OutboundSocket, payload any) {
+	h.broadcastTargetsClass(targets, payload, outboundReliable)
+}
+
+// broadcastProvisionalTargets fans out supersedable market ticks.
+func (h *SubscriptionHub) broadcastProvisionalTargets(targets []OutboundSocket, payload any) {
+	h.broadcastTargetsClass(targets, payload, outboundProvisional)
+}
+
+func (h *SubscriptionHub) broadcastTargetsClass(targets []OutboundSocket, payload any, class outboundFrameClass) {
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return
 	}
 	for _, ws := range targets {
-		h.sendRaw(ws, data)
+		h.sendFrame(ws, data, class)
 	}
 }
 
 func (h *SubscriptionHub) sendJSON(ws OutboundSocket, payload any) {
+	h.sendJSONClass(ws, payload, outboundReliable)
+}
+
+func (h *SubscriptionHub) sendJSONClass(ws OutboundSocket, payload any, class outboundFrameClass) {
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return
 	}
-	h.sendRaw(ws, data)
+	h.sendFrame(ws, data, class)
 }
 
 func (h *SubscriptionHub) sendError(ws OutboundSocket, code, message string) {
@@ -1452,13 +1815,98 @@ func (h *SubscriptionHub) sendError(ws OutboundSocket, code, message string) {
 }
 
 func (h *SubscriptionHub) sendRaw(ws OutboundSocket, data []byte) {
+	h.sendFrame(ws, data, outboundReliable)
+}
+
+// sendProvisional delivers a frame that a later frame in the same stream
+// supersedes (quote/depth/trade ticks). Under backpressure it is dropped and
+// counted instead of stalling or killing an otherwise healthy client.
+func (h *SubscriptionHub) sendProvisional(ws OutboundSocket, data []byte) {
+	h.sendFrame(ws, data, outboundProvisional)
+}
+
+func (h *SubscriptionHub) sendFrame(ws OutboundSocket, data []byte, class outboundFrameClass) {
+	if class == outboundReliable && controlFrameType(data) {
+		class = outboundControl
+	}
 	if !ws.IsOpen() {
+		h.recordDownstreamDrop(class)
 		return
 	}
 	if ws.BufferedAmount() > maxBufferedBytes {
+		h.handleDownstreamBackpressure(ws, class)
 		return
 	}
-	_ = ws.Send(data)
+	var err error
+	if classed, ok := ws.(interface {
+		SendClass([]byte, outboundFrameClass) error
+	}); ok {
+		err = classed.SendClass(data, class)
+	} else {
+		err = ws.Send(data)
+	}
+	if err != nil {
+		h.handleDownstreamBackpressure(ws, class)
+	}
+}
+
+// handleDownstreamBackpressure keeps the reliable contract: a frame the client
+// cannot afford to miss is either announced with an explicit gap or the
+// connection is closed. The hub never waits on a slow client.
+func (h *SubscriptionHub) recordDownstreamDrop(class outboundFrameClass) {
+	h.downstreamDropped.Add(1)
+	switch class {
+	case outboundProvisional:
+		h.downstreamDroppedProvis.Add(1)
+	case outboundControl:
+		h.downstreamDroppedControl.Add(1)
+	default:
+		h.downstreamDroppedReliab.Add(1)
+	}
+}
+
+func (h *SubscriptionHub) handleDownstreamBackpressure(ws OutboundSocket, class outboundFrameClass) {
+	h.recordDownstreamDrop(class)
+	if class == outboundProvisional {
+		return
+	}
+	h.downstreamOverflow.Add(1)
+	gap, err := json.Marshal(map[string]any{
+		"type":    "gap",
+		"code":    "DOWNSTREAM_OVERFLOW",
+		"message": "Downstream backpressure dropped a reliable frame; resync required",
+	})
+	if err == nil && ws.IsOpen() {
+		_ = ws.Send(gap)
+	}
+	_ = ws.Close(1013, "Downstream overflow")
+}
+
+// DownstreamDroppedCount counts frames not written to a client socket.
+func (h *SubscriptionHub) DownstreamDroppedCount() int64 {
+	return h.downstreamDropped.Load()
+}
+
+// DownstreamOverflowCount counts reliable frames that were lost to backpressure.
+func (h *SubscriptionHub) DownstreamOverflowCount() int64 {
+	return h.downstreamOverflow.Load()
+}
+
+// DownstreamDropStats breaks dropped frames down by class.
+func (h *SubscriptionHub) DownstreamDropStats() DownstreamDropStats {
+	return DownstreamDropStats{
+		Provisional: h.downstreamDroppedProvis.Load(),
+		Reliable:    h.downstreamDroppedReliab.Load(),
+		Control:     h.downstreamDroppedControl.Load(),
+	}
+}
+
+func (h *SubscriptionHub) downstreamDropsHealth() *DownstreamDropStats {
+	stats := h.DownstreamDropStats()
+	if stats.Provisional == 0 && stats.Reliable == 0 && stats.Control == 0 {
+		return nil
+	}
+	return &stats
 }
 
 func mergePrePost(existing *NormalizedPrePostQuote, push NormalizedPushQuote) *NormalizedPrePostQuote {
@@ -1537,38 +1985,51 @@ func minFloatPtr(cur, next *float64) *float64 {
 }
 
 func mergeCandleSeries(bars []NormalizedCandlestick, incoming NormalizedCandlestick) []NormalizedCandlestick {
-	if len(bars) == 0 {
-		return []NormalizedCandlestick{incoming}
+	idx, found := slices.BinarySearchFunc(bars, incoming, compareCandleIdentity)
+	next := slices.Clone(bars)
+	if found {
+		next[idx] = incoming
+	} else {
+		next = slices.Insert(next, idx, incoming)
 	}
-	last := bars[len(bars)-1]
-	if incoming.Time > last.Time {
-		next := append(bars, incoming)
-		if len(next) > maxCandleRing {
-			next = slices.Clone(next[len(next)-maxCandleRing:])
+	if len(next) > maxCandleRing {
+		next = slices.Clone(next[len(next)-maxCandleRing:])
+	}
+	return next
+}
+
+func mergeCandleBootstrap(initial []NormalizedCandlestick, bootstrap *candleBootstrap) ([]NormalizedCandlestick, bool) {
+	if bootstrap == nil || bootstrap.uncertain || len(initial) > maxCandleRing {
+		return nil, true
+	}
+	type identity struct {
+		time    int64
+		session TradeSessionName
+	}
+	seen := make(map[identity]NormalizedCandlestick, len(initial)+len(bootstrap.previous)+len(bootstrap.pending))
+	var bars []NormalizedCandlestick
+	for groupIndex, group := range [][]NormalizedCandlestick{initial, bootstrap.previous, bootstrap.pending} {
+		for _, row := range group {
+			if !candleSessionMatches(SessionAll, row.Session) {
+				return nil, true
+			}
+			key := identity{time: row.Time, session: row.Session}
+			if existing, found := seen[key]; found {
+				if groupIndex == 1 && reflect.DeepEqual(existing, row) {
+					continue
+				}
+				return nil, true
+			}
+			seen[key] = row
+			bars = append(bars, row)
 		}
-		return next
 	}
-	if incoming.Time == last.Time {
-		next := slices.Clone(bars)
-		next[len(next)-1] = incoming
-		return next
-	}
-	lowerBound := max(0, len(bars)-5)
-	for i := len(bars) - 2; i >= lowerBound; i-- {
-		if bars[i].Time == incoming.Time {
-			next := slices.Clone(bars)
-			next[i] = incoming
-			return next
-		}
-	}
-	return bars
+	return sortAndTrimCandles(bars), false
 }
 
 func sortAndTrimCandles(rows []NormalizedCandlestick) []NormalizedCandlestick {
 	sorted := slices.Clone(rows)
-	slices.SortFunc(sorted, func(a, b NormalizedCandlestick) int {
-		return cmp.Compare(a.Time, b.Time)
-	})
+	slices.SortFunc(sorted, compareCandleIdentity)
 	if len(sorted) > maxCandleRing {
 		sorted = slices.Clone(sorted[len(sorted)-maxCandleRing:])
 	}

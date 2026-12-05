@@ -2,6 +2,7 @@ package hub
 
 import (
 	"cmp"
+	"crypto/sha256"
 	"math"
 	"slices"
 	"strings"
@@ -11,6 +12,8 @@ import (
 )
 
 const maxCandlestickAggBars = 1000
+const maxCandleTradeFingerprints = 4096
+const candleFinalizationGrace = 5 * time.Second
 
 type sessionSpan struct {
 	startSec   int
@@ -414,9 +417,30 @@ func tradeUpdateFields(market MarketCode, board string, ts TradeSessionName, tra
 }
 
 type candleTail struct {
-	index       int
-	candle      NormalizedCandlestick
-	openUpdated bool
+	index          int
+	candle         NormalizedCandlestick
+	openUpdated    bool
+	priceTimeKnown bool
+	firstPriceTime int64
+	lastPriceTime  int64
+	trades         map[tradeFingerprint]struct{}
+	// revisedTrades deduplicates late trades applied to an already-finalized
+	// bar, so a replay cannot inflate Revision indefinitely.
+	revisedTrades map[tradeFingerprint]struct{}
+	finalized     bool
+}
+
+type tradeFingerprint struct {
+	time      int64
+	priceBits uint64
+	volume    int64
+	tradeType [32]byte
+	direction [32]byte
+}
+
+type barRevisionKey struct {
+	time    int64
+	session TradeSessionName
 }
 
 type candleSeriesState struct {
@@ -427,13 +451,17 @@ type candleSeriesState struct {
 	board       string
 	bars        []NormalizedCandlestick
 	tails       map[TradeSessionName]*candleTail
+	pending     []NormalizedCandlestick
+	// barRevisionFingerprints deduplicates late trades applied to bars that are
+	// no longer the tail. Those bars no longer carry tick-order state, so their
+	// revisions are conservative and stay flagged ambiguous.
+	barRevisionFingerprints map[barRevisionKey]map[tradeFingerprint]struct{}
+	dirty                   bool
 }
 
 func newCandleSeriesState(symbol string, market MarketCode, period PeriodKey, sessionMode SessionMode, board string, initial []NormalizedCandlestick) *candleSeriesState {
 	bars := slices.Clone(initial)
-	slices.SortFunc(bars, func(a, b NormalizedCandlestick) int {
-		return cmp.Compare(a.Time, b.Time)
-	})
+	slices.SortFunc(bars, compareCandleIdentity)
 	if len(bars) > maxCandlestickAggBars {
 		bars = slices.Clone(bars[len(bars)-maxCandlestickAggBars:])
 	}
@@ -463,16 +491,21 @@ func (s *candleSeriesState) sessionAllowed(ts TradeSessionName) bool {
 	return ts == TradeSessionIntraday
 }
 
-func (s *candleSeriesState) insertByTime(c NormalizedCandlestick) int {
-	idx, found := slices.BinarySearchFunc(s.bars, c.Time, func(bar NormalizedCandlestick, target int64) int {
-		return cmp.Compare(bar.Time, target)
-	})
+func compareCandleIdentity(a, b NormalizedCandlestick) int {
+	if order := cmp.Compare(a.Time, b.Time); order != 0 {
+		return order
+	}
+	return cmp.Compare(a.Session, b.Session)
+}
+
+func (s *candleSeriesState) insertByTime(c NormalizedCandlestick) (int, bool) {
+	idx, found := slices.BinarySearchFunc(s.bars, c, compareCandleIdentity)
 	if found {
 		s.bars[idx] = c
-		return idx
+		return idx, false
 	}
 	s.bars = slices.Insert(s.bars, idx, c)
-	return idx
+	return idx, true
 }
 
 func (s *candleSeriesState) trim() {
@@ -491,6 +524,12 @@ func (s *candleSeriesState) trim() {
 }
 
 func (s *candleSeriesState) applyTrade(halfDays map[string]struct{}, pushMode string, trade NormalizedTrade) []NormalizedPushCandlestick {
+	if s.dirty {
+		// The series crossed an interval it cannot verify; publishing anything
+		// further would synthesize bars across that hole. Recovery is a fresh
+		// subscribe after history reconciliation.
+		return nil
+	}
 	if candlestickMergeType(s.board, trade.TradeSession, s.period) != mergeTrade {
 		return nil
 	}
@@ -502,8 +541,184 @@ func (s *candleSeriesState) applyTrade(halfDays map[string]struct{}, pushMode st
 	if !ok {
 		return nil
 	}
+	barTime, ok := CandlestickTime(s.market, s.board, trade.TradeSession, halfDays, s.period, trade.Time)
+	if !ok {
+		return nil
+	}
+	tail := s.tails[trade.TradeSession]
+	if tail != nil && barTime < tail.candle.Time {
+		return s.reviseEarlierBar(barTime, trade, fields)
+	}
+	fingerprint := tradeFingerprint{time: trade.Time, priceBits: math.Float64bits(trade.Price), volume: trade.Volume,
+		tradeType: sha256.Sum256([]byte(trade.TradeType)), direction: sha256.Sum256([]byte(trade.Direction))}
+	if tail != nil && barTime == tail.candle.Time {
+		if tail.candle.Ambiguous {
+			return nil
+		}
+		if tail.openUpdated && !tail.priceTimeKnown {
+			return s.ambiguousTradeEvent(trade.TradeSession)
+		}
+		// A finalized bar accepts late trades as a revision (handled in
+		// mergeTick) instead of invalidating the whole series. Deduplication for
+		// that path lives there; the live-tail fingerprint set is untouched.
+		if !tail.finalized {
+			if _, exists := tail.trades[fingerprint]; exists || len(tail.trades) >= maxCandleTradeFingerprints {
+				return s.ambiguousTradeEvent(trade.TradeSession)
+			}
+		}
+	}
 	turnoverDelta := trade.Price * float64(trade.Volume*sched.lotSize)
-	return s.mergeTick(halfDays, pushMode, trade.TradeSession, trade.Time, trade.Price, trade.Volume, turnoverDelta, fields)
+	events := s.mergeTick(halfDays, pushMode, trade.TradeSession, trade.Time, trade.Price, trade.Volume, turnoverDelta, fields)
+	tail = s.tails[trade.TradeSession]
+	if tail != nil && tail.candle.Time == barTime && !tail.finalized {
+		if tail.trades == nil {
+			tail.trades = make(map[tradeFingerprint]struct{})
+		}
+		tail.trades[fingerprint] = struct{}{}
+		if tail.candle.Ambiguous {
+			s.dirty = true
+			if len(events) == 0 {
+				return s.ambiguousTradeEvent(trade.TradeSession)
+			}
+		}
+	}
+	return events
+}
+
+// reviseEarlierBar handles a late trade for a bar that is no longer the tail.
+// Such a bar no longer carries tick-order state, so the revision only extends
+// High/Low and volume and stays flagged ambiguous: event-time Open/Close cannot
+// be re-established without the original tick sequence. A bar outside the
+// retained window produces a bounded gap instead of silently disappearing.
+func (s *candleSeriesState) reviseEarlierBar(barTime int64, trade NormalizedTrade, fields tradeUpdateMask) []NormalizedPushCandlestick {
+	session := trade.TradeSession
+	if !s.sessionAllowed(session) {
+		return nil
+	}
+	fp := tradeFingerprint{
+		time:      trade.Time,
+		priceBits: math.Float64bits(trade.Price),
+		volume:    trade.Volume,
+		tradeType: sha256.Sum256([]byte(trade.TradeType)),
+		direction: sha256.Sum256([]byte(trade.Direction)),
+	}
+	key := barRevisionKey{time: barTime, session: session}
+	if s.barRevisionFingerprints == nil {
+		s.barRevisionFingerprints = make(map[barRevisionKey]map[tradeFingerprint]struct{})
+	}
+	seen := s.barRevisionFingerprints[key]
+	if seen == nil {
+		if len(s.barRevisionFingerprints) >= maxCandleTradeFingerprints {
+			return s.lateOutOfWindowGap(session, barTime)
+		}
+		seen = make(map[tradeFingerprint]struct{})
+		s.barRevisionFingerprints[key] = seen
+	}
+	if _, duplicate := seen[fp]; duplicate {
+		return nil
+	}
+	if len(seen) >= maxCandleTradeFingerprints {
+		return s.lateOutOfWindowGap(session, barTime)
+	}
+	seen[fp] = struct{}{}
+
+	for i := range s.bars {
+		bar := s.bars[i]
+		if bar.Time != barTime || bar.Session != session {
+			continue
+		}
+		if bar.Ambiguous {
+			return nil
+		}
+		if fields&updatePrice != 0 {
+			if trade.Price > bar.High {
+				bar.High = trade.Price
+			}
+			if trade.Price < bar.Low || bar.Low == 0 {
+				bar.Low = trade.Price
+			}
+		}
+		if fields&updateVolume != 0 {
+			bar.Volume += trade.Volume
+		}
+		bar.Revision++
+		bar.Ambiguous = true
+		s.bars[i] = bar
+		// The pending copy is what FinalizeDue reads; it must stay ambiguous too
+		// or a revised bar could still be confirmed on the next tick.
+		for j := range s.pending {
+			if s.pending[j].Time == barTime && s.pending[j].Session == session {
+				s.pending[j].Ambiguous = true
+			}
+		}
+		return []NormalizedPushCandlestick{s.event(bar, false)}
+	}
+
+	for i := range s.pending {
+		if s.pending[i].Time == barTime && s.pending[i].Session == session {
+			s.pending[i].Ambiguous = true
+		}
+	}
+	return s.lateOutOfWindowGap(session, barTime)
+}
+
+func (s *candleSeriesState) lateOutOfWindowGap(session TradeSessionName, at int64) []NormalizedPushCandlestick {
+	var oldest int64
+	for _, bar := range s.bars {
+		if oldest == 0 || bar.Time < oldest {
+			oldest = bar.Time
+		}
+	}
+	return []NormalizedPushCandlestick{{
+		Symbol: s.symbol, Market: s.market, Period: s.period,
+		Candlestick: NormalizedCandlestick{Ambiguous: true, Quality: CandleQualityProvisional, ObservedAt: nowISOUTC()},
+		Gap:         &CandleGap{From: oldest, To: at, Reason: "late_out_of_window"},
+	}}
+}
+
+func (s *candleSeriesState) ambiguousTradeEvent(session TradeSessionName) []NormalizedPushCandlestick {
+	tail := s.tails[session]
+	if tail == nil || !s.sessionAllowed(session) {
+		return nil
+	}
+	tail.candle.Ambiguous = true
+	s.dirty = true
+	s.bars[tail.index] = tail.candle
+	return []NormalizedPushCandlestick{s.event(tail.candle, false)}
+}
+
+// event stamps row-level finality on every row leaving the synthesizer. Only a
+// row the hub actually finished, for a known trading session, may claim
+// CONFIRMED; everything else stays PROVISIONAL so a collector never treats a
+// guess as final.
+func (s *candleSeriesState) event(bar NormalizedCandlestick, confirmed bool) NormalizedPushCandlestick {
+	if !knownTradeSession(bar.Session) {
+		confirmed = false
+		bar.Ambiguous = true
+	}
+	bar.Quality = CandleQualityProvisional
+	if confirmed {
+		bar.Quality = CandleQualityConfirmed
+	}
+	bar.ObservedAt = nowISOUTC()
+	return NormalizedPushCandlestick{
+		Symbol:      s.symbol,
+		Market:      s.market,
+		Period:      s.period,
+		IsConfirmed: confirmed,
+		Candlestick: bar,
+	}
+}
+
+// knownTradeSession reports whether a session name maps onto a real trading
+// session; anything else must never be presented as final.
+func knownTradeSession(session TradeSessionName) bool {
+	switch session {
+	case TradeSessionIntraday, TradeSessionPre, TradeSessionPost, TradeSessionOvernight:
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *candleSeriesState) applyQuote(halfDays map[string]struct{}, pushMode string, q NormalizedPushQuote) []NormalizedPushCandlestick {
@@ -526,6 +741,9 @@ func (s *candleSeriesState) applyQuote(halfDays map[string]struct{}, pushMode st
 }
 
 func (s *candleSeriesState) mergeQuoteDay(pushMode string, q NormalizedPushQuote) []NormalizedPushCandlestick {
+	if s.dirty {
+		return nil
+	}
 	if q.TradeSession != TradeSessionIntraday || q.LastDone == nil {
 		return nil
 	}
@@ -569,19 +787,13 @@ func (s *candleSeriesState) mergeQuoteDay(pushMode string, q NormalizedPushQuote
 		tail.candle = bar
 		tail.openUpdated = true
 		if pushMode == "realtime" && s.sessionAllowed(q.TradeSession) {
-			return []NormalizedPushCandlestick{{
-				Symbol:      s.symbol,
-				Market:      s.market,
-				Period:      s.period,
-				IsConfirmed: false,
-				Candlestick: bar,
-			}}
+			return []NormalizedPushCandlestick{s.event(bar, false)}
 		}
 		return nil
 	}
 	if tail == nil || barTime > tail.candle.Time {
 		var confirmed *NormalizedCandlestick
-		if tail != nil {
+		if tail != nil && tail.openUpdated {
 			prev := tail.candle
 			confirmed = &prev
 		}
@@ -607,11 +819,43 @@ func (s *candleSeriesState) mergeTick(
 
 	tail := s.tails[ts]
 	if tail != nil && barTime == tail.candle.Time {
+		revising := tail.finalized
+		if revising {
+			// A late trade on a confirmed bar is a revision, not a hole. Deduplicate
+			// by the tick that produced it so replay does not keep bumping Revision.
+			revFP := tradeFingerprint{time: tickTime, priceBits: math.Float64bits(price), volume: volume}
+			if tail.revisedTrades == nil {
+				tail.revisedTrades = make(map[tradeFingerprint]struct{})
+			}
+			if _, seen := tail.revisedTrades[revFP]; seen {
+				return nil
+			}
+			if len(tail.revisedTrades) >= maxCandleTradeFingerprints {
+				// Dedup state is bounded just like the live-tail set: beyond the
+				// cap a late trade can no longer be attributed safely.
+				return s.ambiguousTradeEvent(ts)
+			}
+			tail.revisedTrades[revFP] = struct{}{}
+		}
 		bar := tail.candle
 		if fields&updatePrice != 0 {
 			if !tail.openUpdated {
 				bar.Open = price
 				tail.openUpdated = true
+				tail.priceTimeKnown = true
+				tail.firstPriceTime, tail.lastPriceTime = tickTime, tickTime
+			} else if tail.priceTimeKnown {
+				if tickTime < tail.firstPriceTime {
+					bar.Open = price
+					tail.firstPriceTime = tickTime
+				} else if tickTime == tail.firstPriceTime && bar.Open != price {
+					bar.Ambiguous = true
+				}
+				if tickTime == tail.lastPriceTime && bar.Close != price {
+					bar.Ambiguous = true
+				}
+			} else {
+				bar.Ambiguous = true
 			}
 			if price > bar.High {
 				bar.High = price
@@ -619,7 +863,10 @@ func (s *candleSeriesState) mergeTick(
 			if price < bar.Low || bar.Low == 0 {
 				bar.Low = price
 			}
-			bar.Close = price
+			if !tail.priceTimeKnown || tickTime >= tail.lastPriceTime {
+				bar.Close = price
+				tail.lastPriceTime = tickTime
+			}
 		}
 		if fields&updateVolume != 0 {
 			bar.Volume += volume
@@ -629,47 +876,56 @@ func (s *candleSeriesState) mergeTick(
 			}
 			bar.Turnover = new(prevTurn + turnoverDelta)
 		}
+		if revising {
+			bar.Revision++
+		}
 		s.bars[tail.index] = bar
 		tail.candle = bar
-		if pushMode == "realtime" && s.sessionAllowed(ts) {
-			return []NormalizedPushCandlestick{{
-				Symbol:      s.symbol,
-				Market:      s.market,
-				Period:      s.period,
-				IsConfirmed: false,
-				Candlestick: bar,
-			}}
+		if tail.openUpdated && pushMode == "realtime" && s.sessionAllowed(ts) {
+			// Both live ticks and post-confirm revisions stay provisional: only
+			// FinalizeDue may assert CONFIRMED.
+			return []NormalizedPushCandlestick{s.event(bar, false)}
 		}
 		return nil
 	}
 
 	if tail == nil {
-		if fields&updatePrice == 0 {
-			return nil
-		}
 		bar := NormalizedCandlestick{
 			Time:      barTime,
 			Timestamp: unixToISOUTC(barTime),
-			Open:      price,
-			High:      price,
-			Low:       price,
-			Close:     price,
-			Volume:    volume,
-			Turnover:  new(turnoverDelta),
+			Turnover:  new(0.0),
 			Session:   ts,
 		}
-		return s.appendNewBar(pushMode, ts, bar, true, nil)
+		if fields&updatePrice != 0 {
+			bar.Open, bar.High, bar.Low, bar.Close = price, price, price, price
+		}
+		if fields&updateVolume != 0 {
+			bar.Volume, bar.Turnover = volume, new(turnoverDelta)
+		}
+		events := s.appendNewBar(pushMode, ts, bar, fields&updatePrice != 0, nil)
+		if tail := s.tails[ts]; fields&updatePrice != 0 && tail != nil && tail.candle.Time == barTime {
+			tail.priceTimeKnown = true
+			tail.firstPriceTime, tail.lastPriceTime = tickTime, tickTime
+		}
+		return events
 	}
 
 	if barTime > tail.candle.Time {
-		prev := tail.candle
+		var confirmed *NormalizedCandlestick
+		// A bucket that never saw a price cannot be synthesized into a bar. Its
+		// volume is still in the feed, so the bucket is published once as an
+		// ambiguous row: silence would look like a closed gap to a collector.
+		var unpriced *NormalizedCandlestick
+		if tail.openUpdated && tail.priceTimeKnown && !tail.candle.Ambiguous && !tail.finalized {
+			confirmed = new(tail.candle)
+		} else if !tail.openUpdated || !tail.priceTimeKnown || tail.candle.Ambiguous {
+			// The bucket is abandoned exactly once: its tail is replaced below,
+			// so this notice cannot repeat for the same bar identity.
+			unpriced = new(tail.candle)
+		}
 		bar := NormalizedCandlestick{
 			Time:      barTime,
 			Timestamp: unixToISOUTC(barTime),
-			Open:      prev.Close,
-			High:      prev.Close,
-			Low:       prev.Close,
-			Close:     prev.Close,
 			Volume:    0,
 			Turnover:  new(0.0),
 			Session:   ts,
@@ -686,7 +942,18 @@ func (s *candleSeriesState) mergeTick(
 			bar.Volume = volume
 			bar.Turnover = new(turnoverDelta)
 		}
-		return s.appendNewBar(pushMode, ts, bar, openUpdated, &prev)
+		events := s.appendNewBar(pushMode, ts, bar, openUpdated, confirmed)
+		if unpriced != nil && s.sessionAllowed(ts) {
+			row := *unpriced
+			row.Quality = CandleQualityProvisional
+			row.Ambiguous = true
+			events = append(events, s.event(row, false))
+		}
+		if tail := s.tails[ts]; openUpdated && tail != nil && tail.candle.Time == barTime {
+			tail.priceTimeKnown = true
+			tail.firstPriceTime, tail.lastPriceTime = tickTime, tickTime
+		}
+		return events
 	}
 
 	return nil
@@ -699,26 +966,15 @@ func (s *candleSeriesState) appendNewBar(
 	openUpdated bool,
 	confirmed *NormalizedCandlestick,
 ) []NormalizedPushCandlestick {
-	var insertIdx int
-	if tail, ok := s.tails[ts]; ok {
-		insertIdx = tail.index + 1
-		s.bars = slices.Insert(s.bars, insertIdx, newBar)
-		tail.index = insertIdx
-		tail.candle = newBar
-		tail.openUpdated = openUpdated
-	} else {
-		insertIdx = s.insertByTime(newBar)
-		s.tails[ts] = &candleTail{
-			index:       insertIdx,
-			candle:      newBar,
-			openUpdated: openUpdated,
+	insertIdx, inserted := s.insertByTime(newBar)
+	if inserted {
+		for sessionKey, tail := range s.tails {
+			if sessionKey != ts && tail.index >= insertIdx {
+				tail.index++
+			}
 		}
 	}
-	for sessionKey, t := range s.tails {
-		if sessionKey != ts && t.index >= insertIdx {
-			t.index++
-		}
-	}
+	s.tails[ts] = &candleTail{index: insertIdx, candle: newBar, openUpdated: openUpdated}
 	s.trim()
 
 	if !s.sessionAllowed(ts) {
@@ -726,23 +982,26 @@ func (s *candleSeriesState) appendNewBar(
 	}
 
 	var events []NormalizedPushCandlestick
-	if confirmed != nil {
-		events = append(events, NormalizedPushCandlestick{
-			Symbol:      s.symbol,
-			Market:      s.market,
-			Period:      s.period,
-			IsConfirmed: true,
-			Candlestick: *confirmed,
-		})
+	overflowed := false
+	if confirmed != nil && !s.dirty {
+		if isMinutePeriod(s.period) {
+			if len(s.pending) >= maxCandlestickAggBars {
+				overflowed = true
+				s.pending = nil
+				if tail := s.tails[ts]; tail != nil {
+					tail.candle.Ambiguous = true
+					s.bars[tail.index] = tail.candle
+					events = append(events, s.event(tail.candle, false))
+				}
+			} else {
+				s.pending = append(s.pending, *confirmed)
+			}
+		} else {
+			events = append(events, s.event(*confirmed, true))
+		}
 	}
-	if pushMode == "realtime" {
-		events = append(events, NormalizedPushCandlestick{
-			Symbol:      s.symbol,
-			Market:      s.market,
-			Period:      s.period,
-			IsConfirmed: false,
-			Candlestick: newBar,
-		})
+	if openUpdated && !overflowed && pushMode == "realtime" {
+		events = append(events, s.event(newBar, false))
 	}
 	return events
 }
@@ -750,11 +1009,18 @@ func (s *candleSeriesState) appendNewBar(
 // candlestickAggregator synthesizes real-time push candlesticks across subscribed (symbol, period) series
 // using live trades and quote updates, matching Longbridge Rust SDK's store semantics.
 type candlestickAggregator struct {
-	mu       sync.Mutex
-	pushMode string
-	boards   map[string]string
-	halfDays map[MarketCode]map[string]struct{}
-	series   map[string]map[PeriodKey]*candleSeriesState
+	mu        sync.Mutex
+	pushMode  string
+	boards    map[string]string
+	halfDays  map[MarketCode]map[string]struct{}
+	calendars map[MarketCode]candleCalendar
+	series    map[string]map[PeriodKey]*candleSeriesState
+}
+
+type candleCalendar struct {
+	from, to             string
+	fetchedAt, expiresAt time.Time
+	tradingDays          map[string]struct{}
 }
 
 func newCandlestickAggregator(pushMode string) *candlestickAggregator {
@@ -762,10 +1028,11 @@ func newCandlestickAggregator(pushMode string) *candlestickAggregator {
 		pushMode = "realtime"
 	}
 	return &candlestickAggregator{
-		pushMode: pushMode,
-		boards:   make(map[string]string),
-		halfDays: make(map[MarketCode]map[string]struct{}),
-		series:   make(map[string]map[PeriodKey]*candleSeriesState),
+		pushMode:  pushMode,
+		boards:    make(map[string]string),
+		halfDays:  make(map[MarketCode]map[string]struct{}),
+		calendars: make(map[MarketCode]candleCalendar),
+		series:    make(map[string]map[PeriodKey]*candleSeriesState),
 	}
 }
 
@@ -797,6 +1064,350 @@ func (a *candlestickAggregator) hasHalfDays(market MarketCode) bool {
 	defer a.mu.Unlock()
 	_, ok := a.halfDays[market]
 	return ok
+}
+
+func (a *candlestickAggregator) setCalendar(market MarketCode, from, to string, tradingDays, halfDays []string, fetchedAt time.Time, ttl time.Duration) {
+	days := make(map[string]struct{}, len(tradingDays))
+	for _, day := range tradingDays {
+		days[day] = struct{}{}
+	}
+	half := make(map[string]struct{}, len(halfDays))
+	for _, day := range halfDays {
+		half[day] = struct{}{}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if existing, ok := a.calendars[market]; ok && fetchedAt.Before(existing.fetchedAt) {
+		return
+	}
+	a.halfDays[market] = half
+	a.calendars[market] = candleCalendar{from: from, to: to, fetchedAt: fetchedAt, expiresAt: fetchedAt.Add(ttl), tradingDays: days}
+}
+
+// calendarRenewalDue reports whether a market's calendar is missing or has aged
+// past its renewal point, so it can be renewed before it expires instead of only
+// being noticed once synthesis has already started failing.
+func (a *candlestickAggregator) calendarRenewalDue(market MarketCode, now time.Time) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	calendar, ok := a.calendars[market]
+	if !ok {
+		return true
+	}
+	lifetime := calendar.expiresAt.Sub(calendar.fetchedAt)
+	if lifetime <= 0 {
+		return true
+	}
+	return !now.Before(calendar.expiresAt.Add(-lifetime / 5))
+}
+
+// CalendarCoverage is the observability view of one market's calendar: what it
+// covers, when it was fetched, when it expires and how many trading days it
+// carries. It never upgrades an unverified calendar into a verified one.
+type CalendarCoverage struct {
+	CoverageFrom string `json:"coverageFrom"`
+	CoverageTo   string `json:"coverageTo"`
+	FetchedAt    string `json:"fetchedAt"`
+	ExpiresAt    string `json:"expiresAt"`
+	Stale        bool   `json:"stale"`
+	TradingDays  int    `json:"tradingDays"`
+}
+
+// CalendarCoverages reports every cached market calendar so a collector can see
+// calendar age/range instead of inferring it from skipped pushes.
+func (a *candlestickAggregator) CalendarCoverages(now time.Time) map[MarketCode]CalendarCoverage {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make(map[MarketCode]CalendarCoverage, len(a.calendars))
+	for market, calendar := range a.calendars {
+		out[market] = CalendarCoverage{
+			CoverageFrom: calendar.from,
+			CoverageTo:   calendar.to,
+			FetchedAt:    calendar.fetchedAt.UTC().Format(time.RFC3339),
+			ExpiresAt:    calendar.expiresAt.UTC().Format(time.RFC3339),
+			Stale:        now.Before(calendar.fetchedAt) || !now.Before(calendar.expiresAt),
+			TradingDays:  len(calendar.tradingDays),
+		}
+	}
+	return out
+}
+
+// dirtySeriesCount reports series that stopped synthesizing because they crossed
+// an unverifiable interval. They stay dirty until the series is recreated; the
+// recovery path is a fresh subscribe, not silent re-use.
+func (a *candlestickAggregator) dirtySeriesCount() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	count := 0
+	for _, periods := range a.series {
+		for _, st := range periods {
+			if st.dirty {
+				count++
+			}
+		}
+	}
+	return count
+}
+
+// marketsInUse lists markets that currently have at least one series, so an idle
+// hub does not keep refreshing calendars nobody reads.
+func (a *candlestickAggregator) marketsInUse() []MarketCode {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	seen := make(map[MarketCode]struct{}, len(a.series))
+	for _, periods := range a.series {
+		for _, st := range periods {
+			seen[st.market] = struct{}{}
+		}
+	}
+	out := make([]MarketCode, 0, len(seen))
+	for market := range seen {
+		out = append(out, market)
+	}
+	slices.SortFunc(out, func(a, b MarketCode) int { return cmp.Compare(a, b) })
+	return out
+}
+
+func (a *candlestickAggregator) calendarUsable(market MarketCode, session TradeSessionName, eventTime, now time.Time) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.calendarUsableLocked(market, session, eventTime, now)
+}
+
+func (a *candlestickAggregator) calendarUsableLocked(market MarketCode, session TradeSessionName, eventTime, now time.Time) bool {
+	return a.calendarSkipReasonLocked(market, session, eventTime, now) == ""
+}
+
+// CalendarSkipStats breaks the single skipped-push counter into the reasons a
+// calendar check can fail, so an operator can tell a stale calendar from a
+// missing one, an out-of-range event, or a non-trading day.
+type CalendarSkipStats struct {
+	Total          int64 `json:"total"`
+	Missing        int64 `json:"missing"`
+	Stale          int64 `json:"stale"`
+	OutOfRange     int64 `json:"outOfRange"`
+	NonTradingDay  int64 `json:"nonTradingDay"`
+	UnknownSession int64 `json:"unknownSession"`
+}
+
+// calendarSkipReasonLocked returns why a calendar check failed, or "" when the
+// event is verifiable. The caller must hold a.mu.
+func (a *candlestickAggregator) calendarSkipReasonLocked(market MarketCode, session TradeSessionName, eventTime, now time.Time) string {
+	schedule, ok := scheduleFor(market, "")
+	if !ok || (session != TradeSessionIntraday && session != TradeSessionPre && session != TradeSessionPost) {
+		return "unknown_session"
+	}
+	day := eventTime.In(schedule.location).Format("2006-01-02")
+	calendar, ok := a.calendars[market]
+	if !ok {
+		return "missing"
+	}
+	if now.Before(calendar.fetchedAt) || !now.Before(calendar.expiresAt) {
+		return "stale"
+	}
+	if day < calendar.from || day > calendar.to {
+		return "out_of_range"
+	}
+	if _, trading := calendar.tradingDays[day]; !trading {
+		return "non_trading_day"
+	}
+	return ""
+}
+
+// CalendarSkipReason reports why a single event failed the calendar check.
+func (a *candlestickAggregator) CalendarSkipReason(market MarketCode, session TradeSessionName, eventTime, now time.Time) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.calendarSkipReasonLocked(market, session, eventTime, now)
+}
+
+func candleCloseAt(st *candleSeriesState, bar NormalizedCandlestick, halfDays map[string]struct{}) (time.Time, bool) {
+	minutes := periodMinutes(st.period)
+	schedule, ok := scheduleFor(st.market, st.board)
+	if !ok || minutes == 0 {
+		return time.Time{}, false
+	}
+	open := time.Unix(bar.Time, 0).In(schedule.location)
+	spans := schedule.tradeSessions[bar.Session]
+	if _, half := halfDays[open.Format("2006-01-02")]; half {
+		spans = schedule.halfTradeSessions[bar.Session]
+	}
+	sec := open.Hour()*3600 + open.Minute()*60 + open.Second()
+	midnight := time.Date(open.Year(), open.Month(), open.Day(), 0, 0, 0, 0, schedule.location)
+	for _, span := range spans {
+		if sec >= span.startSec && sec < span.endSec {
+			end := midnight.Add(time.Duration(span.endSec) * time.Second)
+			closeAt := open.Add(time.Duration(minutes) * time.Minute)
+			if closeAt.After(end) {
+				closeAt = end
+			}
+			return closeAt, true
+		}
+		if sec == span.endSec && span.timeoutSec > 0 {
+			return midnight.Add(time.Duration(span.endSec+span.timeoutSec) * time.Second), true
+		}
+	}
+	return time.Time{}, false
+}
+
+// FinalizeDue confirms eligible in-memory minute bars after their close and grace period.
+func (a *candlestickAggregator) FinalizeDue(now time.Time) []NormalizedPushCandlestick {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var events []NormalizedPushCandlestick
+	for _, periods := range a.series {
+		for _, st := range periods {
+			if !isMinutePeriod(st.period) || st.dirty {
+				continue
+			}
+			remaining := st.pending[:0]
+			for _, bar := range st.pending {
+				if bar.Ambiguous {
+					continue
+				}
+				if !a.calendarUsableLocked(st.market, bar.Session, time.Unix(bar.Time, 0), now) {
+					st.dirty = true
+					bar.Ambiguous = true
+					events = append(events, st.event(bar, false))
+					break
+				}
+				closeAt, ok := candleCloseAt(st, bar, a.halfDays[st.market])
+				if !ok {
+					st.dirty = true
+					bar.Ambiguous = true
+					events = append(events, st.event(bar, false))
+					break
+				}
+				if now.Before(closeAt.Add(candleFinalizationGrace)) {
+					remaining = append(remaining, bar)
+					continue
+				}
+				if st.sessionAllowed(bar.Session) {
+					events = append(events, st.event(bar, true))
+				}
+			}
+			if st.dirty {
+				st.pending = nil
+				continue
+			}
+			st.pending = remaining
+			for session, tail := range st.tails {
+				if tail.finalized || tail.candle.Ambiguous || !tail.openUpdated || !tail.priceTimeKnown || !st.sessionAllowed(session) {
+					continue
+				}
+				bar := tail.candle
+				if !a.calendarUsableLocked(st.market, session, time.Unix(bar.Time, 0), now) {
+					st.dirty = true
+					tail.candle.Ambiguous = true
+					st.bars[tail.index] = tail.candle
+					events = append(events, st.event(tail.candle, false))
+					break
+				}
+				closeAt, ok := candleCloseAt(st, bar, a.halfDays[st.market])
+				if !ok {
+					st.dirty = true
+					tail.candle.Ambiguous = true
+					st.bars[tail.index] = tail.candle
+					events = append(events, st.event(tail.candle, false))
+					break
+				}
+				if now.Before(closeAt.Add(candleFinalizationGrace)) {
+					continue
+				}
+				tail.finalized = true
+				events = append(events, st.event(bar, true))
+			}
+		}
+	}
+	return events
+}
+
+func (a *candlestickAggregator) InvalidateSymbol(symbol string) []NormalizedPushCandlestick {
+	return a.InvalidateSymbolWithReason(symbol, "unknown", 0)
+}
+
+// InvalidateSymbolWithReason stops a series and reports the interval it could
+// not verify, so a collector can bound a resync instead of guessing.
+func (a *candlestickAggregator) InvalidateSymbolWithReason(symbol, reason string, until int64) []NormalizedPushCandlestick {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.invalidateLocked(a.series[symbol], reason, until)
+}
+
+func (a *candlestickAggregator) InvalidateAll() []NormalizedPushCandlestick {
+	return a.InvalidateAllWithReason("unknown", 0)
+}
+
+// InvalidateAllWithReason applies the same bounded-gap semantics to every series.
+func (a *candlestickAggregator) InvalidateAllWithReason(reason string, until int64) []NormalizedPushCandlestick {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var events []NormalizedPushCandlestick
+	for _, periods := range a.series {
+		events = append(events, a.invalidateLocked(periods, reason, until)...)
+	}
+	return events
+}
+
+func (a *candlestickAggregator) invalidateLocked(periods map[PeriodKey]*candleSeriesState, reason string, until int64) []NormalizedPushCandlestick {
+	var events []NormalizedPushCandlestick
+	for _, st := range periods {
+		if st.dirty {
+			continue
+		}
+		st.dirty = true
+		st.pending = nil
+		for _, tail := range st.tails {
+			tail.candle.Ambiguous = true
+			st.bars[tail.index] = tail.candle
+		}
+		events = append(events, NormalizedPushCandlestick{
+			Symbol: st.symbol, Market: st.market, Period: st.period,
+			Candlestick: NormalizedCandlestick{Ambiguous: true, Quality: CandleQualityProvisional, ObservedAt: nowISOUTC()},
+			Gap:         &CandleGap{From: st.lastBarTime(), To: until, Reason: reason},
+		})
+	}
+	return events
+}
+
+// lastBarTime is the most recent bar still held for this series. It bounds the
+// clean side of an invalidation gap.
+func (s *candleSeriesState) lastBarTime() int64 {
+	var latest int64
+	for _, bar := range s.bars {
+		if bar.Time > latest {
+			latest = bar.Time
+		}
+	}
+	for _, bar := range s.pending {
+		if bar.Time > latest {
+			latest = bar.Time
+		}
+	}
+	return latest
+}
+
+func (a *candlestickAggregator) calendarCovers(market MarketCode, now time.Time) bool {
+	schedule, ok := scheduleFor(market, "")
+	if !ok {
+		return false
+	}
+	day := now.In(schedule.location).Format("2006-01-02")
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	calendar, ok := a.calendars[market]
+	return ok && !now.Before(calendar.fetchedAt) && now.Before(calendar.expiresAt) && day >= calendar.from && day <= calendar.to
+}
+
+func (a *candlestickAggregator) CalendarStatus(market MarketCode) (coverageFrom, coverageTo string, stale bool, ok bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	calendar, ok := a.calendars[market]
+	if !ok {
+		return "", "", true, false
+	}
+	now := time.Now()
+	return calendar.from, calendar.to, now.Before(calendar.fetchedAt) || !now.Before(calendar.expiresAt), true
 }
 
 func (a *candlestickAggregator) subscribeSeries(symbol string, market MarketCode, period PeriodKey, session SessionMode, board string, initial []NormalizedCandlestick) []NormalizedCandlestick {
@@ -835,18 +1446,6 @@ func (a *candlestickAggregator) hasSymbol(symbol string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return len(a.series[symbol]) > 0
-}
-
-func (a *candlestickAggregator) backingSymbols() []string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	out := make([]string, 0, len(a.series))
-	for sym, periods := range a.series {
-		if len(periods) > 0 {
-			out = append(out, sym)
-		}
-	}
-	return out
 }
 
 func (a *candlestickAggregator) onQuote(q NormalizedPushQuote) []NormalizedPushCandlestick {
