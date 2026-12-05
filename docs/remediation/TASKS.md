@@ -37,10 +37,32 @@
 
 ## 阶段关闭清单
 - [~] R0（Mock/静态部分完成，真实协议探测 BLOCKED 待授权）：已记录实际 HEAD=89018987、工作区差异、Go/构建矩阵、既有测试基线；H01–H15 复现测试已落地 `hub/remediation_r0_repro_test.go` 并在基线全部红灯（15 顶层 / 17 断言点），证据见 `docs/remediation/docs/r0-baseline-evidence.md`。真实分页/时段 M0 探测、PROTOCOL 握手冻结仍 BLOCKED，需显式授权与 MDS 同意，未执行不标 PASS。
-- [~] R1：进行中。H05 已对不可区分成交、seed 重叠和旧桶迟到标记歧义并通知对账，稳定成交身份及 revision/gap 尚未实现。H06 已实现客户端请求时段与共享时段分离，并过滤快照和推送；取消、重连及完整 T07 尚待验证。H08 已增加有界暂存和冲突快照失效，完整发布 barrier 尚未实现；H07 已接入行级 final/observed 赋值、未知时段不判最终、最近缓存随歧义失效，迟到 revision 仍归入 H05 未完成；H01、H15 剩余部分及 T01/T06–T08、旧 JSON 对照未完成。见 `docs/r1-progress.md`。
-- [~] R2：H02 已加入进程期溢出计数和 health 可见性，并将缺失日历时的刷新移出 push worker；H03 已区分可靠与可合并帧：可靠帧遇到下游背压先发 gap 再断开，临时行情帧按可合并计数丢弃，health 暴露 downstream 丢/溢出计数，仍未实现独立控制路径、发送队列级合并与 T03/J05–J06。H04 已实现 epoch、恢复状态机、重订阅返回值/有界退避与 barrier 标记，缓存跨 epoch 失效、旧 epoch 包丢弃、可靠 barrier 与 T04/T05/J07–J09 仍未完成。见 `docs/r1-progress.md`。
-- [~] R3：H09 缺失响应错误处理已实现；H10 已记录游标契约元数据（timezone/boundary 保持 UNKNOWN、版本 `r0-unverified`、秒截断不回填）并拒绝越界时钟参数，真实游标边界探测仍 BLOCKED，H11 已记录日历 coverage/version/expiry；严格历史模式、T09–T11 与真实历史证据仍未完成。见 `docs/r1-progress.md`。
-- [~] R4：H13 已实现共享上下文、最后等待者取消及排队任务优先级提升；H14 已增加控制面有界队列预留和高低优先级公平调度；H12 已在 `wsDo` 单一入口按实际 wire 命令计数并在 health 暴露，尚未把限流计费移到该入口。完整 T12–T14/J19–J21、H15 剩余部分和压力基线仍未完成。见 `docs/r1-progress.md`。
+- [~] R1（本地 Mock 断言完成，真实验收 BLOCKED）：H01 定时 finalize/grace/半日/无成交不造 bar（T01）；H05 event-time、迟到修订（已确认行与更早 bar）、窗口外 gap、指纹容量失败关闭（T06 部分），稳定成交身份 BLOCKED；H06 requested/effective 分离、两种订阅顺序、取消升级、重连过滤（T07）；H07 行级 final/observed/quality（T08/J13）；H08 有界 staging、冲突 fail closed、不双计成交、live 缓存按 revision/finality 合并（T08 部分），序号 watermark BLOCKED；H15 占位价、跨时段排序、未知时段隔离、无价桶歧义发布（T06/T07/T11 部分）。
+- [~] R2（本地 Mock 断言完成，真实验收 BLOCKED）：H02 溢出计数、独立 latch、按标的收窄失效、按类型丢弃统计、有界 gap（T02 部分）；H03 每连接命令队列（条数+字节）、控制帧独立路径、发送队列级合并、按类别丢帧指标、慢客户端隔离（T03）；H04 epoch、恢复状态机、有界重试、ingress 世代隔离、跨 epoch 缓存失效、取消订阅不被重订阅复活（T04/J08），可靠序列/barrier/供应商世代标识 BLOCKED。
+- [~] R3（本地 Mock 断言完成，真实验收 BLOCKED）：H09 模式校验、单页 metadata 自洽、严格契约拒绝信息、nil packet/空页语义（T09/T10 部分）；H10 游标契约保持 UNKNOWN、秒截断标记、越界时钟拒绝，真实时区/包含边界探测 BLOCKED；H11 coverage/expiry、跳过原因分类、周期刷新、日历过期不确认、夜盘隔离（T11/J17,J18 部分），供应商日历完整性与夜盘业务日契约 BLOCKED。
+- [~] R4（本地 Mock 断言完成，真实验收 BLOCKED）：H12 wire 计费下沉 wsDo、wire/history/control 三桶、历史并发上限、全局 wire 计数（T12/T14 部分）；H13 singleflight 取消/提升/无泄漏（T13）；H14 控制面保留、有界公平、调度等待时间度量、301607 guard 进程内语义，真实额度数值与重启后 guard BLOCKED。
 - [ ] R5：T15/T16、J24；逐门禁签署、版本身份/配置/证据，MDS F01–F22 独立执行。
 
 不要因已完成 Mock 而勾选生产门禁；未授权真实联调可继续做历史 Mock，但保留 BLOCKED。
+
+## 本地 Mock 状态（最近一次全量复验）
+
+| H | 本地状态 | 仍然 BLOCKED |
+|---|---|---|
+| H01 | 验收完成 | 真实收盘竞价迟到窗口需真实样本 |
+| H02 | 部分 | 按已验证 wire 序列号的精确缺口 |
+| H03 | 验收完成 | reliable 序列分配前合并（依赖 H02/H04） |
+| H04 | 部分 | 供应商世代标识、可靠 barrier、下游 connectionId |
+| H05 | 部分 | 稳定成交身份、供应商成交分类 |
+| H06 | 验收完成 | 真实 WS 联调确认 |
+| H07 | 验收完成 | 跨 epoch 的 revision 语义 |
+| H08 | 部分 | 序号型 snapshot watermark |
+| H09 | 部分 | 严格模式实际放行 |
+| H10 | 部分 | 真实游标时区/包含边界探测 |
+| H11 | 部分 | 供应商日历完整性、夜盘业务日契约 |
+| H12 | 部分 | 真实供应商额度数值 |
+| H13 | 验收完成 | — |
+| H14 | 部分 | 真实额度数值、T12/T14 压力基线 |
+| H15 | 部分 | 供应商成交分类、跨时段可靠序列化 |
+
+`验收完成` 只表示 Mock/单元断言无缺口，不等于门禁 PASS。逐条测试映射见 `docs/remediation/docs/traceability.md`，每轮命令与结果见 `docs/remediation/docs/r1-progress.md`。

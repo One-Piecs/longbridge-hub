@@ -276,6 +276,9 @@ type LongbridgeUpstream struct {
 	recoveryAttempts atomic.Int64
 	recoveryFailures atomic.Int64
 	recoveryRunning  atomic.Bool
+	// resubscribeReverted counts channels unsubscribed because the subscription
+	// was cancelled while a recovery round was already on the wire.
+	resubscribeReverted atomic.Int64
 
 	// wireRequests counts every quota-consuming command actually written to the
 	// vendor socket, independent of how many logical requests produced it.
@@ -700,6 +703,12 @@ func (u *LongbridgeUpstream) WireRequestCount() int64 {
 	return u.wireRequests.Load()
 }
 
+// ResubscribeRevertedCount counts channels unsubscribed right after a recovery
+// round re-issued them, because the subscription was cancelled mid-round.
+func (u *LongbridgeUpstream) ResubscribeRevertedCount() int64 {
+	return u.resubscribeReverted.Load()
+}
+
 func (u *LongbridgeUpstream) setRecoveryState(state string) {
 	u.recoveryMu.Lock()
 	u.recoveryState = state
@@ -1027,6 +1036,7 @@ func (u *LongbridgeUpstream) withTransportState(meta UpstreamMeta) UpstreamMeta 
 	meta.RecoveryFailures = u.RecoveryFailures()
 	meta.RecoveryBarrierVerified = u.RecoveryBarrierVerified()
 	meta.WireRequestCount = u.WireRequestCount()
+	meta.ResubscribeReverted = u.ResubscribeRevertedCount()
 	return meta
 }
 
@@ -1747,7 +1757,64 @@ func (u *LongbridgeUpstream) resubscribeOnce() error {
 			IsFirstPush: false,
 		}, nil); err != nil {
 			errs = append(errs, fmt.Errorf("resubscribe mask %d (%d symbols): %w", mask, len(g.symbols), err))
+			continue
 		}
+		// Desired state can change while a recovery round is on the wire. Re-check
+		// it afterwards so a subscription cancelled mid-round is not resurrected.
+		if err := u.revertUndesiredResubscriptions(ctx, mask, g.symbols); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// resubscribeChannelBits maps a wire mask bit to its channel and proto subtype.
+var resubscribeChannelBits = []struct {
+	mask  uint8
+	ch    SubscribeChannel
+	proto quotev1.SubType
+}{
+	{1, ChannelQuote, quotev1.SubType_QUOTE},
+	{2, ChannelDepth, quotev1.SubType_DEPTH},
+	{4, ChannelBrokers, quotev1.SubType_BROKERS},
+	{8, ChannelTrades, quotev1.SubType_TRADE},
+}
+
+// revertUndesiredResubscriptions unsubscribes channels that were just re-issued
+// but are no longer desired. Without it, cancelling a subscription during a
+// recovery round leaves the wire subscribed to something the hub believes is
+// gone: actual wire state would no longer match desired state, and no later
+// round would fix it because the desired map is already empty.
+func (u *LongbridgeUpstream) revertUndesiredResubscriptions(ctx context.Context, mask uint8, symbols []string) error {
+	stale := make(map[SubscribeChannel][]string, len(resubscribeChannelBits))
+	u.subMu.Lock()
+	for _, bit := range resubscribeChannelBits {
+		if mask&bit.mask == 0 {
+			continue
+		}
+		for _, symbol := range symbols {
+			if !u.isChannelActiveLocked(symbol, bit.ch) {
+				stale[bit.ch] = append(stale[bit.ch], symbol)
+			}
+		}
+	}
+	u.subMu.Unlock()
+
+	var errs []error
+	for _, bit := range resubscribeChannelBits {
+		syms := stale[bit.ch]
+		if len(syms) == 0 {
+			continue
+		}
+		if err := u.wsDo(ctx, quotev1.Command_Unsubscribe, &quotev1.UnsubscribeRequest{
+			Symbol:   syms,
+			SubType:  []quotev1.SubType{bit.proto},
+			UnsubAll: false,
+		}, nil); err != nil {
+			errs = append(errs, fmt.Errorf("revert cancelled %s resubscription for %d symbols: %w", bit.ch, len(syms), err))
+			continue
+		}
+		u.resubscribeReverted.Add(int64(len(syms)))
 	}
 	return errors.Join(errs...)
 }

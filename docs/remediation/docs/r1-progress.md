@@ -124,3 +124,13 @@
   - 覆盖：`TestHistoryConcurrencyDefaultsToOne`（4 个历史任务在途仅 1，同时实时请求不被饿死）、`TestHistoryCapDoesNotHeadBlockQueue`（被上限挡住的历史任务不阻塞同队列后面的实时任务）、`TestHistoryConcurrencyOverride`（提升到 2 生效）、`TestLoadConfigHistoryConcurrency`（默认/覆盖/越界拒绝）。
   - 仍未完成：真实供应商历史额度数值、控制面保留值与真实配额的关系、T12/T14 生产压力基线；H12/H14 不标完成。
 - 本轮复验（临时 protobuf v1.36.12、GOPROXY=off、无真实上游）：完整普通测试 271 项通过；`go test -race ./...` 271 项通过；`go vet ./...` exit 0；`gofmt -l hub/` 为空；`git diff --check` 干净；CGO=0 五目标构建全部 exit 0。
+- 本地可做项一次收尾（H04 取消不复活、T02/T03/T08 验收、H12/H14 组合、H09 metadata 自洽、T14 guard 语义、追溯矩阵）：
+  - **H04/J08 真实缺陷**：`resubscribeOnce` 按调用时刻的 desired 快照重发订阅，若客户端在 wire 调用在途时取消订阅，重订阅会把已取消的频道重新订上，而后续轮次不会再修（desired 已空）。现每轮订阅后重新核对 desired，并对不再需要的频道补发一次有界 `Unsubscribe`，统计 `resubscribeReverted`（`Meta.resubscribeReverted` 可见）。覆盖 `TestCancelledSubscriptionIsNotResurrectedByRecoveryRound`、`TestRecoveryRoundWithoutCancelDoesNotRevert`（无竞争时不得多花补偿命令）。
+  - **T02 验收**：`TestOverflowLeavesAuditableEvidence` 断言溢出后 (1) gap.From = 最后一根干净 bar、gap.To = 发现时刻；(2) 保留行本身被标 `Ambiguous`（读者不会看到"完整"的假象）；(3) series 停止合成。
+  - **T08 验收**：`TestBootstrapOverlapDoesNotSumVolume`（seed 与 delta 同一 identity 冲突时既不求和也不择一，不发 snapshot，报 `CANDLE_BOOTSTRAP_UNCERTAIN`）、`TestBootstrapDistinctIdentitiesKeepOwnVolume`（不同 identity 各自保留 volume，绝不出现求和值）。
+  - **T03 验收**：`TestStalledClientIsolationKeepsHealthyClientWhole` 用一个可切换 BufferedAmount 的 socket：停读客户端收到 provisional 丢帧计数与可靠帧的 `DOWNSTREAM_OVERFLOW` gap + 1013 关闭，同时健康客户端照常收到 provisional 与 confirmed 帧、保持在线。
+  - **H12/H14 组合**：`TestControlAdmissionWithHistorySlotSaturated` 证明历史并发上限占满 + 队列达上限时，控制命令仍能在保留区内准入，且保留区有界（第二条被拒），释放后按顺序执行。
+  - **H09 metadata 自洽**：`NewHistoryPageMetadata` 不再回显超过 enforced max 的 requested（clamp 到 1000），first/last 改为取 min/max 而非首末行（不假设已排序），空页/非法 count 有明确语义。覆盖 `TestHistoryPageMetadataIsSelfConsistent`。
+  - **T14 guard 语义**：health 新增 `historyGuard`（active/untilMs/persisted/source/restartSemantics），明确 301607 guard 是进程内状态、不落盘、重启后语义 UNKNOWN，不伪造恢复时间。覆盖 `TestHealthDeclaresHistoryGuardIsProcessLocal`。
+  - **追溯矩阵**：新增 `docs/remediation/docs/traceability.md`，把 T01–T16 / J01–J24 逐条映射到实际测试并标注 本地完成 / 部分 / BLOCKED；`TASKS.md` 的阶段清单与逐 H 本地状态同步更新。
+- 本轮复验（临时 protobuf v1.36.12、GOPROXY=off、无真实上游）：完整普通测试 280 项通过；`go test -race ./...` 280 项通过；`go vet ./...` exit 0；`gofmt -l hub/` 为空；`git diff --check` 干净；CGO=0 五目标构建全部 exit 0。

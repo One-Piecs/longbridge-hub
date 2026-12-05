@@ -34,6 +34,22 @@ type GatewayCachesHealth struct {
 	Kline      CacheStats `json:"kline"`
 }
 
+// HistoryGuard reports what the 301607 guard actually knows. The guard is
+// process-local: nothing on disk records it, so after a restart the hub can
+// claim neither that the vendor quota recovered nor that it is still blocked.
+// RestartSemantics stays UNKNOWN until that is settled with a real quota probe.
+type HistoryGuard struct {
+	Active           bool   `json:"active"`
+	UntilMs          *int64 `json:"untilMs"`
+	Persisted        bool   `json:"persisted"`
+	Source           string `json:"source"`
+	RestartSemantics string `json:"restartSemantics"`
+}
+
+// HistoryGuardRestartSemanticsUnknown is the fail-closed value reported while
+// the post-restart guard behaviour has not been agreed with the vendor contract.
+const HistoryGuardRestartSemanticsUnknown = "UNKNOWN"
+
 type GatewayHealth struct {
 	Status                  string                      `json:"status"`
 	AuthRequired            bool                        `json:"authRequired"`
@@ -43,6 +59,7 @@ type GatewayHealth struct {
 	Subscriptions           SubscriptionStats           `json:"subscriptions"`
 	Caches                  GatewayCachesHealth         `json:"caches"`
 	HistoryUnsupportedUntil *int64                      `json:"historyUnsupportedUntil"`
+	HistoryGuard            HistoryGuard                `json:"historyGuard"`
 	PushDroppedCount        int64                       `json:"pushDroppedCount,omitzero"`
 	IngressDrops            *IngressDropStats           `json:"ingressDrops,omitempty"`
 	StaleEpochDroppedCount  int64                       `json:"staleEpochDroppedCount,omitzero"`
@@ -281,6 +298,13 @@ func (g *MarketGateway) GetHealth(ctx context.Context) (GatewayHealth, error) {
 			Kline:      g.klineCache.Stats(),
 		},
 		HistoryUnsupportedUntil: histUntil,
+		HistoryGuard: HistoryGuard{
+			Active:           histUntil != nil,
+			UntilMs:          histUntil,
+			Persisted:        false,
+			Source:           "process",
+			RestartSemantics: HistoryGuardRestartSemanticsUnknown,
+		},
 		PushDroppedCount:        pushDropped,
 		IngressDrops:            ingressDrops,
 		StaleEpochDroppedCount:  staleEpochDropped,

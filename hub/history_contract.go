@@ -102,18 +102,33 @@ func unverifiedHistoryConstraints(maxCount int) HistoryPageConstraints {
 
 // NewHistoryPageMetadata records what one page actually returned. Truncated
 // means fewer rows than requested; it may indicate the end of history, not a
-// transport error, and is reported rather than inferred by the caller.
+// transport error, and is reported rather than inferred by the caller. The
+// metadata must stay self-consistent with the constraints it publishes: a
+// request above the enforced maximum is reported as the clamped count, otherwise
+// "requestedCount" would advertise a request the hub never made.
 func NewHistoryPageMetadata(requested, maxCount int, candles []NormalizedCandlestick, cursor HistoryCursorContract) HistoryPageMetadata {
+	effective := requested
+	if maxCount > 0 && effective > maxCount {
+		effective = maxCount
+	}
+	if effective < 1 {
+		effective = 1
+	}
 	m := HistoryPageMetadata{
-		RequestedCount: requested,
+		RequestedCount: effective,
 		ReturnedCount:  len(candles),
-		Truncated:      len(candles) < requested,
+		Truncated:      len(candles) < effective,
 		Cursor:         cursor,
 		Constraints:    unverifiedHistoryConstraints(maxCount),
 	}
 	if len(candles) > 0 {
-		m.FirstTime = candles[0].Time
-		m.LastTime = candles[len(candles)-1].Time
+		first, last := candles[0].Time, candles[0].Time
+		for _, candle := range candles[1:] {
+			first = min(first, candle.Time)
+			last = max(last, candle.Time)
+		}
+		m.FirstTime = first
+		m.LastTime = last
 	}
 	return m
 }

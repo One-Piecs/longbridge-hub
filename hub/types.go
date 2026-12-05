@@ -385,6 +385,9 @@ type UpstreamMeta struct {
 	RecoveryFailures        int64  `json:"recoveryFailures,omitzero"`
 	RecoveryBarrierVerified bool   `json:"recoveryBarrierVerified,omitzero"`
 	WireRequestCount        int64  `json:"wireRequestCount,omitzero"`
+	// ResubscribeReverted counts channels unsubscribed because the subscription
+	// was cancelled while a recovery round was already on the wire.
+	ResubscribeReverted int64 `json:"resubscribeReverted,omitzero"`
 }
 
 // UpstreamListeners receives live upstream push events.
