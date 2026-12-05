@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -10,6 +11,16 @@ import (
 	"strconv"
 	"sync"
 )
+
+// ReliableSelfSequenceSentinel is the placeholder a frame puts in its own
+// watermark field. The serializer replaces it with the sequence it assigns to
+// that very frame, so a snapshot can name its own publication barrier without
+// the sender having to know the sequence in advance.
+const ReliableSelfSequenceSentinel = "<self>"
+
+// reliableSelfSentinelJSON is the sentinel exactly as it appears after one round
+// of JSON encoding, which is what the serializer sees.
+var reliableSelfSentinelJSON = mustJSONBytes(ReliableSelfSequenceSentinel)
 
 // Reliable v1 support (PROTOCOL.md §2–§4). The hub side is opt-in: a client must
 // ask for protocol=reliable-v1 explicitly, legacy clients keep the old stream
@@ -31,6 +42,7 @@ var BuildCommit = "unknown"
 // advertised once it is served: claiming snapshot_watermark or recovery_state
 // before those frames exist would tell a collector it can rely on them.
 var reliableFeatures = []string{
+	"epoch",
 	"scoped_sequence",
 	"revision",
 	"observed_at",
@@ -42,10 +54,6 @@ var reliableFeatures = []string{
 // advertised yet. The list exists so tests can assert they stay out of the
 // capability frame until they are real.
 var reliableUnimplementedFeatures = []string{
-	// Every frame already carries streamEpoch, but PROTOCOL §2 also requires the
-	// hub to close the old connection when the upstream epoch changes. Until that
-	// lands the feature stays unadvertised rather than half-promised.
-	"epoch",
 	"snapshot_watermark",
 	"recovery_state",
 }
@@ -129,6 +137,15 @@ func (r *reliableOutboundSocket) Close(code int, reason string) error {
 	return r.inner.Close(code, reason)
 }
 
+// CloseAfterFlush forwards the drain-then-close request so a reliable client can
+// receive its epoch gap before the socket goes away.
+func (r *reliableOutboundSocket) CloseAfterFlush(code int, reason string) error {
+	if closer, ok := r.inner.(interface{ CloseAfterFlush(int, string) error }); ok {
+		return closer.CloseAfterFlush(code, reason)
+	}
+	return r.Close(code, reason)
+}
+
 // Send keeps the OutboundSocket contract; every reliable frame is at least a
 // replaceable-on-reconnect business frame.
 func (r *reliableOutboundSocket) Send(data []byte) error {
@@ -164,6 +181,12 @@ func (r *reliableOutboundSocket) SendClass(data []byte, class outboundFrameClass
 	}
 	if frame, err = stampReliableEnvelope(frame, r.connectionID, r.streamEpoch, seq); err != nil {
 		return err
+	}
+	// A frame that is its own barrier (a snapshot) names its own sequence. The
+	// comparison is against the JSON encoding of the sentinel because encoding/json
+	// HTML-escapes angle brackets, so a literal string compare would never match.
+	if raw, ok := frame["watermark"]; ok && bytes.Equal(raw, reliableSelfSentinelJSON) {
+		frame["watermark"] = mustJSONBytes(strconv.FormatUint(seq, 10))
 	}
 	stamped, err := json.Marshal(frame)
 	if err != nil {
@@ -202,6 +225,14 @@ func (r *reliableOutboundSocket) StampedSequence() uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.seq
+}
+
+func mustJSONBytes(value string) []byte {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return []byte(`""`)
+	}
+	return raw
 }
 
 func stampReliableEnvelope(frame map[string]json.RawMessage, connectionID, streamEpoch string, seq uint64) (map[string]json.RawMessage, error) {

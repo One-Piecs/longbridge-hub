@@ -173,4 +173,10 @@
   - 序号耗尽（`math.MaxUint64`）关闭连接 1011 而不回绕（`TestReliableSequenceExhaustionClosesSocket`，race 下同样通过）。
   - 过程修正：最初把关闭放在 goroutine 里以避开自锁，`-race` 让测试读到未加锁字段而失败——改为在锁外同步关闭，语义更确定。
   - 未做（Stage 2）：snapshot watermark 语义与可靠行包装、gap 帧的 `affectedSymbols/rangeKnown/start/end` 完整形状、上游 epoch 变化关闭旧连接、`recovery_state` 帧、下游同 seq 冲突判定。
-- 本轮复验：`make verify` exit 0（含新增 5 个 reliable 用例）。
+- 本轮复验：`make verify` exit 0（含新增 5 个 reliable 用例）。- **reliable-v1 Stage 2 落地**：
+  - 可靠快照改为行级包装：每行 `candlestick` + `isConfirmed` + `revision` + `observedAt`（未知为 `null`）+ `quality` + `finalKnown`，未知最终性一律 `isConfirmed=false`、`quality=PROVISIONAL`（`reliableSnapshotRows`）。legacy 快照保持裸 `candlesticks` 数组（`TestLegacySnapshotKeepsBareRows`）。
+  - **watermark 即自身序号**：发送端写 `"<self>"` 占位，单序列化点把它替换为该帧的 `sequence`。踩坑记录：`encoding/json` 会把 `<`/`>` 转义成 `\u003c`，所以最初用字面量比较永远不命中——改为与"哨兵值 JSON 编码"逐字节比较后才正确。
+  - **epoch 变化关旧连接**：可靠客户端先收到可靠形状 gap（`reason=transport_epoch_changed`、`affectedSymbols=[]`、`rangeKnown=false`、`start/end=null`），再由新增的 `CloseAfterFlush`（写队列排空后关闭）以 1011 断开，避免把两个世代拼在同一个序号 scope 里；legacy 仍收 `code=TRANSPORT_EPOCH_CHANGED` 且保持连接（`TestReliableEpochChangeSendsGapThenCloses`、`TestLegacyEpochChangeKeepsLegacyGap`）。
+  - features 加入 `epoch`（现在确实强制）；`snapshot_watermark`、`recovery_state` 仍不声明，测试继续断言其缺席。
+  - 仍未做：`recovery_state` 帧（`upstream_reconnected`/`subscription_recovered` 携带恢复态）、gap 帧 `start/end` 的精确边界（应按受影响区间而非 null）、下游同 seq 不同 payload 的判定（MDS 侧）。
+- 本轮复验：`make verify` exit 0（含新增 4 个 Stage 2 用例）。

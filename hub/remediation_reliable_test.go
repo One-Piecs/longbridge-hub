@@ -250,3 +250,155 @@ func TestReliableSequenceExhaustionClosesSocket(t *testing.T) {
 		t.Fatalf("sequence = %v, want %d", sock.sent[0]["sequence"], uint64(math.MaxUint64))
 	}
 }
+
+// PROTOCOL §3: a reliable snapshot names its own publication barrier and carries
+// row-level finality, while legacy keeps the bare candlestick array.
+func TestReliableSnapshotCarriesWatermarkAndRowFinality(t *testing.T) {
+	mock, url := startStreamServer(t)
+	conn := dialStream(t, url+"?protocol=reliable-v1", "secret-hub-token")
+
+	if got := frameSequence(t, readStreamFrame(t, conn)); got != 1 {
+		t.Fatalf("capabilities sequence = %d", got)
+	}
+	if err := conn.WriteJSON(map[string]any{"action": "subscribe_candlesticks", "symbol": "SOXL.US", "period": "1m", "session": "all"}); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	if msg := readStreamFrame(t, conn); msg["type"] != "ack" {
+		t.Fatalf("frame 2 = %v, want ack", msg["type"])
+	}
+	snapshot := readStreamFrame(t, conn)
+	if snapshot["type"] != "candlesticks_snapshot" {
+		t.Fatalf("frame 3 = %v, want snapshot", snapshot["type"])
+	}
+	seq := frameSequence(t, snapshot)
+	if watermark, _ := snapshot["watermark"].(string); watermark != strconv.FormatUint(seq, 10) {
+		t.Fatalf("watermark = %v, want the snapshot's own sequence %d", snapshot["watermark"], seq)
+	}
+
+	rows, _ := snapshot["candlesticks"].([]any)
+	if len(rows) != 1 {
+		t.Fatalf("snapshot rows = %d, want the seed row", len(rows))
+	}
+	row, ok := rows[0].(map[string]any)
+	if !ok {
+		t.Fatalf("reliable snapshot row = %+v, want a wrapped object", rows[0])
+	}
+	if _, wrapped := row["candlestick"].(map[string]any); !wrapped {
+		t.Fatalf("row has no nested candlestick: %+v", row)
+	}
+	if confirmed, _ := row["isConfirmed"].(bool); confirmed {
+		t.Fatalf("unconfirmed seed row claims isConfirmed: %+v", row)
+	}
+	if quality, _ := row["quality"].(string); quality != string(CandleQualityProvisional) {
+		t.Fatalf("quality = %v, want PROVISIONAL", row["quality"])
+	}
+	if final, _ := row["finalKnown"].(bool); final {
+		t.Fatalf("unconfirmed row claims finalKnown: %+v", row)
+	}
+	if _, present := row["revision"]; !present {
+		t.Fatalf("row has no revision field: %+v", row)
+	}
+	if observed, present := row["observedAt"]; !present || observed != nil {
+		t.Fatalf("unknown observedAt must be null, got %v (present=%v)", observed, present)
+	}
+
+	_ = mock
+}
+
+// PROTOCOL §2: an upstream epoch change delivers a reliable-shaped gap and then
+// closes the old connection, so the client re-handshakes instead of stitching two
+// epochs under one sequence scope.
+func TestReliableEpochChangeSendsGapThenCloses(t *testing.T) {
+	mock, url := startStreamServer(t)
+	conn := dialStream(t, url+"?protocol=reliable-v1", "secret-hub-token")
+	_ = frameSequence(t, readStreamFrame(t, conn))
+	if err := conn.WriteJSON(map[string]any{"action": "subscribe_candlesticks", "symbol": "SOXL.US", "period": "1m", "session": "all"}); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	for range 2 {
+		readStreamFrame(t, conn)
+	}
+
+	mock.getListeners().OnEpochChange(2)
+
+	gap := readStreamFrame(t, conn)
+	if gap["type"] != "gap" {
+		t.Fatalf("frame after epoch change = %v, want gap", gap["type"])
+	}
+	if reason, _ := gap["reason"].(string); reason != "transport_epoch_changed" {
+		t.Fatalf("gap reason = %v", gap["reason"])
+	}
+	if _, hasLegacyCode := gap["code"]; hasLegacyCode {
+		t.Fatalf("reliable gap carries the legacy code field: %+v", gap)
+	}
+	if rangeKnown, _ := gap["rangeKnown"].(bool); rangeKnown {
+		t.Fatalf("gap claims a known range: %+v", gap)
+	}
+	if symbols, ok := gap["affectedSymbols"].([]any); !ok || len(symbols) != 0 {
+		t.Fatalf("affectedSymbols = %v, want an empty array", gap["affectedSymbols"])
+	}
+	frameSequence(t, gap)
+
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	var ignored map[string]any
+	if err := conn.ReadJSON(&ignored); err == nil {
+		t.Fatalf("connection stayed open after the epoch gap: %+v", ignored)
+	}
+}
+
+// Legacy clients keep the legacy gap shape and stay connected.
+func TestLegacyEpochChangeKeepsLegacyGap(t *testing.T) {
+	mock, url := startStreamServer(t)
+	conn := dialStream(t, url, "secret-hub-token")
+	if msg := readStreamFrame(t, conn); msg["type"] != "welcome" {
+		t.Fatalf("first frame = %v", msg["type"])
+	}
+
+	mock.getListeners().OnEpochChange(3)
+
+	gap := readStreamFrame(t, conn)
+	if gap["type"] != "gap" || gap["code"] != "TRANSPORT_EPOCH_CHANGED" {
+		t.Fatalf("legacy gap = %+v, want TRANSPORT_EPOCH_CHANGED", gap)
+	}
+	if _, present := gap["reason"]; present {
+		t.Fatalf("legacy gap gained a reliable field: %+v", gap)
+	}
+	if err := conn.WriteJSON(map[string]any{"action": "ping"}); err != nil {
+		t.Fatalf("legacy connection closed after epoch change: %v", err)
+	}
+	if pong := readStreamFrame(t, conn); pong["type"] != "pong" {
+		t.Fatalf("frame after ping = %v, want pong", pong["type"])
+	}
+}
+
+// Legacy snapshots keep the bare candlestick array, no watermark, no row wrapper.
+func TestLegacySnapshotKeepsBareRows(t *testing.T) {
+	_, url := startStreamServer(t)
+	legacy := dialStream(t, url, "secret-hub-token")
+	if msg := readStreamFrame(t, legacy); msg["type"] != "welcome" {
+		t.Fatalf("legacy first frame = %v", msg["type"])
+	}
+	if err := legacy.WriteJSON(map[string]any{"action": "subscribe_candlesticks", "symbol": "SOXL.US", "period": "1m", "session": "all"}); err != nil {
+		t.Fatalf("legacy subscribe: %v", err)
+	}
+	var snapshot map[string]any
+	for range 2 {
+		msg := readStreamFrame(t, legacy)
+		if msg["type"] == "candlesticks_snapshot" {
+			snapshot = msg
+		}
+	}
+	if snapshot == nil {
+		t.Fatal("legacy snapshot missing")
+	}
+	if _, wrapped := snapshot["watermark"]; wrapped {
+		t.Fatalf("legacy snapshot carries a watermark: %+v", snapshot)
+	}
+	rows, _ := snapshot["candlesticks"].([]any)
+	if len(rows) != 1 {
+		t.Fatalf("legacy rows = %d", len(rows))
+	}
+	if bare, ok := rows[0].(map[string]any); !ok || bare["time"] == nil {
+		t.Fatalf("legacy row is not a bare candlestick: %+v", rows[0])
+	}
+}

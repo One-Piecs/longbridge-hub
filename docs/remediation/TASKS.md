@@ -50,13 +50,13 @@
 | H | 本地状态 | 仍然 BLOCKED |
 |---|---|---|
 | H01 | 验收完成 | 真实收盘竞价迟到窗口需真实样本 |
-| H02 | 部分 | 按已验证 wire 序列号的精确缺口；reliable-v1 连接序号已落地（Stage 1） |
+| H02 | 部分 | 按供应商 wire 序列号的精确缺口（供应商不提供）；下游连接序号与可靠 gap 形状已落地（Stage 1/2） |
 | H03 | 验收完成 | reliable 序列分配前合并（依赖 H02/H04） |
-| H04 | 部分 | 下游 connectionId/streamEpoch 已落地（Stage 1）；供应商世代标识、epoch 变化关旧连接、可靠 barrier |
+| H04 | 部分 | 下游 connectionId/streamEpoch、epoch 变化关旧连接已落地（Stage 1/2）；供应商世代标识与可靠 barrier 待双方冻结 |
 | H05 | 部分 | 稳定成交身份、供应商成交分类 |
 | H06 | 验收完成 | 真实 WS 联调确认 |
 | H07 | 验收完成 | 跨 epoch revision 已断言（`TestRevisionRestartsAfterEpochChange`）；剩 reliable 序号型行包装 |
-| H08 | 部分 | 序号型 snapshot watermark（连接序号已具备，watermark 语义待 Stage 2） |
+| H08 | 部分 | snapshot watermark 已按连接序号落地（Stage 2）；seed 与成交切点的成交量证明仍 fail closed |
 | H09 | 部分 | 严格模式已在声明 probed 契约后实跑通过（P11）；默认仍关闭，MDS 侧契约确认待办 |
 | H10 | 部分 | 时区/边界已实测并可声明为 `probed-2026-12-05`（默认 UNKNOWN）；剩：重复页/重叠页保证、MDS 契约冻结 |
 | H11 | 部分 | 日历形状已实测（半日市仅存在于 `halfTradingDays`、HK/CN 会话行数与本地表一致）；夜盘业务日契约、年度完整性 |

@@ -1025,13 +1025,7 @@ func (h *SubscriptionHub) handleSubscribeCandlesticks(ctx context.Context, sessi
 	}
 
 	if len(snapBars) > 0 {
-		h.sendJSON(session.WS, map[string]any{
-			"type":         "candlesticks_snapshot",
-			"symbol":       symbol,
-			"period":       period,
-			"session":      snapSession,
-			"candlesticks": snapBars,
-		})
+		h.sendJSON(session.WS, candleSnapshotFrame(symbol, period, snapSession, snapBars, session.Reliable))
 	}
 	h.flushCandlePending(session, key)
 	return nil
@@ -1688,6 +1682,51 @@ func (h *SubscriptionHub) flushCandlePending(session *ClientSession, key string)
 	}
 }
 
+// candleSnapshotFrame builds the snapshot body. On a reliable connection the rows
+// carry row-level finality and the frame names its own publication barrier
+// (PROTOCOL §3); legacy keeps the bare candlestick array.
+func candleSnapshotFrame(symbol string, period PeriodKey, snapSession SessionMode, bars []NormalizedCandlestick, reliable bool) map[string]any {
+	frame := map[string]any{
+		"type":         "candlesticks_snapshot",
+		"symbol":       symbol,
+		"period":       period,
+		"session":      snapSession,
+		"candlesticks": bars,
+	}
+	if reliable {
+		frame["candlesticks"] = reliableSnapshotRows(bars)
+		frame["watermark"] = ReliableSelfSequenceSentinel
+	}
+	return frame
+}
+
+// reliableSnapshotRows wraps each snapshot row with row-level finality. A row
+// whose finality is unknown stays isConfirmed=false with PROVISIONAL quality:
+// the reliable contract never lets an unconfirmed row look final.
+func reliableSnapshotRows(bars []NormalizedCandlestick) []map[string]any {
+	rows := make([]map[string]any, 0, len(bars))
+	for _, bar := range bars {
+		finalKnown := bar.Quality == CandleQualityConfirmed
+		quality := CandleQualityProvisional
+		if finalKnown {
+			quality = CandleQualityConfirmed
+		}
+		var observedAt any
+		if bar.ObservedAt != "" {
+			observedAt = bar.ObservedAt
+		}
+		rows = append(rows, map[string]any{
+			"candlestick": bar,
+			"isConfirmed": finalKnown,
+			"revision":    bar.Revision,
+			"observedAt":  observedAt,
+			"quality":     quality,
+			"finalKnown":  finalKnown,
+		})
+	}
+	return rows
+}
+
 func candleSessionMatches(requested SessionMode, actual TradeSessionName) bool {
 	if actual == TradeSessionIntraday {
 		return true
@@ -1806,11 +1845,38 @@ func (h *SubscriptionHub) handleTransportEpochChange(epoch int64) {
 		}
 	}
 	h.epochGapCount++
-	targets := h.matchingClientsLocked(func(*ClientSession) bool { return true })
+	type epochTarget struct {
+		ws       OutboundSocket
+		reliable bool
+	}
+	targets := make([]epochTarget, 0, len(h.clients))
+	for client := range h.clients {
+		targets = append(targets, epochTarget{ws: client.WS, reliable: client.Reliable})
+	}
 	h.mu.Unlock()
 
-	for _, ws := range targets {
-		h.sendJSON(ws, map[string]any{
+	for _, target := range targets {
+		if target.reliable {
+			// PROTOCOL §2: the old reliable connection gets a gap in the reliable
+			// shape and is then closed, so the client re-handshakes instead of
+			// stitching two epochs together under one sequence scope.
+			h.sendJSON(target.ws, map[string]any{
+				"type":            "gap",
+				"reason":          "transport_epoch_changed",
+				"affectedSymbols": []string{},
+				"rangeKnown":      false,
+				"start":           nil,
+				"end":             nil,
+				"epoch":           epoch,
+			})
+			if closer, ok := target.ws.(interface{ CloseAfterFlush(int, string) error }); ok {
+				_ = closer.CloseAfterFlush(1011, "stream epoch changed")
+			} else {
+				_ = target.ws.Close(1011, "stream epoch changed")
+			}
+			continue
+		}
+		h.sendJSON(target.ws, map[string]any{
 			"type":    "gap",
 			"code":    "TRANSPORT_EPOCH_CHANGED",
 			"message": "Upstream transport generation changed; live state must be resynced",

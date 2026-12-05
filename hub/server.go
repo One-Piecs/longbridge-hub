@@ -724,6 +724,12 @@ type gorillaOutboundConn struct {
 	closeOnce     sync.Once
 	closed        atomic.Bool
 
+	// closePending lets a frame that must be delivered (a gap) drain before the
+	// socket closes: the writer closes only once both queues are empty.
+	closePending       bool
+	pendingCloseCode   int
+	pendingCloseReason string
+
 	bufferedAmt atomic.Int64
 }
 
@@ -819,6 +825,30 @@ func outboundFrameIdentity(data []byte) string {
 	return frame.Type + "|" + frame.Symbol + "|" + frame.Period + "|" + frame.Channel
 }
 
+// CloseAfterFlush closes the socket only after every queued frame has been
+// written. A reliable client must receive its epoch gap before the connection
+// goes away, otherwise the gap is lost with the buffer.
+func (g *gorillaOutboundConn) CloseAfterFlush(code int, reason string) error {
+	g.framesMu.Lock()
+	g.closePending = true
+	g.pendingCloseCode = code
+	g.pendingCloseReason = reason
+	g.signalLocked()
+	g.framesMu.Unlock()
+	return nil
+}
+
+func (g *gorillaOutboundConn) takePendingClose() (int, string, bool) {
+	g.framesMu.Lock()
+	defer g.framesMu.Unlock()
+	if !g.closePending {
+		return 0, "", false
+	}
+	code, reason := g.pendingCloseCode, g.pendingCloseReason
+	g.closePending = false
+	return code, reason, true
+}
+
 func (g *gorillaOutboundConn) Close(code int, reason string) error {
 	g.closeOnce.Do(func() {
 		g.closed.Store(true)
@@ -871,6 +901,10 @@ func (g *gorillaOutboundConn) writeLoop() {
 			for {
 				msg, ok := g.nextFrame()
 				if !ok {
+					if code, reason, pending := g.takePendingClose(); pending {
+						_ = g.Close(code, reason)
+						return
+					}
 					break
 				}
 				g.bufferedAmt.Add(-int64(len(msg)))

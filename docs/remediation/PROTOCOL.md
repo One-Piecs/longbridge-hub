@@ -10,7 +10,9 @@
 
 **实现状态（Stage 1，已落地）**：`GET /v1/stream?protocol=reliable-v1` 已可选；能力帧为首帧且占用 `sequence="1"`；每连接 `connectionId`（16 字节随机十六进制）与不透明 `streamEpoch`（进程随机前缀 + 上游 epoch，绝不为裸数字）；`hubCommit` 取自二进制真实 ldflags（未注入时为 `unknown`，不伪造）；所有业务/控制帧在单一序列化点打上 `connectionId/streamEpoch/sequence`，`sequence` 为无前导零十进制字符串；ping/pong 不占序号；序号到 `math.MaxUint64` 时关闭连接（1011）而不回绕；legacy（不带 protocol）帧形状与首帧 `welcome` 完全不变；未知 protocol 返回 400。
 
-Stage 1 的 features 只声明已服务的能力：`scoped_sequence`、`revision`、`observed_at`、`gap`、`session_filter`。`epoch`（上游 epoch 变化时关闭旧连接）、`snapshot_watermark`、`recovery_state` 刻意**不声明**，实现落地后再加。
+**实现状态（Stage 2，已落地）**：快照在可靠连接上改为行级包装 `candlestick/isConfirmed/revision/observedAt/quality/finalKnown`（`finalKnown=false ⇒ isConfirmed=false, quality=PROVISIONAL`，未知 `observedAt` 为 `null`），并携带 `watermark`——发送端写占位符 `"<self>"`，序列化器把它替换为**该帧自身**的 `sequence`，因此 watermark 就是发布屏障本身；上游 epoch 变化时，可靠连接先收到可靠形状的 gap（`reason=transport_epoch_changed`、`affectedSymbols=[]`、`rangeKnown=false`、`start/end=null`），再经"排空后关闭"收到 1011 关闭（旧连接不会被用来跨世代拼接序号）；legacy 连接的 gap 仍是 `code=TRANSPORT_EPOCH_CHANGED` 且保持连接。
+
+features 现声明 `epoch`、`scoped_sequence`、`revision`、`observed_at`、`gap`、`session_filter`；`snapshot_watermark` 与 `recovery_state` 仍**不声明**：watermark 已具备但契约定名与恢复帧尚未冻结，`recovery_state` 帧尚未实现。
 
 能力帧包含 protocol、hubCommit、connectionId、sequenceScope="connection"、streamEpoch、sequence、features。features 至少包括 epoch, scoped_sequence, revision, observed_at, gap, snapshot_watermark, recovery_state, session_filter。commit 必须来自真实构建信息，不可伪造。Reliable 连接收到缺失/未知必需能力、身份变化、序列跳跃、同 seq 不同 payload、未知关键帧，必须停止使用实时数据并触发修复；不自动降级。完全相同 scope+seq+payload 可幂等去重。sequence 为无前导零的 uint64 十进制字符串，达到上限前关闭并重连。
 
