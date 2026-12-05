@@ -711,8 +711,18 @@ func (u *LongbridgeUpstream) ResubscribeRevertedCount() int64 {
 
 func (u *LongbridgeUpstream) setRecoveryState(state string) {
 	u.recoveryMu.Lock()
+	previous := u.recoveryState
 	u.recoveryState = state
 	u.recoveryMu.Unlock()
+	if previous == state {
+		return
+	}
+	u.mu.RLock()
+	listener := u.listeners.OnRecoveryState
+	u.mu.RUnlock()
+	if listener != nil {
+		listener(state)
+	}
 }
 
 // beginReconnectEpoch starts a new transport generation after the SDK

@@ -564,12 +564,15 @@ func (s *HubServer) handleStreamUpgrade(w http.ResponseWriter, r *http.Request) 
 	base := newGorillaOutboundConn(conn)
 	wsConn := OutboundSocket(base)
 	var reliableSocket *reliableOutboundSocket
+	// The epoch is opaque and process-scoped; a degraded upstream yields 0 but the
+	// value is still unique per hub process. Both values also feed the capability
+	// frame, which is sent after registration.
+	var upstreamEpoch int64
+	var recoveryState string
 	if reliableRequested {
-		// The epoch is opaque and process-scoped; a degraded upstream yields 0 but
-		// the value is still unique per hub process.
-		var upstreamEpoch int64
 		if meta, metaErr := s.gateway.GetMeta(r.Context()); metaErr == nil {
 			upstreamEpoch = meta.Epoch
+			recoveryState = meta.RecoveryState
 		}
 		connectionID, connErr := NewConnectionID()
 		if connErr != nil {
@@ -596,7 +599,7 @@ func (s *HubServer) handleStreamUpgrade(w http.ResponseWriter, r *http.Request) 
 	if reliableSocket != nil {
 		// Capabilities is the mandatory first frame, so it is sent before any
 		// subscription traffic can enqueue behind it and it receives sequence 1.
-		if err := reliableSocket.SendCapabilities(session.ID, s.gateway.Subscriptions.MaxSubscriptions()); err != nil {
+		if err := reliableSocket.SendCapabilities(session.ID, s.gateway.Subscriptions.MaxSubscriptions(), recoveryState, upstreamEpoch); err != nil {
 			_ = wsConn.Close(1011, "capabilities unavailable")
 			s.gateway.Subscriptions.RemoveClient(session)
 			return

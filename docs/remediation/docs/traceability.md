@@ -54,8 +54,8 @@
 | J19 | `TestPressureHistoryBurstStaysWithinBudget`、`TestPressureHistoryBurstKeepsLiveTrafficServed`、`TestControlAdmissionWithHistorySlotSaturated`、`TestRateLimiterRecordsDispatchWaitPerClass` | 部分（Mock 基线已跑并记录；冻结生产 p95/p99 门限仍需双方确认） |
 | J20 | `TestPriorityRateLimiterQueueOverflowAnd301606Backoff`、`TestReservedControlStillHonorsBackoff`、`TestHistoryWireCommandsUseSeparateBudget`、`TestHealthDeclaresHistoryGuardIsProcessLocal` | 部分（重启后 guard BLOCKED） |
 | J21 | T13 组 | 本地完成 |
-| J22 | `TestReliableCapabilitiesIsFirstFrame`、`TestReliableEpochChangeSendsGapThenCloses`、`TestUnsupportedStreamProtocolRejected`、`TestUnsupportedContractsFailClosed` | 部分（能力协商、未实现能力不声明、epoch 变化 gap+关旧连接、未知协议 fail closed 已落地；缺能力的下游 fail-closed 行为属 MDS 侧） |
-| J23 | `TestReliableSequenceIsContiguous`、`TestReliablePongDoesNotConsumeSequence`、`TestReliableSequenceExhaustionClosesSocket`、`TestReliableSnapshotCarriesWatermarkAndRowFinality` | 部分（连续序号、keepalive 不占号、耗尽即关闭、watermark 即自身序号、跨 epoch 关连接已落地；同 seq 不同 payload 的**下游**判定属 MDS） |
+| J22 | `TestReliableCapabilitiesIsFirstFrame`、`TestReliableSubscriptionRecoveredFrame`、`TestReliableEpochChangeSendsGapThenCloses`、`TestUnsupportedStreamProtocolRejected` | 部分（能力协商含恢复态、未实现能力不声明、READY 恢复帧、epoch 变化 gap+关旧连接已落地；缺能力的下游 fail-closed 行为属 MDS 侧） |
+| J23 | 上述 reliable 组 + `TestReliableInvalidationGapCarriesRange`、`TestLegacyInvalidationKeepsErrorFrame` | 部分（连续序号、keepalive 不占号、耗尽即关闭、watermark 即自身序号、跨 epoch 关连接、gap 区间可定界已落地；同 seq 不同 payload 的下游判定属 MDS） |
 | J24 | — | BLOCKED（MDS 侧） |
 
 ## 3. 汇总

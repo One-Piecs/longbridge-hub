@@ -249,12 +249,13 @@ func NewSubscriptionHub(opts SubscriptionHubOptions) *SubscriptionHub {
 		liveBrokers:          make(map[string]NormalizedBrokers),
 	}
 	h.upstream.SetListeners(UpstreamListeners{
-		OnQuote:       h.handleQuotePush,
-		OnCandlestick: h.handleCandlestickPush,
-		OnDepth:       h.handleDepthPush,
-		OnTrades:      h.handleTradesPush,
-		OnBrokers:     h.handleBrokersPush,
-		OnEpochChange: h.handleTransportEpochChange,
+		OnQuote:         h.handleQuotePush,
+		OnCandlestick:   h.handleCandlestickPush,
+		OnDepth:         h.handleDepthPush,
+		OnTrades:        h.handleTradesPush,
+		OnBrokers:       h.handleBrokersPush,
+		OnEpochChange:   h.handleTransportEpochChange,
+		OnRecoveryState: h.handleRecoveryStateChange,
 	})
 	go h.runQuoteRefresh()
 	return h
@@ -1521,9 +1522,45 @@ func mergeSessionPrevClose(current, snapshot *NormalizedPrePostQuote) *Normalize
 	return &copy
 }
 
+// uncertainTarget is one client that must be told a series became untrustworthy,
+// tagged with the protocol it speaks so the notice uses the right shape.
+type uncertainTarget struct {
+	ws       OutboundSocket
+	reliable bool
+}
+
+// notifyCandleUncertain sends the protocol-appropriate reconciliation notice: a
+// reliable client gets a gap frame with the affected symbols and, when the hub can
+// bound it, the half-open UTC interval; a legacy client keeps the error frame.
+func (h *SubscriptionHub) notifyCandleUncertain(targets []uncertainTarget, symbol string, gap *CandleGap, legacyCode, legacyMessage string) {
+	for _, target := range targets {
+		if target.reliable {
+			frame := map[string]any{
+				"type":            "gap",
+				"reason":          "candlestick_ambiguous",
+				"affectedSymbols": []string{symbol},
+				"rangeKnown":      false,
+				"start":           nil,
+				"end":             nil,
+			}
+			if gap != nil {
+				frame["reason"] = gap.Reason
+				if gap.From != 0 && gap.To != 0 {
+					frame["rangeKnown"] = true
+					frame["start"] = unixToISOUTC(gap.From)
+					frame["end"] = unixToISOUTC(gap.To)
+				}
+			}
+			h.sendJSON(target.ws, frame)
+			continue
+		}
+		h.sendError(target.ws, legacyCode, legacyMessage)
+	}
+}
+
 // markCandleUncertainLocked stops trusting a series and returns the clients that
 // still need to be told to reconcile. The caller must hold h.mu.
-func (h *SubscriptionHub) markCandleUncertainLocked(key string) []OutboundSocket {
+func (h *SubscriptionHub) markCandleUncertainLocked(key string) []uncertainTarget {
 	sub := h.candleSubs[key]
 	if sub == nil {
 		return nil
@@ -1541,16 +1578,18 @@ func (h *SubscriptionHub) markCandleUncertainLocked(key string) []OutboundSocket
 		return nil
 	}
 	sub.ambiguousNotified = true
-	return h.matchingClientsLocked(func(c *ClientSession) bool {
-		if _, ok := c.candleKeys[key]; !ok {
-			return false
+	targets := make([]uncertainTarget, 0, len(h.clients))
+	for client := range h.clients {
+		if _, ok := client.candleKeys[key]; !ok {
+			continue
 		}
-		if pending := c.candlePending[key]; pending != nil {
+		if pending := client.candlePending[key]; pending != nil {
 			pending.ambiguous = true
-			return false
+			continue
 		}
-		return true
-	})
+		targets = append(targets, uncertainTarget{ws: client.WS, reliable: client.Reliable})
+	}
+	return targets
 }
 
 func (h *SubscriptionHub) handleCandlestickPush(event NormalizedPushCandlestick) {
@@ -1560,9 +1599,7 @@ func (h *SubscriptionHub) handleCandlestickPush(event NormalizedPushCandlestick)
 	if event.Candlestick.Ambiguous {
 		targets := h.markCandleUncertainLocked(key)
 		h.mu.Unlock()
-		for _, ws := range targets {
-			h.sendError(ws, "CANDLE_AMBIGUOUS", "Candlestick requires historical reconciliation")
-		}
+		h.notifyCandleUncertain(targets, event.Symbol, event.Gap, "CANDLE_AMBIGUOUS", "Candlestick requires historical reconciliation")
 		return
 	}
 	// The live cache is the shared truth for already-subscribed clients: an older
@@ -1579,9 +1616,7 @@ func (h *SubscriptionHub) handleCandlestickPush(event NormalizedPushCandlestick)
 			h.candleMergeConflicts++
 			targets := h.markCandleUncertainLocked(key)
 			h.mu.Unlock()
-			for _, ws := range targets {
-				h.sendError(ws, "CANDLE_AMBIGUOUS", "Two states claim the same candlestick revision; historical reconciliation required")
-			}
+			h.notifyCandleUncertain(targets, event.Symbol, nil, "CANDLE_AMBIGUOUS", "Two states claim the same candlestick revision; historical reconciliation required")
 			return
 		}
 	}
@@ -1807,6 +1842,39 @@ func (h *SubscriptionHub) handleBrokersPush(event NormalizedBrokers) {
 // transport generation and tells every client that it must resync. Without a
 // verified upstream sequence the hub cannot bound the lost interval, so all live
 // caches are discarded instead of silently mixing generations.
+// handleRecoveryStateChange tells reliable clients when transport recovery
+// actually completed. READY is only transport normal: MDS still reconciles
+// history, so the frame carries the symbols whose live tails were rebuilt.
+func (h *SubscriptionHub) handleRecoveryStateChange(state string) {
+	if state != RecoveryStateReady {
+		return
+	}
+	h.mu.Lock()
+	symbols := make([]string, 0, len(h.liveCandles))
+	for key := range h.liveCandles {
+		symbols = append(symbols, key)
+	}
+	targets := make([]OutboundSocket, 0, len(h.clients))
+	for client := range h.clients {
+		if client.Reliable {
+			targets = append(targets, client.WS)
+		}
+	}
+	h.mu.Unlock()
+	if len(targets) == 0 {
+		return
+	}
+	slices.Sort(symbols)
+	frame := map[string]any{
+		"type":          "subscription_recovered",
+		"recoveryState": state,
+		"symbols":       symbols,
+	}
+	for _, ws := range targets {
+		h.sendJSON(ws, frame)
+	}
+}
+
 func (h *SubscriptionHub) handleTransportEpochChange(epoch int64) {
 	h.quoteBroadcastMu.Lock()
 	defer h.quoteBroadcastMu.Unlock()

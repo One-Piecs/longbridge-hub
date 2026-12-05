@@ -400,6 +400,9 @@ type UpstreamListeners struct {
 	// OnEpochChange reports a new transport generation after a reconnect. State
 	// derived from the previous generation is not reusable and must be dropped.
 	OnEpochChange func(epoch int64)
+	// OnRecoveryState reports a recovery-state transition so reliable clients can
+	// be told when transport recovery actually completed.
+	OnRecoveryState func(state string)
 }
 
 // UpstreamQuoteClient abstracts Longbridge OpenAPI read-only quote calls.

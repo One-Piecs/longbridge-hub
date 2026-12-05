@@ -179,4 +179,11 @@
   - **epoch 变化关旧连接**：可靠客户端先收到可靠形状 gap（`reason=transport_epoch_changed`、`affectedSymbols=[]`、`rangeKnown=false`、`start/end=null`），再由新增的 `CloseAfterFlush`（写队列排空后关闭）以 1011 断开，避免把两个世代拼在同一个序号 scope 里；legacy 仍收 `code=TRANSPORT_EPOCH_CHANGED` 且保持连接（`TestReliableEpochChangeSendsGapThenCloses`、`TestLegacyEpochChangeKeepsLegacyGap`）。
   - features 加入 `epoch`（现在确实强制）；`snapshot_watermark`、`recovery_state` 仍不声明，测试继续断言其缺席。
   - 仍未做：`recovery_state` 帧（`upstream_reconnected`/`subscription_recovered` 携带恢复态）、gap 帧 `start/end` 的精确边界（应按受影响区间而非 null）、下游同 seq 不同 payload 的判定（MDS 侧）。
-- 本轮复验：`make verify` exit 0（含新增 4 个 Stage 2 用例）。
+- 本轮复验：`make verify` exit 0（含新增 4 个 Stage 2 用例）。- **reliable-v1 Stage 3 落地**：
+  - 能力帧补充 `recoveryState` 与 `upstreamEpoch`（握手即可知道当前恢复态与世代，不必等第一条 gap）。
+  - 恢复完成广播：上游 `setRecoveryState` 在**状态真正变化**时通知 listener；hub 仅在 `READY` 时向可靠连接发 `subscription_recovered`（带 `recoveryState` 与当前 live 蜡烛序列键），非 READY 转换不发帧（`TestReliableSubscriptionRecoveredFrame`）。
+  - **失效通知按协议分流**：可靠客户端收到 `gap`（`reason` = 失效原因、`affectedSymbols` 精确到标的、边界可证时 `rangeKnown=true` 且 `start/end` 为 UTC 半开区间 RFC3339，不可证仍为 `null`），legacy 继续收 `CANDLE_AMBIGUOUS`（`TestReliableInvalidationGapCarriesRange`、`TestLegacyInvalidationKeepsErrorFrame`）。实现上把 `markCandleUncertainLocked` 的返回改为带协议标记的 target，两条失效路径（上游歧义、同 revision 矛盾）共用同一分发。
+  - features 加入 `snapshot_watermark`、`recovery_state`；`reliableUnimplementedFeatures` 现为空但机制与断言保留，防止将来未实现能力被提前声明。
+  - 过程记录：`make verify` 又抓到我漏掉的 gofmt（`subscription_hub.go` listener 对齐），修好后才算通过。
+  - 仍未做：gap 的 `start/end` 在“只知道发现时刻”场景下仍按 `null` 发；可靠行包装的 MDS 侧契约冻结；供应商世代标识。
+- 本轮复验：`make verify` exit 0。

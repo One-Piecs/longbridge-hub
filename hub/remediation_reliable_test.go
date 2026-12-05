@@ -73,19 +73,26 @@ func TestReliableCapabilitiesIsFirstFrame(t *testing.T) {
 	if msg["type"] != "capabilities" {
 		t.Fatalf("first frame = %v, want capabilities", msg["type"])
 	}
+	assertCapabilityFrame(t, msg)
+}
+
+// assertCapabilityFrame pins the mandatory capability contents, including that the
+// feature list is exactly what the hub serves.
+func assertCapabilityFrame(t *testing.T, msg map[string]any) {
+	t.Helper()
 	if got := frameSequence(t, msg); got != 1 {
 		t.Fatalf("capabilities sequence = %d, want 1", got)
 	}
-	if msg["protocol"] != ReliableProtocolVersion {
-		t.Fatalf("protocol = %v", msg["protocol"])
+	if msg["protocol"] != ReliableProtocolVersion || msg["sequenceScope"] != "connection" {
+		t.Fatalf("protocol/scope = %v/%v", msg["protocol"], msg["sequenceScope"])
 	}
-	if msg["sequenceScope"] != "connection" {
-		t.Fatalf("sequenceScope = %v, want connection", msg["sequenceScope"])
-	}
-	for _, field := range []string{"connectionId", "streamEpoch", "hubCommit"} {
+	for _, field := range []string{"connectionId", "streamEpoch", "hubCommit", "recoveryState"} {
 		if value, _ := msg[field].(string); value == "" {
 			t.Fatalf("capabilities.%s is empty", field)
 		}
+	}
+	if epoch, ok := msg["upstreamEpoch"].(float64); !ok || epoch != 7 {
+		t.Fatalf("capabilities.upstreamEpoch = %v, want the upstream epoch 7", msg["upstreamEpoch"])
 	}
 	if _, ok := msg["clientId"].(float64); !ok {
 		t.Fatalf("capabilities.clientId = %v", msg["clientId"])
@@ -93,7 +100,13 @@ func TestReliableCapabilitiesIsFirstFrame(t *testing.T) {
 	if _, ok := msg["maxSubscriptions"].(float64); !ok {
 		t.Fatalf("capabilities.maxSubscriptions = %v", msg["maxSubscriptions"])
 	}
+	assertAdvertisedFeatures(t, msg)
+}
 
+// assertAdvertisedFeatures requires the advertised set to be exactly the served
+// set: nothing missing, nothing extra, nothing still unimplemented.
+func assertAdvertisedFeatures(t *testing.T, msg map[string]any) {
+	t.Helper()
 	features, _ := msg["features"].([]any)
 	advertised := make(map[string]bool, len(features))
 	for _, feature := range features {
@@ -105,8 +118,9 @@ func TestReliableCapabilitiesIsFirstFrame(t *testing.T) {
 			t.Fatalf("feature %q missing from %v", want, features)
 		}
 	}
-	// Claiming a feature that is not served would tell a collector it can rely on
-	// frames the hub never sends.
+	if len(advertised) != len(reliableFeatures) {
+		t.Fatalf("advertised %v, want exactly %v", features, reliableFeatures)
+	}
 	for _, notYet := range reliableUnimplementedFeatures {
 		if advertised[notYet] {
 			t.Fatalf("unimplemented feature %q was advertised", notYet)
@@ -400,5 +414,110 @@ func TestLegacySnapshotKeepsBareRows(t *testing.T) {
 	}
 	if bare, ok := rows[0].(map[string]any); !ok || bare["time"] == nil {
 		t.Fatalf("legacy row is not a bare candlestick: %+v", rows[0])
+	}
+}
+
+// PROTOCOL §4: transport recovery completion is a frame, not an inference. READY
+// means transport normal only; the frame names the symbols whose tails were rebuilt.
+func TestReliableSubscriptionRecoveredFrame(t *testing.T) {
+	mock, url := startStreamServer(t)
+	conn := dialStream(t, url+"?protocol=reliable-v1", "secret-hub-token")
+	_ = frameSequence(t, readStreamFrame(t, conn))
+	if err := conn.WriteJSON(map[string]any{"action": "subscribe_candlesticks", "symbol": "SOXL.US", "period": "1m", "session": "all"}); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	for range 2 {
+		readStreamFrame(t, conn)
+	}
+
+	// A non-READY transition must not produce a recovery frame.
+	mock.getListeners().OnRecoveryState(RecoveryStateDegraded)
+
+	mock.getListeners().OnRecoveryState(RecoveryStateReady)
+	recovered := readStreamFrame(t, conn)
+	if recovered["type"] != "subscription_recovered" {
+		t.Fatalf("frame after READY = %v, want subscription_recovered", recovered["type"])
+	}
+	if state, _ := recovered["recoveryState"].(string); state != RecoveryStateReady {
+		t.Fatalf("recoveryState = %v, want READY", recovered["recoveryState"])
+	}
+	symbols, _ := recovered["symbols"].([]any)
+	if len(symbols) == 0 {
+		t.Fatalf("subscription_recovered carries no symbols: %+v", recovered)
+	}
+	frameSequence(t, recovered)
+}
+
+// PROTOCOL §4: an invalidation reaches a reliable client as a gap with the affected
+// symbols and, when the hub can bound it, the half-open UTC interval.
+func TestReliableInvalidationGapCarriesRange(t *testing.T) {
+	mock, url := startStreamServer(t)
+	conn := dialStream(t, url+"?protocol=reliable-v1", "secret-hub-token")
+	_ = frameSequence(t, readStreamFrame(t, conn))
+	if err := conn.WriteJSON(map[string]any{"action": "subscribe_candlesticks", "symbol": "SOXL.US", "period": "1m", "session": "all"}); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	for range 2 {
+		readStreamFrame(t, conn)
+	}
+
+	from, to := int64(1796394600), int64(1796395200)
+	mock.getListeners().OnCandlestick(NormalizedPushCandlestick{
+		Symbol: "SOXL.US", Period: Period1m,
+		Candlestick: NormalizedCandlestick{Ambiguous: true, Quality: CandleQualityProvisional},
+		Gap:         &CandleGap{From: from, To: to, Reason: "calendar:stale"},
+	})
+
+	msg := readStreamFrame(t, conn)
+	if msg["type"] == "error" {
+		t.Fatalf("reliable client got a legacy error frame instead of a gap: %+v", msg)
+	}
+	if msg["type"] != "gap" {
+		t.Fatalf("frame = %v, want gap", msg["type"])
+	}
+	if reason, _ := msg["reason"].(string); reason != "calendar:stale" {
+		t.Fatalf("gap reason = %v", msg["reason"])
+	}
+	symbols, _ := msg["affectedSymbols"].([]any)
+	if len(symbols) != 1 || symbols[0] != "SOXL.US" {
+		t.Fatalf("affectedSymbols = %v", msg["affectedSymbols"])
+	}
+	if known, _ := msg["rangeKnown"].(bool); !known {
+		t.Fatalf("gap did not report a known range: %+v", msg)
+	}
+	if start, _ := msg["start"].(string); start != unixToISOUTC(from) {
+		t.Fatalf("gap start = %v, want %s", msg["start"], unixToISOUTC(from))
+	}
+	if end, _ := msg["end"].(string); end != unixToISOUTC(to) {
+		t.Fatalf("gap end = %v, want %s", msg["end"], unixToISOUTC(to))
+	}
+}
+
+// Legacy clients keep the error frame; the reliable gap shape is not their contract.
+func TestLegacyInvalidationKeepsErrorFrame(t *testing.T) {
+	mock, url := startStreamServer(t)
+	conn := dialStream(t, url, "secret-hub-token")
+	if msg := readStreamFrame(t, conn); msg["type"] != "welcome" {
+		t.Fatalf("first frame = %v", msg["type"])
+	}
+	if err := conn.WriteJSON(map[string]any{"action": "subscribe_candlesticks", "symbol": "SOXL.US", "period": "1m", "session": "all"}); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	for range 2 {
+		readStreamFrame(t, conn)
+	}
+
+	mock.getListeners().OnCandlestick(NormalizedPushCandlestick{
+		Symbol: "SOXL.US", Period: Period1m,
+		Candlestick: NormalizedCandlestick{Ambiguous: true, Quality: CandleQualityProvisional},
+		Gap:         &CandleGap{From: 1796394600, To: 1796395200, Reason: "calendar:stale"},
+	})
+
+	msg := readStreamFrame(t, conn)
+	if msg["type"] != "error" || msg["code"] != "CANDLE_AMBIGUOUS" {
+		t.Fatalf("legacy frame = %+v, want a CANDLE_AMBIGUOUS error", msg)
+	}
+	if _, present := msg["affectedSymbols"]; present {
+		t.Fatalf("legacy error gained reliable fields: %+v", msg)
 	}
 }

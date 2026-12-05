@@ -48,15 +48,17 @@ var reliableFeatures = []string{
 	"observed_at",
 	"gap",
 	"session_filter",
+	"snapshot_watermark",
+	"recovery_state",
 }
 
 // reliableUnimplementedFeatures are the draft features that are deliberately not
 // advertised yet. The list exists so tests can assert they stay out of the
 // capability frame until they are real.
-var reliableUnimplementedFeatures = []string{
-	"snapshot_watermark",
-	"recovery_state",
-}
+// reliableUnimplementedFeatures lists draft capabilities this hub still does not
+// serve. It is empty now; the mechanism and its test stay so a future feature
+// cannot be advertised before it exists.
+var reliableUnimplementedFeatures = []string{}
 
 // errReliableSequenceExhausted is returned instead of wrapping the sequence
 // counter: a client that sees the number go backwards would silently accept
@@ -256,8 +258,13 @@ func stampReliableEnvelope(frame map[string]json.RawMessage, connectionID, strea
 
 // SendCapabilities emits the mandatory first frame. It goes through SendClass,
 // so it is the frame that receives sequence 1.
-func (r *reliableOutboundSocket) SendCapabilities(clientID int64, maxSubscriptions int) error {
+func (r *reliableOutboundSocket) SendCapabilities(clientID int64, maxSubscriptions int, recoveryState string, upstreamEpoch int64) error {
+	if recoveryState == "" {
+		recoveryState = "UNKNOWN"
+	}
 	frame := map[string]any{
+		"recoveryState":     recoveryState,
+		"upstreamEpoch":     upstreamEpoch,
 		"type":              "capabilities",
 		"protocol":          ReliableProtocolVersion,
 		"hubCommit":         BuildCommit,
