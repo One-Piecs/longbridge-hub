@@ -155,4 +155,5 @@
   - **错误映射缺陷（已修）**：上游 301600 `too many query days` 被映射为 404 `SYMBOL_NOT_FOUND`，把调用方引向错误的排查方向。现为 400 `UPSTREAM_INVALID_REQUEST` 且保留 `upstreamCode`，301603 仍 404；`TestUpstreamTooManyQueryDaysIsNotASymbolError` 覆盖，修复后实跑全年/91/61/46 天均 400。
   - **真实日历数据**：11 月 `tradingDays` 19 天（不含感恩节、不含半日市），`halfTradingDays=[2026-11-27]`；可接受查询跨度 41–45 天之间（40 天可、46 天不可）。
   - **真实实时链路**：收盘后订阅只出现 `welcome`/`ack`/`candlesticks_snapshot`；ack 同时给出 `requestedSession`/`effectiveSession`；1000 行种子跨 `2026-12-02T17:20Z→2026-12-04T20:59Z`，行内无 `quality`/`revision`/`observedAt`（未知最终性只能预热），无虚假 tick。
+- **上游探测第三批（HK/CN 会话表）**：证据见 `upstream-probe-2026-12-05.md` P14/P15。HK 正常日 **331 行**（午休 3660s 断裂 + 收盘竞价 1 根）、CN 正常日 **241 行**（午休 5460s 断裂 + 收盘竞价 1 根）、HK 半日市 `2026-02-16` **151 行**（09:30–12:00，全部 60s）。三者与 `schedHK`/`schedCN` 的午休与 10 分钟收盘竞价 timeout 完全吻合；HK 半日市同样只出现在 `halfTradingDays`，印证了上一批的半日市并集修复对 HK 同样必要。
 - 本轮复验（真实上游已参与；单元/集成无外网依赖）：完整普通测试 293 项通过；`go test -race ./...` 293 项通过；`go vet ./...` exit 0；`gofmt -l hub/` 为空；`git diff --check` 干净；CGO=0 五目标构建全部 exit 0。

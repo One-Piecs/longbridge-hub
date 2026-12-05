@@ -49,8 +49,8 @@
 | J14 | `TestBootstrapOverlapDoesNotSumVolume`、`TestBootstrapDistinctIdentitiesKeepOwnVolume`、`TestCandleBootstrapRejectsUncertainSnapshot` | 部分（新 barrier 恢复 BLOCKED） |
 | J15 | 真实探测 P4/P5/P8/P11 + `TestStrictHistoryMode*`、`TestLoadConfigHistoryCursorContract` | 部分（时区/边界已实测并可声明、strict 已实跑；重复页/重叠页保证仍 BLOCKED） |
 | J16 | `TestUnsupportedContractsFailClosed`、`TestStrictHistoryModeStaysClosedWithoutProbedDeclaration`、`TestStrictHistoryModeRejectsAmbiguousParameters`、`TestHistoryPageMetadataIsSelfConsistent` | 本地完成 |
-| J17 | `TestExpiredCalendarBlocksConfirmation`、`TestFailedCalendarRefreshIsThrottled`、`TestCalendarCoverageExpiryAndMarketDates` | 本地完成 |
-| J18 | `TestOvernightTradeIsIsolatedAsUnknownSession`、`TestFinalizeDueShortTailAndLunchBreak`、`TestUnpricedBucketIsPublishedAsAmbiguousWhenItEnds`、`TestUnknownTradeSessionIsNotPublishedAsIntraday` | 部分（夜盘业务日契约 BLOCKED） |
+| J17 | `TestExpiredCalendarBlocksConfirmation`、`TestFailedCalendarRefreshIsThrottled`、`TestCalendarCoverageExpiryAndMarketDates`、真实日历形状（P12/P14） | 本地完成 |
+| J18 | `TestOvernightTradeIsIsolatedAsUnknownSession`、`TestFinalizeDueShortTailAndLunchBreak`、`TestHalfTradingDayCountsAsTradingDay`、`TestUnpricedBucketIsPublishedAsAmbiguousWhenItEnds`、真实 HK/CN 行数（P14/P15） | 部分（夜盘业务日契约 BLOCKED；午休/半日/收盘竞价已用真实数据印证） |
 | J19 | `TestHistoryConcurrencyDefaultsToOne`、`TestControlAdmissionWithHistorySlotSaturated`、`TestRateLimiterRecordsDispatchWaitPerClass` | 部分（20 并发压力基线 NOT RUN） |
 | J20 | `TestPriorityRateLimiterQueueOverflowAnd301606Backoff`、`TestReservedControlStillHonorsBackoff`、`TestHistoryWireCommandsUseSeparateBudget`、`TestHealthDeclaresHistoryGuardIsProcessLocal` | 部分（重启后 guard BLOCKED） |
 | J21 | T13 组 | 本地完成 |
