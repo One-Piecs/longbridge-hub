@@ -117,3 +117,10 @@
   - **H14 调度等待时间**：此前只有队列长度，没有“低优先级被延期多久”。现在 `queuedTask` 记录准入时间，`pumpLocked` 在派发时按派发优先级累计 `highWaitMsTotal/highWaitMsMax/lowWaitMsTotal/lowWaitMsMax`（health.rateLimiter 自动可见）；被提升的低优先级任务计入它实际运行的类别。`TestRateLimiterRecordsDispatchWaitPerClass` 用假时钟验证高/低两类分别计量（低 300ms、高 200ms），且持有者自身等待为 0。
   - 说明：前两项在当前实现上直接通过，属 J17/J18 的回归证据而非新增修复；H11 仍需供应商日历完整性与夜盘契约、H14 仍需真实配额数值与 T12/T14 压力基线，两项都不标完成。
 - 本轮复验（临时 protobuf v1.36.12、GOPROXY=off、无真实上游）：完整普通测试 267 项通过；`go test -race ./...` 267 项通过；`go vet ./...` exit 0；`gofmt -l hub/` 为空；`git diff --check` 干净；CGO=0 五目标构建全部 exit 0。
+- 批量推进（H12/H14 历史并发上限）：
+  - **真实缺口**：DESIGN §6 / `remediation.example.yaml` 要求 `history.max_concurrent=1`，但实现里历史任务和历史命令共用一个全局并发池——20 个历史客户端可以占满 `MaxConcurrent`，实时订阅与刷新只能排队。此前只有 wire 令牌按命令组隔离，**并发槽没有隔离**。
+  - 现 `RateLimiterOptions.HistoryConcurrency`（默认 1）单独限制历史类任务的在途数：`isHistoryTask` 按 label 判定（`history_candlesticks`，含子串），`nextTaskLocked` 只取“当前可准入”的任务，因此被并发上限挡住的历史任务不会 head-block 后面的实时任务；排队顺序其余部分保持 FIFO。历史任务完成时释放名额（`runTask` 递减）。`RateLimiterStats` 新增 `historyInFlight`/`historyConcurrency`，health.rateLimiter 自动可见。
+  - 配置落地：`LB_HUB_HISTORY_CONCURRENCY`（1–10，默认 1）→ `HubConfig.HistoryConcurrency` → gateway 构造 limiter，与 `remediation.example.yaml` 的 `history.max_concurrent` 对齐。
+  - 覆盖：`TestHistoryConcurrencyDefaultsToOne`（4 个历史任务在途仅 1，同时实时请求不被饿死）、`TestHistoryCapDoesNotHeadBlockQueue`（被上限挡住的历史任务不阻塞同队列后面的实时任务）、`TestHistoryConcurrencyOverride`（提升到 2 生效）、`TestLoadConfigHistoryConcurrency`（默认/覆盖/越界拒绝）。
+  - 仍未完成：真实供应商历史额度数值、控制面保留值与真实配额的关系、T12/T14 生产压力基线；H12/H14 不标完成。
+- 本轮复验（临时 protobuf v1.36.12、GOPROXY=off、无真实上游）：完整普通测试 271 项通过；`go test -race ./...` 271 项通过；`go vet ./...` exit 0；`gofmt -l hub/` 为空；`git diff --check` 干净；CGO=0 五目标构建全部 exit 0。

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -21,7 +22,11 @@ type RateLimiterOptions struct {
 	// probed; the isolation itself does not depend on the exact numbers.
 	HistoryRatePerSec float64
 	HistoryBurst      int
-	Now               func() time.Time
+	// HistoryConcurrency caps how many history tasks may hold a wire slot at
+	// once (DESIGN §6: history worker defaults to 1). It keeps a history burst
+	// from occupying every slot that live subscriptions need.
+	HistoryConcurrency int
+	Now                func() time.Time
 }
 
 type RateLimiterStats struct {
@@ -34,6 +39,8 @@ type RateLimiterStats struct {
 	HistoryWireTokensUsed int64 `json:"historyWireTokensUsed"`
 	ControlWireTokensUsed int64 `json:"controlWireTokensUsed"`
 	BackoffUntil          int64 `json:"backoffUntil"`
+	HistoryInFlight       int   `json:"historyInFlight,omitzero"`
+	HistoryConcurrency    int   `json:"historyConcurrency,omitzero"`
 	// Wait time is measured from admission to dispatch, so a deferred low
 	// priority task is visible as a number instead of an unverifiable claim.
 	HighWaitMsTotal int64 `json:"highWaitMsTotal,omitzero"`
@@ -61,15 +68,16 @@ type taskResult struct {
 // PriorityRateLimiter combines a priority queue (high before low), concurrency limit,
 // fractional token bucket, and adaptive exponential backoff on upstream 301606.
 type PriorityRateLimiter struct {
-	mu                sync.Mutex
-	ratePerSec        float64
-	burst             float64
-	historyRatePerSec float64
-	historyBurst      float64
-	maxConcurrent     int
-	maxQueueSize      int
-	controlReserve    int
-	now               func() time.Time
+	mu                 sync.Mutex
+	ratePerSec         float64
+	burst              float64
+	historyRatePerSec  float64
+	historyBurst       float64
+	maxConcurrent      int
+	maxQueueSize       int
+	controlReserve     int
+	historyConcurrency int
+	now                func() time.Time
 
 	tokens                float64
 	lastRefill            time.Time
@@ -85,6 +93,7 @@ type PriorityRateLimiter struct {
 	controlWireTokensUsed int64
 	consecutiveRateLimits int
 	backoffUntil          time.Time
+	historyInFlight       int
 
 	highQueue  []*queuedTask
 	lowQueue   []*queuedTask
@@ -135,6 +144,12 @@ func NewPriorityRateLimiter(opts RateLimiterOptions) *PriorityRateLimiter {
 		maxConcurrent:     maxConc,
 		maxQueueSize:      maxQ,
 		controlReserve:    min(8, max(1, maxQ/10)),
+		historyConcurrency: func() int {
+			if opts.HistoryConcurrency > 0 {
+				return opts.HistoryConcurrency
+			}
+			return 1
+		}(),
 		now:               nowFn,
 		tokens:            float64(burst),
 		lastRefill:        nowFn(),
@@ -230,6 +245,12 @@ func (l *PriorityRateLimiter) do(ctx context.Context, priority Priority, label s
 
 func isControlTask(label string) bool {
 	return strings.HasPrefix(label, "ws.subscribe") || strings.HasPrefix(label, "ws.unsubscribe") || strings.HasPrefix(label, "ws.rollback") || strings.HasPrefix(label, "ws.control_")
+}
+
+// isHistoryTask covers the labels history commands are scheduled under, so the
+// per-class concurrency cap cannot be bypassed by a new call site.
+func isHistoryTask(label string) bool {
+	return strings.Contains(label, "history")
 }
 
 func (l *PriorityRateLimiter) promoteQueued(task *queuedTask) {
@@ -393,6 +414,8 @@ func (l *PriorityRateLimiter) Stats() RateLimiterStats {
 		HistoryWireTokensUsed: l.historyWireTokensUsed,
 		ControlWireTokensUsed: l.controlWireTokensUsed,
 		BackoffUntil:          backoffMs,
+		HistoryInFlight:       l.historyInFlight,
+		HistoryConcurrency:    l.historyConcurrency,
 		HighWaitMsTotal:       l.highWaitMsTotal,
 		HighWaitMsMax:         l.highWaitMsMax,
 		LowWaitMsTotal:        l.lowWaitMsTotal,
@@ -463,23 +486,49 @@ func (l *PriorityRateLimiter) refillTokensLocked(now time.Time) {
 
 func (l *PriorityRateLimiter) nextTaskLocked() *queuedTask {
 	const maxHighStreak = 8
-	if len(l.highQueue) > 0 && (len(l.lowQueue) == 0 || l.highStreak < maxHighStreak) {
-		task := l.highQueue[0]
-		copy(l.highQueue, l.highQueue[1:])
-		l.highQueue[len(l.highQueue)-1] = nil
-		l.highQueue = l.highQueue[:len(l.highQueue)-1]
-		l.highStreak = min(maxHighStreak, l.highStreak+1)
-		return task
+	preferHigh := len(l.highQueue) > 0 && (len(l.lowQueue) == 0 || l.highStreak < maxHighStreak)
+	if preferHigh {
+		if next, task := takeAdmissibleTask(l.highQueue, l.admissibleLocked); task != nil {
+			l.highQueue = next
+			l.highStreak = min(maxHighStreak, l.highStreak+1)
+			return task
+		}
 	}
-	if len(l.lowQueue) > 0 {
-		task := l.lowQueue[0]
-		copy(l.lowQueue, l.lowQueue[1:])
-		l.lowQueue[len(l.lowQueue)-1] = nil
-		l.lowQueue = l.lowQueue[:len(l.lowQueue)-1]
+	if next, task := takeAdmissibleTask(l.lowQueue, l.admissibleLocked); task != nil {
+		l.lowQueue = next
 		l.highStreak = 0
 		return task
 	}
+	// A history task blocked by its own concurrency cap must not stop an
+	// admissible task behind it in the high queue from running.
+	if !preferHigh {
+		if next, task := takeAdmissibleTask(l.highQueue, l.admissibleLocked); task != nil {
+			l.highQueue = next
+			l.highStreak = min(maxHighStreak, l.highStreak+1)
+			return task
+		}
+	}
 	return nil
+}
+
+// admissibleLocked reports whether a queued task may hold a wire slot now.
+func (l *PriorityRateLimiter) admissibleLocked(task *queuedTask) bool {
+	if !isHistoryTask(task.label) {
+		return true
+	}
+	return l.historyInFlight < l.historyConcurrency
+}
+
+// takeAdmissibleTask removes and returns the first task in queue order that is
+// admissible, preserving relative order for everything else.
+func takeAdmissibleTask(queue []*queuedTask, admissible func(*queuedTask) bool) ([]*queuedTask, *queuedTask) {
+	for i, task := range queue {
+		if !admissible(task) {
+			continue
+		}
+		return slices.Delete(queue, i, i+1), task
+	}
+	return queue, nil
 }
 
 func (l *PriorityRateLimiter) schedulePumpLocked(wait time.Duration) {
@@ -527,6 +576,9 @@ func (l *PriorityRateLimiter) pumpLocked() {
 		l.inFlight++
 		l.totalExecuted++
 		l.recordWaitLocked(task, now)
+		if isHistoryTask(task.label) {
+			l.historyInFlight++
+		}
 
 		go l.runTask(task)
 	}
@@ -547,6 +599,9 @@ func (l *PriorityRateLimiter) runTask(task *queuedTask) {
 
 	l.mu.Lock()
 	l.inFlight--
+	if isHistoryTask(task.label) {
+		l.historyInFlight--
+	}
 	if err == nil {
 		l.consecutiveRateLimits = 0
 	} else if hubErr, ok := errors.AsType[*HubError](err); ok && hubErr.HasUpstreamCode(301606) {

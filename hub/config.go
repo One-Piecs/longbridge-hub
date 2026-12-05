@@ -23,6 +23,7 @@ type HubConfig struct {
 	RateBurst           int
 	MaxConcurrent       int
 	MaxQueue            int
+	HistoryConcurrency  int // history wire work in flight at once (DESIGN §6 default 1)
 	MaxSubscriptions    int
 	UnsubGraceMs        int
 	QuoteTTLMs          int
@@ -101,6 +102,7 @@ func DefaultConfig(oauthConfigPath string) HubConfig {
 		RateBurst:           6,
 		MaxConcurrent:       3,
 		MaxQueue:            200,
+		HistoryConcurrency:  1,
 		MaxSubscriptions:    480,
 		UnsubGraceMs:        60_000,
 		QuoteTTLMs:          2_500,
@@ -215,6 +217,10 @@ func LoadConfig(lookupEnv func(string) string) (HubConfig, error) {
 	if err != nil {
 		return HubConfig{}, err
 	}
+	historyConcurrency, err := readEnvInt(lookupEnv, "LB_HUB_HISTORY_CONCURRENCY", 1, 1, 10)
+	if err != nil {
+		return HubConfig{}, err
+	}
 	maxSubscriptions, err := readEnvInt(lookupEnv, "LB_HUB_MAX_SUBSCRIPTIONS", 480, 1, 500)
 	if err != nil {
 		return HubConfig{}, err
@@ -260,6 +266,7 @@ func LoadConfig(lookupEnv func(string) string) (HubConfig, error) {
 		RateBurst:           rateBurst,
 		MaxConcurrent:       maxConcurrent,
 		MaxQueue:            maxQueue,
+		HistoryConcurrency:  historyConcurrency,
 		MaxSubscriptions:    maxSubscriptions,
 		UnsubGraceMs:        unsubGraceMs,
 		QuoteTTLMs:          quoteTTLMs,

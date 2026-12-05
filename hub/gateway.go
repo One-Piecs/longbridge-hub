@@ -136,7 +136,10 @@ func NewMarketGateway(opts MarketGatewayOptions) *MarketGateway {
 		Burst:         cfg.RateBurst,
 		MaxConcurrent: cfg.MaxConcurrent,
 		MaxQueueSize:  cfg.MaxQueue,
-		Now:           nowFn,
+		// History work gets its own slot budget so a history burst cannot
+		// occupy the concurrency live subscriptions need.
+		HistoryConcurrency: cfg.HistoryConcurrency,
+		Now:                nowFn,
 	})
 	// Quota is charged per wire command at wsDo, not per logical task. Share the
 	// limiter with the upstream so refreshes/resubscribes outside the scheduler
