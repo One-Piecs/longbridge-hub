@@ -3,7 +3,7 @@ COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
 BUILD_DATE ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.buildDate=$(BUILD_DATE)
 
-.PHONY: build test vet release auth run clean
+.PHONY: build test vet verify release auth run clean
 
 build:
 	@mkdir -p bin
@@ -14,6 +14,12 @@ test:
 
 vet:
 	go vet ./...
+
+# Local release gate. The checks live in scripts/verify.sh so the same command can
+# be pasted into any runner; the remaining release work is artifact signing, the
+# CI runner itself, and the rollback drill.
+verify:
+	./scripts/verify.sh
 
 release:
 	./scripts/build-release.sh

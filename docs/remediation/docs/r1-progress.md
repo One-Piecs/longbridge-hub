@@ -157,3 +157,11 @@
   - **真实实时链路**：收盘后订阅只出现 `welcome`/`ack`/`candlesticks_snapshot`；ack 同时给出 `requestedSession`/`effectiveSession`；1000 行种子跨 `2026-12-02T17:20Z→2026-12-04T20:59Z`，行内无 `quality`/`revision`/`observedAt`（未知最终性只能预热），无虚假 tick。
 - **上游探测第三批（HK/CN 会话表）**：证据见 `upstream-probe-2026-12-05.md` P14/P15。HK 正常日 **331 行**（午休 3660s 断裂 + 收盘竞价 1 根）、CN 正常日 **241 行**（午休 5460s 断裂 + 收盘竞价 1 根）、HK 半日市 `2026-02-16` **151 行**（09:30–12:00，全部 60s）。三者与 `schedHK`/`schedCN` 的午休与 10 分钟收盘竞价 timeout 完全吻合；HK 半日市同样只出现在 `halfTradingDays`，印证了上一批的半日市并集修复对 HK 同样必要。
 - 本轮复验（真实上游已参与；单元/集成无外网依赖）：完整普通测试 293 项通过；`go test -race ./...` 293 项通过；`go vet ./...` exit 0；`gofmt -l hub/` 为空；`git diff --check` 干净；CGO=0 五目标构建全部 exit 0。
+- **本地证据补全（A 类 5 项，均已落地）**：
+  - **legacy golden 对照**：`docs/remediation/tests/fixtures/legacy-events.json` 此前无人消费。新增 `TestLegacyFramesMatchGoldenFixture`（fixture 声明的字段必须存在且 JSON kind 一致，新增字段仅允许文档化的 `requestedSession/effectiveSession/gap/epoch`）、`TestLegacySnapshotRowsKeepMinimalFields`（legacy 快照行不得出现 `quality/revision/observedAt`）。
+  - **J15 推进公式**：`TestHistoryPageMetadataSupportsInclusiveAdvance` 固定"inclusive 页 + count 含锚点 ⇒ 下一页锚点 = lastTime + 1 分钟"的算法，并用 metadata 的 `lastTime/truncated/atCap` 三件套防止误判完整。
+  - **H07 跨 epoch revision**：`TestRevisionRestartsAfterEpochChange` 证明 epoch 切换后聚合器状态重建、revision 从 0 重新开始，且失效事件带 `epoch` gap —— revision 不可跨世代比较这条语义第一次被断言。
+  - **T12/T14 压力基线**：`TestPressureHistoryBurstStaysWithinBudget`（20 客户端 × 2 页 = 40 次历史；实测上游最大并发 1（历史并发上限生效）、约 91ms 完成、等待总量 ~1.27s/最大 43ms、限流器排空、无 301606/守卫）与 `TestPressureHistoryBurstKeepsLiveTrafficServed`（历史饱和时实时报价仍被服务）。只记录观测值，不宣称生产性能 PASS。
+  - **发布侧门禁**：新增 `make verify` → `scripts/verify.sh`（gofmt、`go mod verify`、`go vet`、`go test -race`、五目标 CGO=0 构建、`git diff --check`），首跑真实拦下一个未格式化的新测试文件；结果记录在 `docs/remediation/docs/release-check.md`。
+  - 说明：wire token 计量在 `LongbridgeUpstream.wsDo`，压力测试用的是 stub，因此该测试不断言 token 数（由 wsDo 级测试覆盖），只断言调度器侧不变量。
+- 本轮复验：`make verify` exit 0（gofmt clean、`go mod verify` ok、`go vet` ok、`go test -race` 293 项通过、五目标纯 Go 构建通过、`git diff --check` 干净）。
