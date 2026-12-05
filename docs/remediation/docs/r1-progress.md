@@ -111,3 +111,9 @@
   - 覆盖：`TestLiveCacheKeepsNewerRevisionForSameBar`、`TestLiveCacheRejectsProvisionalRegressionOfConfirmedRow`、`TestLiveCacheConflictingConfirmedRevisionStopsSeries`（三条在修复前均失败）；`TestSubscriptionHubCandlestickRingOutOfOrderAndRollback` 保留 legacy 语义。
   - 仍未完成：seed 与 delta 的成交量切点仍无法证明（bootstrap 冲突时继续 fail closed）、可靠序列号、跨 epoch 的 revision 语义；H08/T08 仍不标完成。
 - 本轮复验（临时 protobuf v1.36.12、GOPROXY=off、无真实上游）：完整普通测试 262 项通过；`go test -race ./...` 262 项通过；`go vet ./...` exit 0；`gofmt -l hub/` 为空；`git diff --check` 干净；CGO=0 五目标构建全部 exit 0。
+- 批量推进（H11 夜盘/日历过期隔离验收、H14 调度等待时间度量）：
+  - **H11/J18 夜盘隔离**：`TestOvernightTradeIsIsolatedAsUnknownSession` 证明 Overnight 成交不会合成确认 bar —— 走 `calendar:unknown_session` 跳过，发出有界 gap（`to` = 夜盘事件时间），`calendarSkipBreakdown.unknownSession` 计数，series 标 dirty 后不再合成后续已覆盖成交。夜盘仍按 DESIGN “未通过夜盘契约不声明可靠夜盘”隔离，不新增夜盘业务日推算。
+  - **H11/J17 日历过期**：`TestExpiredCalendarBlocksConfirmation` 成对验证——日历新鲜时尾根在 `closeAt+grace` 确认恰一次；日历已过期时同一根 bar 只发 ambiguous（`isConfirmed=false`、`Ambiguous=true`），series 停止合成，`CalendarStatus` 报 stale。过期后不再“猜”收盘时间。
+  - **H14 调度等待时间**：此前只有队列长度，没有“低优先级被延期多久”。现在 `queuedTask` 记录准入时间，`pumpLocked` 在派发时按派发优先级累计 `highWaitMsTotal/highWaitMsMax/lowWaitMsTotal/lowWaitMsMax`（health.rateLimiter 自动可见）；被提升的低优先级任务计入它实际运行的类别。`TestRateLimiterRecordsDispatchWaitPerClass` 用假时钟验证高/低两类分别计量（低 300ms、高 200ms），且持有者自身等待为 0。
+  - 说明：前两项在当前实现上直接通过，属 J17/J18 的回归证据而非新增修复；H11 仍需供应商日历完整性与夜盘契约、H14 仍需真实配额数值与 T12/T14 压力基线，两项都不标完成。
+- 本轮复验（临时 protobuf v1.36.12、GOPROXY=off、无真实上游）：完整普通测试 267 项通过；`go test -race ./...` 267 项通过；`go vet ./...` exit 0；`gofmt -l hub/` 为空；`git diff --check` 干净；CGO=0 五目标构建全部 exit 0。

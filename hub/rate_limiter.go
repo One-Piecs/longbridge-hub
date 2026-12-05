@@ -34,15 +34,22 @@ type RateLimiterStats struct {
 	HistoryWireTokensUsed int64 `json:"historyWireTokensUsed"`
 	ControlWireTokensUsed int64 `json:"controlWireTokensUsed"`
 	BackoffUntil          int64 `json:"backoffUntil"`
+	// Wait time is measured from admission to dispatch, so a deferred low
+	// priority task is visible as a number instead of an unverifiable claim.
+	HighWaitMsTotal int64 `json:"highWaitMsTotal,omitzero"`
+	HighWaitMsMax   int64 `json:"highWaitMsMax,omitzero"`
+	LowWaitMsTotal  int64 `json:"lowWaitMsTotal,omitzero"`
+	LowWaitMsMax    int64 `json:"lowWaitMsMax,omitzero"`
 }
 
 type queuedTask struct {
-	priority Priority
-	label    string
-	fn       func(context.Context) (any, error)
-	ctx      context.Context
-	done     chan taskResult
-	removed  bool
+	priority   Priority
+	label      string
+	fn         func(context.Context) (any, error)
+	ctx        context.Context
+	done       chan taskResult
+	enqueuedAt time.Time
+	removed    bool
 }
 
 type taskResult struct {
@@ -82,8 +89,13 @@ type PriorityRateLimiter struct {
 	highQueue  []*queuedTask
 	lowQueue   []*queuedTask
 	highStreak int
-	drainTimer *time.Timer
-	closed     bool
+	// Dispatch wait accounting per priority class.
+	highWaitMsTotal int64
+	highWaitMsMax   int64
+	lowWaitMsTotal  int64
+	lowWaitMsMax    int64
+	drainTimer      *time.Timer
+	closed          bool
 }
 
 func NewPriorityRateLimiter(opts RateLimiterOptions) *PriorityRateLimiter {
@@ -165,11 +177,12 @@ func (l *PriorityRateLimiter) do(ctx context.Context, priority Priority, label s
 	}
 
 	task := &queuedTask{
-		priority: priority,
-		label:    label,
-		fn:       fn,
-		ctx:      ctx,
-		done:     make(chan taskResult, 1),
+		priority:   priority,
+		label:      label,
+		fn:         fn,
+		ctx:        ctx,
+		done:       make(chan taskResult, 1),
+		enqueuedAt: l.now(),
 	}
 	if priority == PriorityHigh {
 		l.highQueue = append(l.highQueue, task)
@@ -380,7 +393,32 @@ func (l *PriorityRateLimiter) Stats() RateLimiterStats {
 		HistoryWireTokensUsed: l.historyWireTokensUsed,
 		ControlWireTokensUsed: l.controlWireTokensUsed,
 		BackoffUntil:          backoffMs,
+		HighWaitMsTotal:       l.highWaitMsTotal,
+		HighWaitMsMax:         l.highWaitMsMax,
+		LowWaitMsTotal:        l.lowWaitMsTotal,
+		LowWaitMsMax:          l.lowWaitMsMax,
 	}
+}
+
+// recordWaitLocked accumulates how long a task waited for a dispatch slot. It
+// uses the priority the task is dispatched under, so a promoted low-priority
+// task is reported where it actually ran.
+func (l *PriorityRateLimiter) recordWaitLocked(task *queuedTask, now time.Time) {
+	if task.enqueuedAt.IsZero() {
+		return
+	}
+	wait := now.Sub(task.enqueuedAt)
+	if wait < 0 {
+		wait = 0
+	}
+	ms := wait.Milliseconds()
+	if task.priority == PriorityHigh {
+		l.highWaitMsTotal += ms
+		l.highWaitMsMax = max(l.highWaitMsMax, ms)
+		return
+	}
+	l.lowWaitMsTotal += ms
+	l.lowWaitMsMax = max(l.lowWaitMsMax, ms)
 }
 
 func (l *PriorityRateLimiter) Close() {
@@ -488,6 +526,7 @@ func (l *PriorityRateLimiter) pumpLocked() {
 
 		l.inFlight++
 		l.totalExecuted++
+		l.recordWaitLocked(task, now)
 
 		go l.runTask(task)
 	}
