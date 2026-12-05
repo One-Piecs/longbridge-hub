@@ -185,6 +185,7 @@ type calendarSkipCounters struct {
 	outOfRange     atomic.Int64
 	nonTradingDay  atomic.Int64
 	unknownSession atomic.Int64
+	overnight      atomic.Int64
 }
 
 func (c *calendarSkipCounters) record(reason string) {
@@ -200,6 +201,8 @@ func (c *calendarSkipCounters) record(reason string) {
 		c.nonTradingDay.Add(1)
 	case "unknown_session":
 		c.unknownSession.Add(1)
+	case calendarSkipOvernight:
+		c.overnight.Add(1)
 	}
 }
 
@@ -211,6 +214,7 @@ func (c *calendarSkipCounters) snapshot() CalendarSkipStats {
 		OutOfRange:     c.outOfRange.Load(),
 		NonTradingDay:  c.nonTradingDay.Load(),
 		UnknownSession: c.unknownSession.Load(),
+		Overnight:      c.overnight.Load(),
 	}
 }
 
@@ -2090,6 +2094,83 @@ func (u *LongbridgeUpstream) dispatchCandleEvents(events []NormalizedPushCandles
 	}
 }
 
+// pushCandleQuote folds one quote into the candle aggregator when the symbol has a
+// series. Overnight quotes are counted and skipped: the session is real but its
+// coverage is undeclared, and one global-session tick must not stop regular-hours
+// synthesis (23/5 trading from 2026-12-06).
+func (u *LongbridgeUpstream) pushCandleQuote(symbol string, market MarketCode, pq NormalizedPushQuote, listeners UpstreamListeners) {
+	eventTime := time.Unix(pq.Time, 0)
+	if !u.candleAgg.hasSymbol(symbol) {
+		return
+	}
+	now := time.Now()
+	switch reason := u.candleAgg.CalendarSkipReason(market, pq.TradeSession, eventTime, now); reason {
+	case "":
+		for _, ev := range u.candleAgg.onQuote(pq) {
+			if listeners.OnCandlestick != nil {
+				listeners.OnCandlestick(ev)
+			}
+		}
+	case calendarSkipOvernight:
+		u.calendarSkips.record(reason)
+	default:
+		u.calendarSkips.record(reason)
+		u.dispatchCandleEvents(u.candleAgg.InvalidateSymbolWithReason(symbol, "calendar:"+reason, eventTime.Unix()))
+		if !u.candleAgg.calendarCovers(market, now) {
+			u.requestHalfDaysRefresh(market)
+		}
+	}
+}
+
+// pushCandleTrades folds one trade packet into the aggregator. Covered trades are
+// applied first (data before a hole stays valid); an invalidating skip then stops
+// the series; overnight trades are only counted, never a hole.
+func (u *LongbridgeUpstream) pushCandleTrades(symbol string, market MarketCode, trades []NormalizedTrade, listeners UpstreamListeners) {
+	if !u.candleAgg.hasSymbol(symbol) || len(trades) == 0 {
+		return
+	}
+	var usable []NormalizedTrade
+	var firstSkipReason string
+	var firstSkipAt int64
+	overnightSeen := false
+	now := time.Now()
+	for _, trade := range trades {
+		reason := u.candleAgg.CalendarSkipReason(market, trade.TradeSession, time.Unix(trade.Time, 0), now)
+		if reason == "" {
+			usable = append(usable, trade)
+			continue
+		}
+		if reason == calendarSkipOvernight {
+			// One packet is one skipped input, matching the total's semantics.
+			if !overnightSeen {
+				overnightSeen = true
+				u.calendarSkips.record(reason)
+			}
+			continue
+		}
+		if firstSkipReason == "" {
+			firstSkipReason = reason
+			firstSkipAt = trade.Time
+		}
+	}
+	if len(usable) > 0 {
+		events := u.candleAgg.onTrades(symbol, market, usable)
+		if listeners.OnCandlestick != nil {
+			for _, ev := range events {
+				listeners.OnCandlestick(ev)
+			}
+		}
+	}
+	if firstSkipReason == "" {
+		return
+	}
+	u.calendarSkips.record(firstSkipReason)
+	u.dispatchCandleEvents(u.candleAgg.InvalidateSymbolWithReason(symbol, "calendar:"+firstSkipReason, firstSkipAt))
+	if !u.candleAgg.calendarCovers(market, now) {
+		u.requestHalfDaysRefresh(market)
+	}
+}
+
 func (u *LongbridgeUpstream) handlePushPacket(item incomingPush) {
 	u.mu.RLock()
 	listeners := u.listeners
@@ -2108,24 +2189,7 @@ func (u *LongbridgeUpstream) handlePushPacket(item incomingPush) {
 		market := MustDetectMarket(symbol)
 		pq := u.mergeAndNormalizePushQuote(symbol, market, &pb)
 
-		if u.candleAgg.hasSymbol(symbol) {
-			eventTime := time.Unix(pq.Time, 0)
-			now := time.Now()
-			if reason := u.candleAgg.CalendarSkipReason(market, pq.TradeSession, eventTime, now); reason != "" {
-				u.calendarSkips.record(reason)
-				u.dispatchCandleEvents(u.candleAgg.InvalidateSymbolWithReason(symbol, "calendar:"+reason, eventTime.Unix()))
-				if !u.candleAgg.calendarCovers(market, now) {
-					u.requestHalfDaysRefresh(market)
-				}
-			} else {
-				events := u.candleAgg.onQuote(pq)
-				if listeners.OnCandlestick != nil {
-					for _, ev := range events {
-						listeners.OnCandlestick(ev)
-					}
-				}
-			}
-		}
+		u.pushCandleQuote(symbol, market, pq, listeners)
 
 		if listeners.OnQuote != nil && u.isDirectSubscribed(symbol, ChannelQuote) {
 			listeners.OnQuote(pq)
@@ -2140,43 +2204,7 @@ func (u *LongbridgeUpstream) handlePushPacket(item incomingPush) {
 		market := MustDetectMarket(symbol)
 		trades := normalizeTrades(pb.GetTrade())
 
-		if u.candleAgg.hasSymbol(symbol) && len(trades) > 0 {
-			var usable []NormalizedTrade
-			var firstSkipReason string
-			var firstSkipAt int64
-			now := time.Now()
-			for _, trade := range trades {
-				reason := u.candleAgg.CalendarSkipReason(market, trade.TradeSession, time.Unix(trade.Time, 0), now)
-				if reason == "" {
-					usable = append(usable, trade)
-					continue
-				}
-				// One packet is one skipped input; attribute it to the first
-				// uncovered trade so the total keeps its prior semantics.
-				if firstSkipReason == "" {
-					firstSkipReason = reason
-					firstSkipAt = trade.Time
-				}
-			}
-			// Apply the covered trades first: data before the hole is still valid.
-			// Invalidation then stops the series, so nothing after the hole is
-			// synthesized into a bar.
-			if len(usable) > 0 {
-				events := u.candleAgg.onTrades(symbol, market, usable)
-				if listeners.OnCandlestick != nil {
-					for _, ev := range events {
-						listeners.OnCandlestick(ev)
-					}
-				}
-			}
-			if len(usable) < len(trades) {
-				u.calendarSkips.record(firstSkipReason)
-				u.dispatchCandleEvents(u.candleAgg.InvalidateSymbolWithReason(symbol, "calendar:"+firstSkipReason, firstSkipAt))
-				if !u.candleAgg.calendarCovers(market, now) {
-					u.requestHalfDaysRefresh(market)
-				}
-			}
-		}
+		u.pushCandleTrades(symbol, market, trades, listeners)
 
 		if listeners.OnTrades != nil && u.isDirectSubscribed(symbol, ChannelTrades) {
 			listeners.OnTrades(symbol, trades)

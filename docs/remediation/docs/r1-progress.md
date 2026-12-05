@@ -186,4 +186,11 @@
   - features 加入 `snapshot_watermark`、`recovery_state`；`reliableUnimplementedFeatures` 现为空但机制与断言保留，防止将来未实现能力被提前声明。
   - 过程记录：`make verify` 又抓到我漏掉的 gofmt（`subscription_hub.go` listener 对齐），修好后才算通过。
   - 仍未做：gap 的 `start/end` 在“只知道发现时刻”场景下仍按 `null` 发；可靠行包装的 MDS 侧契约冻结；供应商世代标识。
+- 本轮复验：`make verify` exit 0。- **美股 23/5 交易（2026-12-06 21:00 ET 起）适配**：详见 `docs/remediation/docs/us-235-trading-2026-12-06.md`。
+  - 旧实现在周一会**持续毒化**：`calendarSkipReasonLocked` 把 Overnight 判为 `unknown_session`，每条夜盘 tick 都会 `InvalidateSymbolWithReason` 并通知客户端对账，等于夜盘期间 RTH 合成被反复打断；且会话表把 20:00–21:00 维护暂停当成交易时段。
+  - 会话表修正为 `00:00–04:00` + `21:00–23:59:59(inclusive)`（顺序必须升序，`findSession` 依赖它——第一次写反导致 03:30 被判为非交易）；半日市表同步。
+  - 新增 `calendarSkipOvernight`：夜盘行情**计数后跳过**，不再失效 series；`CalendarSkipStats.Overnight` 与 health `calendarSkipBreakdown.overnight` 可观测。
+  - 未知 session 枚举分窗：落在已声明覆盖时段（RTH/盘前/盘后）内仍 `unknown_session`（fail closed）；落在覆盖时段外按夜盘隔离。这样供应商若为新时段启用新枚举值，不会毒化 RTH。
+  - 测试：`TestUSSessionsMatch235Schedule`（21:00 起始、23:59、03:30、20:30/20:59 维护暂停拒绝、RTH/盘后边界）、`TestOvernightTradeIsQuarantinedNotPoisoned`、`TestUnknownTradeSessionStillInvalidates`、`TestUnmappedSessionInGlobalWindowIsQuarantined`；原 `TestOvernightTradeIsIsolatedAsUnknownSession` 因策略变更重写。
+  - 明确不承诺：Hub 不合成夜盘 K 线、不声明夜盘覆盖；夜盘只能走历史（`session=all` 实测有 `Overnight` 行）。
 - 本轮复验：`make verify` exit 0。

@@ -59,10 +59,10 @@
 | H08 | 部分 | snapshot watermark 与行级 `finalKnown` 已落地（Stage 2）；seed 与成交切点的成交量证明仍 fail closed |
 | H09 | 部分 | 严格模式已在声明 probed 契约后实跑通过（P11）；默认仍关闭，MDS 侧契约确认待办 |
 | H10 | 部分 | 时区/边界已实测并可声明为 `probed-2026-12-05`（默认 UNKNOWN）；剩：重复页/重叠页保证、MDS 契约冻结 |
-| H11 | 部分 | 日历形状已实测（半日市仅存在于 `halfTradingDays`、HK/CN 会话行数与本地表一致）；夜盘业务日契约、年度完整性 |
+| H11 | 部分 | 日历形状已实测；**2026-12-06 起美股 23/5**：会话表已按 21:00–04:00 + 20:00–21:00 维护暂停修正，夜盘改为隔离不再毒化 series（见 `docs/us-235-trading-2026-12-06.md`）；夜盘业务日契约、年度完整性 |
 | H12 | 部分 | 真实供应商额度数值 |
 | H13 | 验收完成 | — |
 | H14 | 部分 | 真实额度数值；Mock 压力基线已落地（`TestPressureHistoryBurst*`，只记录不设 PASS 门限） |
-| H15 | 部分 | 供应商成交分类、跨时段可靠序列化 |
+| H15 | 部分 | 供应商成交分类、跨时段可靠序列化；夜盘数据本身不合成（隔离） |
 
 `验收完成` 只表示 Mock/单元断言无缺口，不等于门禁 PASS。逐条测试映射见 `docs/remediation/docs/traceability.md`，每轮命令与结果见 `docs/remediation/docs/r1-progress.md`。

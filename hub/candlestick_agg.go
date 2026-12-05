@@ -65,9 +65,12 @@ var (
 			TradeSessionIntraday: {newSessionSpan(9, 30, 0, 16, 0, 0)},
 			TradeSessionPre:      {newSessionSpan(4, 0, 0, 9, 30, 0)},
 			TradeSessionPost:     {newSessionSpan(16, 0, 0, 20, 0, 0)},
+			// 23/5 trading from 2026-12-06 21:00 ET: the global session runs
+			// 21:00-04:00 and 20:00-21:00 is a maintenance/settlement pause, not
+			// part of any session.
 			TradeSessionOvernight: {
 				newSessionSpan(0, 0, 0, 4, 0, 0),
-				newSessionSpan(20, 0, 0, 23, 59, 59).withInclusive(),
+				newSessionSpan(21, 0, 0, 23, 59, 59).withInclusive(),
 			},
 		},
 		halfTradeSessions: map[TradeSessionName][]sessionSpan{
@@ -76,7 +79,7 @@ var (
 			TradeSessionPost:     {newSessionSpan(13, 0, 0, 17, 0, 0)},
 			TradeSessionOvernight: {
 				newSessionSpan(0, 0, 0, 4, 0, 0),
-				newSessionSpan(20, 0, 0, 23, 59, 59).withInclusive(),
+				newSessionSpan(21, 0, 0, 23, 59, 59).withInclusive(),
 			},
 		},
 		lotSize: 1,
@@ -1193,13 +1196,37 @@ type CalendarSkipStats struct {
 	OutOfRange     int64 `json:"outOfRange"`
 	NonTradingDay  int64 `json:"nonTradingDay"`
 	UnknownSession int64 `json:"unknownSession"`
+	// Overnight counts global-session ticks that were quarantined, not failed.
+	Overnight int64 `json:"overnight,omitempty"`
 }
 
 // calendarSkipReasonLocked returns why a calendar check failed, or "" when the
 // event is verifiable. The caller must hold a.mu.
+// calendarSkipOvernight marks an overnight event: the session is real (23/5
+// trading since 2026-12-06) but outside the coverage this hub declares. Callers
+// quarantine it instead of invalidating the series, because one overnight tick
+// must not stop regular-hours synthesis.
+const calendarSkipOvernight = "overnight"
+
 func (a *candlestickAggregator) calendarSkipReasonLocked(market MarketCode, session TradeSessionName, eventTime, now time.Time) string {
 	schedule, ok := scheduleFor(market, "")
-	if !ok || (session != TradeSessionIntraday && session != TradeSessionPre && session != TradeSessionPost) {
+	if !ok {
+		return "unknown_session"
+	}
+	switch session {
+	case TradeSessionIntraday, TradeSessionPre, TradeSessionPost:
+	case TradeSessionOvernight:
+		return calendarSkipOvernight
+	case TradeSessionUnknown:
+		// The vendor may introduce a session value this build does not know (23/5
+		// global trading is new). A mis-tagged regular-hours trade must still fail
+		// closed, but an unmapped event outside covered hours is the global session
+		// and is quarantined instead of poisoning the series.
+		if eventFallsInCoveredSession(schedule, eventTime) {
+			return "unknown_session"
+		}
+		return calendarSkipOvernight
+	default:
 		return "unknown_session"
 	}
 	day := eventTime.In(schedule.location).Format("2006-01-02")
@@ -1224,6 +1251,20 @@ func (a *candlestickAggregator) CalendarSkipReason(market MarketCode, session Tr
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.calendarSkipReasonLocked(market, session, eventTime, now)
+}
+
+// eventFallsInCoveredSession reports whether an instant sits inside intraday,
+// pre or post hours for this market, i.e. inside the coverage the hub declares.
+func eventFallsInCoveredSession(schedule marketSchedule, eventTime time.Time) bool {
+	local := eventTime.In(schedule.location)
+	secOfDay := local.Hour()*3600 + local.Minute()*60 + local.Second()
+	for _, session := range []TradeSessionName{TradeSessionIntraday, TradeSessionPre, TradeSessionPost} {
+		kind, _ := findSession(schedule.tradeSessions[session], secOfDay)
+		if kind == sessionBetween {
+			return true
+		}
+	}
+	return false
 }
 
 func candleCloseAt(st *candleSeriesState, bar NormalizedCandlestick, halfDays map[string]struct{}) (time.Time, bool) {
