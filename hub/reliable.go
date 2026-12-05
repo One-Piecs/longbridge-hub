@@ -263,16 +263,15 @@ func (r *reliableOutboundSocket) SendCapabilities(clientID int64, maxSubscriptio
 		recoveryState = "UNKNOWN"
 	}
 	frame := map[string]any{
-		"recoveryState":     recoveryState,
-		"upstreamEpoch":     upstreamEpoch,
-		"type":              "capabilities",
-		"protocol":          ReliableProtocolVersion,
-		"hubCommit":         BuildCommit,
-		"clientId":          clientID,
-		"maxSubscriptions":  maxSubscriptions,
-		"sequenceScope":     reliableSequenceScope,
-		"features":          append([]string(nil), reliableFeatures...),
-		"upstreamReadyOnly": false,
+		"recoveryState":    recoveryState,
+		"upstreamEpoch":    upstreamEpoch,
+		"type":             "capabilities",
+		"protocol":         ReliableProtocolVersion,
+		"hubCommit":        BuildCommit,
+		"clientId":         clientID,
+		"maxSubscriptions": maxSubscriptions,
+		"sequenceScope":    reliableSequenceScope,
+		"features":         append([]string(nil), reliableFeatures...),
 	}
 	raw, err := json.Marshal(frame)
 	if err != nil {

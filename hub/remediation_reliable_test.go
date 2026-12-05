@@ -521,3 +521,30 @@ func TestLegacyInvalidationKeepsErrorFrame(t *testing.T) {
 		t.Fatalf("legacy error gained reliable fields: %+v", msg)
 	}
 }
+
+// The capability frame is a contract surface: a field appearing or disappearing
+// here is a wire change MDS must agree on, so the exact set is pinned.
+func TestReliableCapabilitiesFieldSet(t *testing.T) {
+	_, url := startStreamServer(t)
+	conn := dialStream(t, url+"?protocol=reliable-v1", "secret-hub-token")
+	msg := readStreamFrame(t, conn)
+	if msg["type"] != "capabilities" {
+		t.Fatalf("first frame = %v", msg["type"])
+	}
+	want := map[string]bool{
+		"type": true, "protocol": true, "hubCommit": true, "clientId": true,
+		"maxSubscriptions": true, "sequenceScope": true, "features": true,
+		"connectionId": true, "streamEpoch": true, "sequence": true,
+		"recoveryState": true, "upstreamEpoch": true,
+	}
+	for field := range want {
+		if _, present := msg[field]; !present {
+			t.Fatalf("capabilities missing %q: %+v", field, msg)
+		}
+	}
+	for field := range msg {
+		if !want[field] {
+			t.Fatalf("capabilities has undocumented field %q: %+v", field, msg)
+		}
+	}
+}
