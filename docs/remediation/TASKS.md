@@ -39,7 +39,7 @@
 - [~] R0（Mock/静态部分完成，真实协议探测 BLOCKED 待授权）：已记录实际 HEAD=89018987、工作区差异、Go/构建矩阵、既有测试基线；H01–H15 复现测试已落地 `hub/remediation_r0_repro_test.go` 并在基线全部红灯（15 顶层 / 17 断言点），证据见 `docs/remediation/docs/r0-baseline-evidence.md`。真实分页/时段 M0 探测、PROTOCOL 握手冻结仍 BLOCKED，需显式授权与 MDS 同意，未执行不标 PASS。
 - [~] R1（本地 Mock 断言完成，真实验收 BLOCKED）：H01 定时 finalize/grace/半日/无成交不造 bar（T01）；H05 event-time、迟到修订（已确认行与更早 bar）、窗口外 gap、指纹容量失败关闭（T06 部分），稳定成交身份 BLOCKED；H06 requested/effective 分离、两种订阅顺序、取消升级、重连过滤（T07）；H07 行级 final/observed/quality（T08/J13）；H08 有界 staging、冲突 fail closed、不双计成交、live 缓存按 revision/finality 合并（T08 部分），序号 watermark BLOCKED；H15 占位价、跨时段排序、未知时段隔离、无价桶歧义发布（T06/T07/T11 部分）。
 - [~] R2（本地 Mock 断言完成，真实验收 BLOCKED）：H02 溢出计数、独立 latch、按标的收窄失效、按类型丢弃统计、有界 gap（T02 部分）；H03 每连接命令队列（条数+字节）、控制帧独立路径、发送队列级合并、按类别丢帧指标、慢客户端隔离（T03）；H04 epoch、恢复状态机、有界重试、ingress 世代隔离、跨 epoch 缓存失效、取消订阅不被重订阅复活（T04/J08），可靠序列/barrier/供应商世代标识 BLOCKED。
-- [~] R3（本地 Mock 断言完成，真实验收 BLOCKED）：H09 模式校验、单页 metadata 自洽、严格契约拒绝信息、nil packet/空页语义（T09/T10 部分）；H10 游标契约保持 UNKNOWN、秒截断标记、越界时钟拒绝，真实时区/包含边界探测 BLOCKED；H11 coverage/expiry、跳过原因分类、周期刷新、日历过期不确认、夜盘隔离（T11/J17,J18 部分），供应商日历完整性与夜盘业务日契约 BLOCKED。
+- [~] R3（本地 Mock 断言完成，真实验收 BLOCKED）：H09 模式校验、单页 metadata 自洽、严格契约拒绝信息、nil packet/空页语义（T09/T10 部分）；H10 游标契约保持 UNKNOWN、秒截断标记、越界时钟拒绝；**2026-12-05 已用真实上游探测**：`datetime` 按市场本地时区解释且 DST 感知（六月 EDT/十二月 EST 表现不同）、offset 锚点 boundary=inclusive、forward 决定方向且 count 含锚点（见 `docs/remediation/docs/upstream-probe-2026-12-05.md` P4/P5）；契约字段仍写 UNKNOWN，待与 MDS 确认后再提升版本；H11 coverage/expiry、跳过原因分类、周期刷新、日历过期不确认、夜盘隔离（T11/J17,J18 部分），供应商日历完整性与夜盘业务日契约 BLOCKED。
 - [~] R4（本地 Mock 断言完成，真实验收 BLOCKED）：H12 wire 计费下沉 wsDo、wire/history/control 三桶、历史并发上限、全局 wire 计数（T12/T14 部分）；H13 singleflight 取消/提升/无泄漏（T13）；H14 控制面保留、有界公平、调度等待时间度量、301607 guard 进程内语义，真实额度数值与重启后 guard BLOCKED。
 - [ ] R5：T15/T16、J24；逐门禁签署、版本身份/配置/证据，MDS F01–F22 独立执行。
 
@@ -57,8 +57,8 @@
 | H06 | 验收完成 | 真实 WS 联调确认 |
 | H07 | 验收完成 | 跨 epoch 的 revision 语义 |
 | H08 | 部分 | 序号型 snapshot watermark |
-| H09 | 部分 | 严格模式实际放行 |
-| H10 | 部分 | 真实游标时区/包含边界探测 |
+| H09 | 部分 | 严格模式实际放行（需 MDS 契约确认） |
+| H10 | 部分 | 时区/边界已实测（`upstream-probe-2026-12-05.md`），剩：契约版本提升、重复页/重叠页保证 |
 | H11 | 部分 | 供应商日历完整性、夜盘业务日契约 |
 | H12 | 部分 | 真实供应商额度数值 |
 | H13 | 验收完成 | — |

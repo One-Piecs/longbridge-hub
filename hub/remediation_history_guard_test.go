@@ -101,3 +101,35 @@ func TestHealthDeclaresHistoryGuardIsProcessLocal(t *testing.T) {
 		t.Fatal("guard claims a known post-restart behaviour without a probe")
 	}
 }
+
+// A real probe on 2026-12-05 returned exactly 1000 rows for session=all while the
+// day continued past the page. A cap-sized page must be flagged so a collector
+// cannot read truncated=false as "this page is complete".
+func TestHistoryPageMetadataFlagsCapSizedPages(t *testing.T) {
+	cursor := UnverifiedHistoryCursorContract("")
+	full := make([]NormalizedCandlestick, 1000)
+	for i := range full {
+		full[i] = NormalizedCandlestick{Time: int64(i * 60), Session: TradeSessionIntraday}
+	}
+
+	atCap := NewHistoryPageMetadata(1000, 1000, full, cursor)
+	if !atCap.AtCap {
+		t.Fatal("a page that used the whole budget must report atCap")
+	}
+	if atCap.Truncated {
+		t.Fatal("returned == requested must not report truncated")
+	}
+
+	short := NewHistoryPageMetadata(1000, 1000, full[:390], cursor)
+	if short.AtCap {
+		t.Fatal("a short page must not report atCap")
+	}
+	if !short.Truncated {
+		t.Fatal("short page must report truncated")
+	}
+
+	under := NewHistoryPageMetadata(2, 1000, full[:2], cursor)
+	if under.AtCap {
+		t.Fatal("a small request that was fully answered is not at the cap")
+	}
+}

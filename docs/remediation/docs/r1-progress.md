@@ -134,3 +134,14 @@
   - **T14 guard 语义**：health 新增 `historyGuard`（active/untilMs/persisted/source/restartSemantics），明确 301607 guard 是进程内状态、不落盘、重启后语义 UNKNOWN，不伪造恢复时间。覆盖 `TestHealthDeclaresHistoryGuardIsProcessLocal`。
   - **追溯矩阵**：新增 `docs/remediation/docs/traceability.md`，把 T01–T16 / J01–J24 逐条映射到实际测试并标注 本地完成 / 部分 / BLOCKED；`TASKS.md` 的阶段清单与逐 H 本地状态同步更新。
 - 本轮复验（临时 protobuf v1.36.12、GOPROXY=off、无真实上游）：完整普通测试 280 项通过；`go test -race ./...` 280 项通过；`go vet ./...` exit 0；`gofmt -l hub/` 为空；`git diff --check` 干净；CGO=0 五目标构建全部 exit 0。
+- **上游真实探测（用户授权，只读）**：HEAD 构建连真实 vendor（OAuth、region=cn），两段会话共 **11 次 wire 命令**，无 301606/301607、无退避、无 guard。记录见 `docs/remediation/docs/upstream-probe-2026-12-05.md`。
+  - 连接/元数据：`status=ok`、`authMode=oauth`、`epoch=1`、`CONNECTED`；交易日历接口 200/34ms。
+  - 历史单页（date，SOXL.US 1m）：**390 行**，14:30–20:59 UTC = 09:30–15:59 ET，唯一步长 60s，`session` 全 Intraday，metadata 的 first/last 与真实行一致。
+  - **H10 游标语义（此前 BLOCKED）**：`datetime` 裸时间戳按**市场本地时区**解释且 DST 感知（六月 EDT→19:58Z、十二月 EST→20:58Z）；offset 锚点 **inclusive**；`forward` 决定方向、`count` 含锚点；两页 close/volume 与 date 页同 identity 完全一致。
+  - 空页：周末与节假日均 200 + 0 行、无原因，因此空页不能作为完整性证据（与既有策略一致）。
+  - 半日市：**210 行**（09:30–12:59 ET），与仓库内半日会话表完全吻合（J18/T11 的真实侧印证）。
+  - `session=all`：返回 Pre=330/Intraday=390/Post=240/**Overnight=40** 并恰好 1000 行；供应商确实提供扩展时段与夜盘历史，Hub 仍按未验收时段隔离，不放宽确认语义。
+  - **真实缺陷（契约层）**：页用满强制上限时供应商无"还有更多"信号，`truncated=false` 会被读成"完整"。已新增 `metadata.atCap`（`returnedCount >= maxCount` 时置位），`TestHistoryPageMetadataFlagsCapSizedPages` 覆盖。
+  - 额度记账核对：`wireRequestCount` 与三桶 token 一致（历史命令全部计入 history 桶），`historyGuard.active=false`。
+- 本轮复验（真实上游已参与；单元/集成仍无外网依赖）：见下一条复验记录。
+- 本轮复验（临时 protobuf v1.36.12、GOPROXY=off；真实上游探针已单独记录）：完整普通测试 281 项通过；`go test -race ./...` 281 项通过；`go vet ./...` exit 0；`gofmt -l hub/` 为空；`git diff --check` 干净；CGO=0 的 windows/amd64、darwin/arm64、linux/amd64 构建 exit 0。

@@ -47,14 +47,19 @@ type HistoryPageConstraints struct {
 // tell a complete page from a short one without guessing at cursor semantics.
 // Verified stays false until an authorized real probe establishes the contract.
 type HistoryPageMetadata struct {
-	RequestedCount int                    `json:"requestedCount"`
-	ReturnedCount  int                    `json:"returnedCount"`
-	Truncated      bool                   `json:"truncated"`
-	FirstTime      int64                  `json:"firstTime,omitempty"`
-	LastTime       int64                  `json:"lastTime,omitempty"`
-	Cursor         HistoryCursorContract  `json:"cursor"`
-	Constraints    HistoryPageConstraints `json:"constraints"`
-	Verified       bool                   `json:"verified"`
+	RequestedCount int  `json:"requestedCount"`
+	ReturnedCount  int  `json:"returnedCount"`
+	Truncated      bool `json:"truncated"`
+	// AtCap means the page used the whole enforced budget, so more rows may
+	// exist even though Truncated is false. A real probe (2026-12-05) returned
+	// exactly 1000 rows for session=all while the day continued past the page,
+	// so "not truncated" must never be read as "complete".
+	AtCap       bool                   `json:"atCap,omitempty"`
+	FirstTime   int64                  `json:"firstTime,omitempty"`
+	LastTime    int64                  `json:"lastTime,omitempty"`
+	Cursor      HistoryCursorContract  `json:"cursor"`
+	Constraints HistoryPageConstraints `json:"constraints"`
+	Verified    bool                   `json:"verified"`
 }
 
 // ValidateHistoryMode resolves the history request mode from explicit input and
@@ -118,6 +123,7 @@ func NewHistoryPageMetadata(requested, maxCount int, candles []NormalizedCandles
 		RequestedCount: effective,
 		ReturnedCount:  len(candles),
 		Truncated:      len(candles) < effective,
+		AtCap:          maxCount > 0 && len(candles) >= maxCount,
 		Cursor:         cursor,
 		Constraints:    unverifiedHistoryConstraints(maxCount),
 	}

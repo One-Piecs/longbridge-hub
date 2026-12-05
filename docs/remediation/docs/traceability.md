@@ -20,8 +20,8 @@
 | T06 | `TestIndistinguishableTradesRaiseAmbiguityWithoutClaimingDeduplication`、`TestLateTradeOnConfirmedBarEmitsRevision`、`TestLateTradeForEarlierBarProducesRevision`、`TestLateTradeOutsideWindowReportsBoundedGap`、`TestTradeFingerprintCapacityFailsClosed`、`TestTradePriceUsesEventTimeWithinBar`、`TestFinalizeDueRolloverWaitsAndLateTradeReportsAmbiguity` | 部分 | 乱序/同价同量/迟到修订/窗口外 gap 已覆盖；稳定成交 ID 与供应商成交分类 BLOCKED |
 | T07 | `TestCandleRequestedSessionFiltersSnapshotAndPush`、`TestUnsubscribeResubscribeKeepsRequestedSessionFilter`、`TestCanceledSessionUpgradeKeepsIntradayFilter`、`TestEpochChangePreservesRequestedSessionFilter` | 本地完成 | 两种订阅顺序、退订重订阅、取消升级、重连后过滤均断言 intraday 客户端收不到非 RTH 行 |
 | T08 | `TestCandleBootstrapPublishesAckSnapshotThenDelta`、`TestCandleBootstrapRejectsUncertainSnapshot`、`TestUncertainUpgradeNotifiesExistingAndNewSubscribers`、`TestBootstrapOverlapDoesNotSumVolume`、`TestBootstrapDistinctIdentitiesKeepOwnVolume`、`TestSnapshotDoesNotDiscardUnrepresentedOrConfirmedDelta`、`TestSeedOverlapAndLateTradeRequireReconciliation`、`TestLiveCacheKeepsNewerRevisionForSameBar`、`TestLiveCacheConflictingConfirmedRevisionStopsSeries` | 部分 | 有界 staging、冲突即 fail closed、不双计成交、不覆盖更高 revision 已覆盖；序号型 watermark BLOCKED |
-| T09 | `TestHistoryRouteReportsPageMetadata`、`TestHistoryRouteReportsCursorContract`、`TestHistoryCursorContractStaysUnknown`、`TestHistoryRouteRejectsOutOfRangeCursor`、`TestHistoryCursorRejectsOutOfRangeClock`、`TestHistoryCursorReportsDroppedSeconds`、`TestValidateHistoryModeRejectsAmbiguousRequests`、`TestHistoryRouteRejectsUnknownMode`、`TestHistoryPageMetadataIsSelfConsistent` | 部分 | 参数校验与单页 metadata 自洽性已覆盖；真实 count1/2/1000 分页、DST、包含边界 BLOCKED |
-| T10 | `TestStrictContractRejectionNamesUnverifiedDimensions`、`TestUnsupportedContractsFailClosed`、`TestHistoryPageMetadataIsSelfConsistent` | 本地完成 | nil packet、decode 失败、空页/短页、越界参数都有明确错误或不判 COMPLETE；严格模式实际放行仍 BLOCKED |
+| T09 | 真实 date 页 390 行 + `data-ref`（`upstream-probe-2026-12-05.md` P3）、`TestHistoryRouteReportsPageMetadata`、`TestHistoryRouteReportsCursorContract`、`TestHistoryCursorContractStaysUnknown`、`TestHistoryRouteRejectsOutOfRangeCursor`、`TestHistoryCursorRejectsOutOfRangeClock`、`TestHistoryCursorReportsDroppedSeconds`、`TestValidateHistoryModeRejectsAmbiguousRequests`、`TestHistoryRouteRejectsUnknownMode`、`TestHistoryPageMetadataIsSelfConsistent` | 部分 | 参数校验与单页 metadata 自洽性已覆盖；真实 count1/2/1000 分页、DST、包含边界 BLOCKED |
+| T10 | `TestStrictContractRejectionNamesUnverifiedDimensions`、`TestUnsupportedContractsFailClosed`、`TestHistoryPageMetadataIsSelfConsistent`；真实休市日空页（`upstream-probe-2026-12-05.md` P6） | 本地完成 | nil packet、decode 失败、空页/短页、越界参数都有明确错误或不判 COMPLETE；实测休市日返回 200+0 行且无原因，故空页不能当完整性证据 |
 | T11 | `TestFinalizeDueTailAndHalfDay`、`TestFinalizeDueShortTailAndLunchBreak`、`TestOvernightTradeIsIsolatedAsUnknownSession`、`TestExpiredCalendarBlocksConfirmation`、`TestCalendarCoverageExpiryAndMarketDates`、`TestCalendarSkipReasonCategories`、`TestCalendarSkipEventHasBoundedGap`、`TestUnknownSessionNeverConfirmed`、`TestUnpricedBucketIsPublishedAsAmbiguousWhenItEnds` | 部分 | 过期 UNKNOWN、午休、提前收市、夜盘隔离、volume-only 已覆盖；供应商日历完整性与夜盘业务日契约 BLOCKED |
 | T12 | `TestHistoryConcurrencyDefaultsToOne`、`TestHistoryCapDoesNotHeadBlockQueue`、`TestControlAdmissionWithHistorySlotSaturated`、`TestRateLimiterRecordsDispatchWaitPerClass`、`TestEachWsDoConsumesOneWireToken`、`TestHistoryWireCommandsUseSeparateBudget`、`TestControlWireCommandsUseSeparateBudget`、`TestWireRequestCountTracksEveryWireCommand` | 部分 | wire 命令组计数、历史/控制额度与并发隔离、等待时间度量已覆盖；20 并发历史压力基线与资源峰值 NOT RUN |
 | T13 | `TestSingleflightNoLeakAcrossManyRounds`、`TestSharedQueuedRequestPromotesForHighPriorityWaiter`、`TestHighPriorityJoinDoesNotRestartRunningRequest`、`TestSingleflightCancelsSharedTaskAfterLastWaiter`、`TestSingleflightPanicReleasesWaiters`、`TestSingleflightDeduplicatesConcurrentCalls`、`TestPriorityPromotionBeforeTaskEntersQueue` | 本地完成 | leader 取消、最后 waiter 退出、排队提升、无泄漏（200 轮）均断言 |
@@ -47,7 +47,7 @@
 | J12 | `TestCandleRequestedSessionFiltersSnapshotAndPush`、`TestOvernightTradeIsIsolatedAsUnknownSession`、`TestCandleSeriesKeepsCrossSessionOrderAndTailIndexes` | 本地完成 |
 | J13 | `TestSnapshotDoesNotDiscardUnrepresentedOrConfirmedDelta`、`TestLiveCacheKeepsNewerRevisionForSameBar`、`TestCandleBootstrapRejectsUncertainSnapshot` | 本地完成 |
 | J14 | `TestBootstrapOverlapDoesNotSumVolume`、`TestBootstrapDistinctIdentitiesKeepOwnVolume`、`TestCandleBootstrapRejectsUncertainSnapshot` | 部分（新 barrier 恢复 BLOCKED） |
-| J15 | — | BLOCKED（真实游标边界/时区） |
+| J15 | 真实探测见 `upstream-probe-2026-12-05.md`（P4/P5/P6） | 部分（时区=市场本地 DST 感知、边界=inclusive 已实测；重复页/重叠页保证、提前收市与节假日完整性仍 BLOCKED） |
 | J16 | `TestUnsupportedContractsFailClosed`、`TestStrictContractRejectionNamesUnverifiedDimensions`、`TestHistoryPageMetadataIsSelfConsistent` | 本地完成 |
 | J17 | `TestExpiredCalendarBlocksConfirmation`、`TestFailedCalendarRefreshIsThrottled`、`TestCalendarCoverageExpiryAndMarketDates` | 本地完成 |
 | J18 | `TestOvernightTradeIsIsolatedAsUnknownSession`、`TestFinalizeDueShortTailAndLunchBreak`、`TestUnpricedBucketIsPublishedAsAmbiguousWhenItEnds`、`TestUnknownTradeSessionIsNotPublishedAsIntraday` | 部分（夜盘业务日契约 BLOCKED） |
@@ -62,7 +62,8 @@
 
 - 本地完成：T01、T03、T07、T10、T13；J01、J02、J03、J05、J08、J12、J13、J16、J17、J21。
 - 部分（本地断言已覆盖，剩余依赖真实上游或 MDS）：T02、T04、T06、T08、T09、T11、T12、T14；J04、J06、J07、J09、J10、J11、J14、J18、J19、J20。
-- BLOCKED：T05、T15、T16；J15、J22、J23、J24。
+- BLOCKED：T05、T15、T16；J22、J23、J24。
+- 真实上游证据：`upstream-probe-2026-12-05.md`（连接、日历、历史单页、游标时区/边界、休市空页、额度记账，共 7 次 vendor 命令）。
 - `F22`（Legacy 变体）可复用 J03/J04 的 Mock 事件流，但「390 行完整仍保持待复核」的判定属 MDS。
 
 复现命令：
