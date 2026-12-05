@@ -150,3 +150,9 @@
   - 覆盖：`TestStrictHistoryModeStaysClosedWithoutProbedDeclaration`、`TestStrictHistoryModeServedWithProbedDeclaration`、`TestStrictHistoryModeRejectsAmbiguousParameters`（5 个子例）、`TestLoadConfigHistoryCursorContract`、`TestUnverifiedContractShapeUnchanged`；原 `TestStrictContractRejectionNamesUnverifiedDimensions` 断言改为要求消息点名 `timezone=UNKNOWN`/`boundary=UNKNOWN`/版本/可解锁声明。
   - 仍未完成：与 MDS 冻结契约、重复页/重叠页保证。
 - 本轮复验（真实上游已参与 strict 实跑；单元/集成无外网依赖）：完整普通测试 291 项通过；`go test -race ./...` 291 项通过；`go vet ./...` exit 0；`gofmt -l hub/` 为空；`git diff --check` 干净；CGO=0 五目标构建全部 exit 0。
+- **上游探测第二批（真实数据 + 两个真实缺陷）**：证据见 `docs/remediation/docs/upstream-probe-2026-12-05.md` P12/P13。
+  - **日历缺陷（已修）**：供应商把半日市只放进 `halfTradingDays`、不放进 `tradingDays`（实测 2026-11-27 有 210 根真实行）。`setCalendar` 之前只认 `tradingDays`，半日市会被判 `non_trading_day` 并拒绝合成。现半日市并入交易日集合（`halfDays` 仍单独用于收盘时刻），`TestHalfTradingDayCountsAsTradingDay` 覆盖。
+  - **错误映射缺陷（已修）**：上游 301600 `too many query days` 被映射为 404 `SYMBOL_NOT_FOUND`，把调用方引向错误的排查方向。现为 400 `UPSTREAM_INVALID_REQUEST` 且保留 `upstreamCode`，301603 仍 404；`TestUpstreamTooManyQueryDaysIsNotASymbolError` 覆盖，修复后实跑全年/91/61/46 天均 400。
+  - **真实日历数据**：11 月 `tradingDays` 19 天（不含感恩节、不含半日市），`halfTradingDays=[2026-11-27]`；可接受查询跨度 41–45 天之间（40 天可、46 天不可）。
+  - **真实实时链路**：收盘后订阅只出现 `welcome`/`ack`/`candlesticks_snapshot`；ack 同时给出 `requestedSession`/`effectiveSession`；1000 行种子跨 `2026-12-02T17:20Z→2026-12-04T20:59Z`，行内无 `quality`/`revision`/`observedAt`（未知最终性只能预热），无虚假 tick。
+- 本轮复验（真实上游已参与；单元/集成无外网依赖）：完整普通测试 293 项通过；`go test -race ./...` 293 项通过；`go vet ./...` exit 0；`gofmt -l hub/` 为空；`git diff --check` 干净；CGO=0 五目标构建全部 exit 0。

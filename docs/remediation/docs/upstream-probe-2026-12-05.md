@@ -13,7 +13,7 @@
 | 认证 | OAuth（已保存的 token 文件，access token 在有效期内），`authMode=oauth` |
 | 区域 | `LB_HUB_REGION=cn`（与既有部署一致） |
 | 端口 | 独立探针实例 `127.0.0.1:44131`；既有实例（44130）未触碰 |
-| 规模 | 全程 **13 次** vendor wire 命令（三段探针会话），无 301606/301607，无退避，`historyGuard.active=false` |
+| 规模 | 全程 **20 次** vendor wire 命令（四段探针会话，含 1 次实时订阅），无 301606/301607，无退避，`historyGuard.active=false` |
 
 ## 2. 探测项与结果
 
@@ -102,6 +102,46 @@
 
 即：strict 放行后仍是同一条真实数据，游标声明与实测一致；默认部署不声明则保持 503。
 
+### P12 交易日历：半日市与查询跨度（6 次 wire）
+
+| 请求 | 结果 |
+|---|---|
+| `trading-days US 2026-01-01..2026-12-31` | **400** `UPSTREAM_INVALID_REQUEST`（上游 301600 `too many query days`） |
+| `trading-days US 2026-09-01..2026-11-30`（91 天） | 400 同上 |
+| `trading-days US 2026-10-01..2026-11-30`（61 天） | 400 同上 |
+| `trading-days US 2026-10-15..2026-11-30`（46 天） | 400 同上 |
+| `trading-days US 2026-10-25..2026-12-03`（40 天） | **200** |
+| `trading-days US 2026-11-01..2026-12-02`（32 天） | **200** |
+
+结论：可接受跨度在 41–45 天之间（本记录只界定到"40 天可、46 天不可"，未继续二分）。
+
+11 月整月响应形状：
+
+```json
+{"market":"US","tradingDays":["2026-11-02",...],"halfTradingDays":["2026-11-27"]}
+```
+
+- `tradingDays` 19 天，**不含** `2026-11-26`（感恩节）且**也不含** `2026-11-27`（半日市）。
+- `2026-11-27` 只出现在 `halfTradingDays`，而 P9 已证明该日真实有 210 根 1m 行。
+
+**由此发现两个真实缺陷（均已修复并加测试）**：
+
+1. **半日市被判为非交易日**：`setCalendar` 只把 `tradingDays` 当交易日集合，`calendarSkipReasonLocked` 查该集合，于是半日市返回 `non_trading_day` 并拒绝合成——恰好是半日表存在的日子。现在半日市按定义并入交易日集合（`halfDays` 仍单独保留用于收盘时刻）。测试 `TestHalfTradingDayCountsAsTradingDay`。
+2. **301600 被映射成"未知标的"**：`too many query days` 早先返回 404 `SYMBOL_NOT_FOUND`，把调用方引向不存在的标的 bug。现映射为 400 `UPSTREAM_INVALID_REQUEST` 并保留 `upstreamCode=301600`；301603 仍为 404。测试 `TestUpstreamTooManyQueryDaysIsNotASymbolError`。修复后实跑：全年/91 天/61 天/46 天均返回 400 `UPSTREAM_INVALID_REQUEST`。
+
+### P13 实时订阅帧形状（真实 WS，1 次 subscribe）
+
+`ws://.../v1/stream` + `subscribe_candlesticks SOXL.US 1m intraday`（周六收盘后）：
+
+| 帧 | 内容 |
+|---|---|
+| `welcome` | 首帧能力/欢迎帧 |
+| `ack` | `requestedSession=intraday`、`effectiveSession=intraday`（H06 的请求/生效时段分离在真实链路上可见） |
+| `candlesticks_snapshot` | **1000 行**（hub ring 上限），真实种子行覆盖 `2026-12-02T17:20Z → 2026-12-04T20:59Z`，`session` 全 `Intraday`；行内 **没有** `quality`/`revision`/`observedAt` |
+| 实时 `candlestick` | 无（周六休市，符合预期） |
+
+种子行不带最终性字段，与"未知最终性的行只能预热、不能当历史确认"一致；收盘后订阅不会产生虚假 tick。
+
 ## 3. 由此确定 / 仍未确定
 
 确定（可用作契约输入）：
@@ -113,6 +153,8 @@
 - 空页为 200 + 0 行，不携带原因（周末与节假日同形）。
 - 半日市（13:00 ET 收盘）为 210 行，与会话表一致。
 - `session=all` 会返回 Pre/Post/Overnight 行，且页可按上限截断而 `truncated=false`。
+- 交易日历的可接受查询跨度在 41–45 天之间；半日市只在 `halfTradingDays` 中出现。
+- 收盘后订阅只产生 `welcome`/`ack`/`candlesticks_snapshot`，种子行无最终性字段。
 
 仍未确定（本记录不作结论）：
 

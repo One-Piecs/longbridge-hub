@@ -1067,13 +1067,18 @@ func (a *candlestickAggregator) hasHalfDays(market MarketCode) bool {
 }
 
 func (a *candlestickAggregator) setCalendar(market MarketCode, from, to string, tradingDays, halfDays []string, fetchedAt time.Time, ttl time.Duration) {
-	days := make(map[string]struct{}, len(tradingDays))
+	days := make(map[string]struct{}, len(tradingDays)+len(halfDays))
 	for _, day := range tradingDays {
 		days[day] = struct{}{}
 	}
 	half := make(map[string]struct{}, len(halfDays))
 	for _, day := range halfDays {
 		half[day] = struct{}{}
+		// The vendor lists early-close sessions only in halfTradingDays, not in
+		// tradingDays (verified against the live API on 2026-12-05: 2026-11-27
+		// had 210 real bars yet appeared only in halfTradingDays). A half day is
+		// still a trading day, so it must not be skipped as non_trading_day.
+		days[day] = struct{}{}
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()

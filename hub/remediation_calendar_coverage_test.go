@@ -106,3 +106,38 @@ func TestTradePacketFiltersUncoveredEventsWithoutBlockingDirectTrades(t *testing
 		t.Fatalf("dirtyCandleSeriesCount = %d, want 1 after an unverifiable interval", got)
 	}
 }
+
+// A real probe on 2026-12-05 showed the vendor reports early-close sessions only
+// in halfTradingDays, never in tradingDays, while that day does trade (2026-11-27
+// returned 210 one-minute bars). Treating it as a non-trading day would refuse to
+// synthesize on exactly the days the half-day table exists for.
+func TestHalfTradingDayCountsAsTradingDay(t *testing.T) {
+	now := time.Now()
+	local := now.In(tzNewYork)
+	dayAt := func(offset int) time.Time {
+		d := local.AddDate(0, 0, offset)
+		return time.Date(d.Year(), d.Month(), d.Day(), 10, 0, 0, 0, tzNewYork)
+	}
+	dateKey := func(offset int) string { return local.AddDate(0, 0, offset).Format("2006-01-02") }
+
+	agg := newCandlestickAggregator("realtime")
+	// Coverage spans offsets -1..2; offset 0 is a normal trading day, offset 1 is
+	// an early close listed only in halfTradingDays, offset 2 is unlisted.
+	agg.setCalendar(MarketUS, dateKey(-1), dateKey(2), []string{dateKey(0)}, []string{dateKey(1)}, now.Add(-time.Hour), calendarTTL)
+
+	if reason := agg.CalendarSkipReason(MarketUS, TradeSessionIntraday, dayAt(0), now); reason != "" {
+		t.Fatalf("listed trading day rejected as %q", reason)
+	}
+	if reason := agg.CalendarSkipReason(MarketUS, TradeSessionIntraday, dayAt(1), now); reason != "" {
+		t.Fatalf("half trading day rejected as %q, want usable", reason)
+	}
+	if _, ok := agg.halfDays[MarketUS][dateKey(1)]; !ok {
+		t.Fatal("half-day table was not retained")
+	}
+	if reason := agg.CalendarSkipReason(MarketUS, TradeSessionIntraday, dayAt(2), now); reason != "non_trading_day" {
+		t.Fatalf("unlisted in-range day reason = %q, want non_trading_day", reason)
+	}
+	if reason := agg.CalendarSkipReason(MarketUS, TradeSessionIntraday, dayAt(4), now); reason != "out_of_range" {
+		t.Fatalf("day outside coverage reason = %q, want out_of_range", reason)
+	}
+}

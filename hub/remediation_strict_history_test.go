@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	protocol "github.com/longbridge/openapi-protocol/go"
 )
 
 // probedHistoryConfig returns a test config that declares the cursor semantics
@@ -191,5 +193,24 @@ func TestUnverifiedContractShapeUnchanged(t *testing.T) {
 	}
 	if _, ok := decoded["evidence"]; ok {
 		t.Fatalf("unverified cursor must not carry probe evidence: %v", decoded)
+	}
+}
+
+// A real probe hit upstream 301600 ("too many query days") and the hub reported
+// it as 404 SYMBOL_NOT_FOUND. That sends a caller hunting a symbol bug instead of
+// shrinking the range, so the mapping is pinned here.
+func TestUpstreamTooManyQueryDaysIsNotASymbolError(t *testing.T) {
+	hubErr := MapLongbridgeError(&protocol.LBError{Status: 7, Code: 301600, Message: "too many query days"})
+	if hubErr.Status != 400 || hubErr.Code != "UPSTREAM_INVALID_REQUEST" {
+		t.Fatalf("301600 mapped to %d %s, want 400 UPSTREAM_INVALID_REQUEST", hubErr.Status, hubErr.Code)
+	}
+	if !hubErr.HasUpstreamCode(301600) {
+		t.Fatal("upstream code was not preserved")
+	}
+
+	// 301603 keeps meaning "unknown symbol".
+	other := MapLongbridgeError(&protocol.LBError{Status: 7, Code: 301603, Message: "unknown symbol"})
+	if other.Status != 404 || other.Code != "SYMBOL_NOT_FOUND" {
+		t.Fatalf("301603 mapped to %+v, want 404 SYMBOL_NOT_FOUND", other)
 	}
 }

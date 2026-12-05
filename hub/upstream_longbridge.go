@@ -2293,7 +2293,13 @@ func MapLongbridgeError(err error) *HubError {
 	var mapped *HubError
 	if upstreamCode != nil {
 		switch *upstreamCode {
-		case 301600, 301603:
+		case 301600:
+			// A real probe on 2026-12-05 showed 301600 is "too many query days",
+			// not an unknown symbol: a full-year /v1/trading-days range is
+			// rejected by the vendor. Reporting 404 SYMBOL_NOT_FOUND here sent
+			// callers looking for a symbol bug that does not exist.
+			mapped = NewUpstreamHubError(400, "UPSTREAM_INVALID_REQUEST", msg, *upstreamCode)
+		case 301603:
 			mapped = NewUpstreamHubError(404, "SYMBOL_NOT_FOUND", msg, *upstreamCode)
 		case 301604:
 			mapped = NewUpstreamHubError(403, "QUOTE_PERMISSION_DENIED", msg, *upstreamCode)
