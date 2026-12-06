@@ -160,9 +160,15 @@ type recordedLBRequest struct {
 
 type mockLBClient struct {
 	lbclient.Client
-	mu   sync.Mutex
-	reqs []recordedLBRequest
-	onDo func(ctx context.Context, req *lbclient.Request) (*protocol.Packet, error)
+	mu     sync.Mutex
+	reqs   []recordedLBRequest
+	closed atomic.Bool
+	onDo   func(ctx context.Context, req *lbclient.Request) (*protocol.Packet, error)
+}
+
+func (m *mockLBClient) Close(error) error {
+	m.closed.Store(true)
+	return nil
 }
 
 func (m *mockLBClient) Do(ctx context.Context, req *lbclient.Request, _ ...lbclient.RequestOption) (*protocol.Packet, error) {
@@ -546,4 +552,103 @@ func TestLongbridgeUpstreamSDKWaitTimeoutIsAmbiguous(t *testing.T) {
 	if !isAmbiguousWireError(context.Background(), err) {
 		t.Fatalf("SDK wait timeout must be ambiguous even when the caller context is alive, got %v", err)
 	}
+}
+
+func TestLongbridgeUpstreamStateTransitionsNoDeadlock(t *testing.T) {
+	t.Run("Init degraded transition does not deadlock", func(t *testing.T) {
+		u := NewLongbridgeUpstream(HubConfig{AuthMode: "apikey"})
+		var mu sync.Mutex
+		var states []string
+		u.SetListeners(UpstreamListeners{
+			OnRecoveryState: func(state string) {
+				_ = u.RecoveryState()
+				_, _ = u.Meta(context.Background())
+				mu.Lock()
+				states = append(states, state)
+				mu.Unlock()
+			},
+		})
+
+		done := make(chan UpstreamMeta, 1)
+		go func() {
+			done <- u.Init(context.Background())
+		}()
+
+		var meta UpstreamMeta
+		select {
+		case meta = <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("Init deadlocked on degraded transition")
+		}
+
+		if meta.Ready || meta.Status != "auth_required" {
+			t.Fatalf("Meta = %+v, want Ready=false Status=auth_required", meta)
+		}
+		if got := u.RecoveryState(); got != RecoveryStateDegraded {
+			t.Fatalf("RecoveryState = %q, want %q", got, RecoveryStateDegraded)
+		}
+		mu.Lock()
+		gotStates := slices.Clone(states)
+		mu.Unlock()
+		wantStates := []string{RecoveryStateDegraded}
+		if !slices.Equal(gotStates, wantStates) {
+			t.Fatalf("states = %v, want %v", gotStates, wantStates)
+		}
+	})
+
+	t.Run("installClient recovery and epoch bump do not deadlock", func(t *testing.T) {
+		u := NewLongbridgeUpstream(HubConfig{})
+		defer func() { _ = u.Close() }()
+
+		var mu sync.Mutex
+		var states []string
+		var epochs []int64
+		u.SetListeners(UpstreamListeners{
+			OnRecoveryState: func(state string) {
+				_ = u.RecoveryState()
+				mu.Lock()
+				states = append(states, state)
+				mu.Unlock()
+			},
+			OnEpochChange: func(epoch int64) {
+				_ = u.UpstreamEpoch()
+				mu.Lock()
+				epochs = append(epochs, epoch)
+				mu.Unlock()
+			},
+		})
+
+		u.setDegraded("oauth", "error", "context deadline exceeded")
+
+		cl1 := &mockLBClient{}
+		cl2 := &mockLBClient{}
+		if !u.installClient(cl1, nil, "oauth") {
+			t.Fatal("first installClient = false, want true")
+		}
+		if !u.installClient(cl2, nil, "oauth") {
+			t.Fatal("second installClient = false, want true")
+		}
+
+		if !cl1.closed.Load() {
+			t.Fatal("expected first client to be closed on replacement")
+		}
+		if got := u.RecoveryState(); got != RecoveryStateConnected {
+			t.Fatalf("RecoveryState = %q, want %q", got, RecoveryStateConnected)
+		}
+		if got := u.UpstreamEpoch(); got != 2 {
+			t.Fatalf("UpstreamEpoch = %d, want 2", got)
+		}
+		mu.Lock()
+		gotStates := slices.Clone(states)
+		gotEpochs := slices.Clone(epochs)
+		mu.Unlock()
+		wantStates := []string{RecoveryStateDegraded, RecoveryStateConnected}
+		if !slices.Equal(gotStates, wantStates) {
+			t.Fatalf("states = %v, want %v", gotStates, wantStates)
+		}
+		wantEpochs := []int64{2}
+		if !slices.Equal(gotEpochs, wantEpochs) {
+			t.Fatalf("epochs = %v, want %v", gotEpochs, wantEpochs)
+		}
+	})
 }

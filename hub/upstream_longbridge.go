@@ -534,10 +534,7 @@ func (u *LongbridgeUpstream) connectWithConfig(ctx context.Context, authMode str
 		return meta
 	}
 
-	u.mu.Lock()
-	if u.closed {
-		u.mu.Unlock()
-		_ = cl.Close(nil)
+	if !u.installClient(cl, httpCli, authMode) {
 		return UpstreamMeta{
 			Ready:    false,
 			Status:   "error",
@@ -546,27 +543,6 @@ func (u *LongbridgeUpstream) connectWithConfig(ctx context.Context, authMode str
 			Packages: make([]UpstreamPackageInfo, 0),
 		}
 	}
-	if u.client != nil {
-		_ = u.client.Close(nil)
-	}
-	u.client = cl
-	u.httpClient = httpCli
-	u.authMode = authMode
-	u.authStatus = "connected"
-	u.authReason = ""
-	u.cachedMeta = nil
-	epoch := u.epoch.Add(1)
-	u.setRecoveryState(RecoveryStateConnected)
-	u.notifyEpochChange(epoch)
-	if !u.pushWorkerStarted {
-		u.pushWorkerStarted = true
-		u.pushWG.Go(u.runPushWorker)
-		// The overflow latch gets its own consumer: a full push queue must not
-		// be able to delay invalidation of the live tails it just invalidated.
-		u.pushWG.Go(u.runOverflowController)
-		u.pushWG.Go(u.runCalendarRefresher)
-	}
-	u.mu.Unlock()
 
 	meta, err := u.Meta(ctx)
 	if err != nil {
@@ -633,17 +609,52 @@ func RetryStartupInit(
 	}
 }
 
+func (u *LongbridgeUpstream) installClient(cl lbclient.Client, httpCli *lbhttp.Client, authMode string) bool {
+	u.mu.Lock()
+	if u.closed {
+		u.mu.Unlock()
+		_ = cl.Close(nil)
+		return false
+	}
+	oldClient := u.client
+	u.client = cl
+	u.httpClient = httpCli
+	u.authMode = authMode
+	u.authStatus = "connected"
+	u.authReason = ""
+	u.cachedMeta = nil
+	epoch := u.epoch.Add(1)
+	if !u.pushWorkerStarted {
+		u.pushWorkerStarted = true
+		u.pushWG.Go(u.runPushWorker)
+		// The overflow latch gets its own consumer: a full push queue must not
+		// be able to delay invalidation of the live tails it just invalidated.
+		u.pushWG.Go(u.runOverflowController)
+		u.pushWG.Go(u.runCalendarRefresher)
+	}
+	u.mu.Unlock()
+
+	if oldClient != nil {
+		_ = oldClient.Close(nil)
+	}
+	u.setRecoveryState(RecoveryStateConnected)
+	u.notifyEpochChange(epoch)
+	return true
+}
+
 func (u *LongbridgeUpstream) setDegraded(authMode, status, reason string) {
 	u.mu.Lock()
-	defer u.mu.Unlock()
-	if u.client != nil {
-		_ = u.client.Close(nil)
-		u.client = nil
-	}
+	oldClient := u.client
+	u.client = nil
 	u.authMode = authMode
 	u.authStatus = status
 	u.authReason = reason
 	u.cachedMeta = nil
+	u.mu.Unlock()
+
+	if oldClient != nil {
+		_ = oldClient.Close(nil)
+	}
 	u.setRecoveryState(RecoveryStateDegraded)
 }
 
