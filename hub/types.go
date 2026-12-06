@@ -426,3 +426,20 @@ type UpstreamQuoteClient interface {
 	SetListeners(listeners UpstreamListeners)
 	Close() error
 }
+
+// NormalizedNewsItem represents a stock news item returned by Longbridge OpenAPI.
+type NormalizedNewsItem struct {
+	ID            string `json:"id"`
+	Title         string `json:"title"`
+	Description   string `json:"description,omitempty"`
+	URL           string `json:"url"`
+	PublishedAt   int64  `json:"publishedAt"`
+	CommentsCount int32  `json:"commentsCount,omitempty"`
+	LikesCount    int32  `json:"likesCount,omitempty"`
+	SharesCount   int32  `json:"sharesCount,omitempty"`
+}
+
+// UpstreamNewsClient is an optional capability for upstreams that serve stock news.
+type UpstreamNewsClient interface {
+	News(ctx context.Context, symbol, language string) ([]NormalizedNewsItem, error)
+}

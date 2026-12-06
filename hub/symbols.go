@@ -392,3 +392,35 @@ func ParsePositiveInt(raw string, fallback, minVal, maxVal int, fieldName string
 	}
 	return n, nil
 }
+
+func normalizeNewsLanguage(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "zh", "zh-cn", "zh-hans":
+		return "zh-CN", true
+	case "zh-hk", "zh-tw", "zh-hant":
+		return "zh-HK", true
+	case "en", "en-us", "en-gb":
+		return "en", true
+	default:
+		return "", false
+	}
+}
+
+// ParseNewsLanguage normalizes an Accept-Language selector for Longbridge content
+// requests, falling back to fallback (or zh-CN) when raw is empty.
+func ParseNewsLanguage(raw, fallback string) (string, error) {
+	if strings.TrimSpace(raw) == "" {
+		if lang, ok := normalizeNewsLanguage(fallback); ok {
+			return lang, nil
+		}
+		return "zh-CN", nil
+	}
+	if lang, ok := normalizeNewsLanguage(raw); ok {
+		return lang, nil
+	}
+	return "", NewHubError(
+		400,
+		"INVALID_PARAMETER",
+		fmt.Sprintf("Invalid lang %q. Expected zh-CN, zh-HK, or en", raw),
+	)
+}

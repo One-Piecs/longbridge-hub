@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"slices"
@@ -17,6 +19,7 @@ import (
 
 	lb "github.com/longbridge/openapi-go"
 	lbconfig "github.com/longbridge/openapi-go/config"
+	lbcontentjs "github.com/longbridge/openapi-go/content/jsontypes"
 	lbhttp "github.com/longbridge/openapi-go/http"
 	"github.com/longbridge/openapi-go/oauth"
 	quotev1 "github.com/longbridge/openapi-protobufs/gen/go/quote"
@@ -1105,6 +1108,43 @@ func (u *LongbridgeUpstream) StaticInfo(ctx context.Context, symbols []string) (
 			Bps:               parseOptFloat(info.GetBps()),
 			DividendYield:     parseOptFloat(info.GetDividendYield()),
 			Board:             info.GetBoard(),
+		})
+	}
+	return out, nil
+}
+
+// News fetches news articles for symbol in the requested language via Longbridge OpenAPI.
+func (u *LongbridgeUpstream) News(ctx context.Context, symbol, language string) ([]NormalizedNewsItem, error) {
+	u.mu.RLock()
+	httpCli := u.httpClient
+	closed := u.closed
+	u.mu.RUnlock()
+	if closed || httpCli == nil {
+		return nil, NewHubError(503, "UPSTREAM_UNAVAILABLE", "Longbridge upstream HTTP client is not connected")
+	}
+	lang, err := ParseNewsLanguage(language, u.config.Language)
+	if err != nil {
+		return nil, err
+	}
+	var resp lbcontentjs.NewsList
+	path := fmt.Sprintf("/v1/content/%s/news", url.PathEscape(symbol))
+	if err := httpCli.Get(ctx, path, url.Values{}, &resp, lbhttp.WithHeader(http.Header{"Accept-Language": {lang}})); err != nil {
+		return nil, MapLongbridgeError(err)
+	}
+	out := make([]NormalizedNewsItem, 0, len(resp.Items))
+	for _, item := range resp.Items {
+		if item == nil {
+			continue
+		}
+		out = append(out, NormalizedNewsItem{
+			ID:            item.Id,
+			Title:         item.Title,
+			Description:   item.Description,
+			URL:           item.Url,
+			PublishedAt:   item.PublishedAt,
+			CommentsCount: item.CommentsCount,
+			LikesCount:    item.LikesCount,
+			SharesCount:   item.SharesCount,
 		})
 	}
 	return out, nil

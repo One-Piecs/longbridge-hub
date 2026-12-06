@@ -11,7 +11,10 @@ import (
 	"time"
 )
 
-const historyUnsupportedTTL = 6 * time.Hour
+const (
+	historyUnsupportedTTL = 6 * time.Hour
+	defaultNewsTTL        = 3 * time.Minute
+)
 
 func klineTTL(period PeriodKey) time.Duration {
 	switch period {
@@ -138,6 +141,7 @@ type MarketGateway struct {
 	quoteCache  *TTLCache[string, NormalizedQuote]
 	staticCache *TTLCache[string, NormalizedStaticInfo]
 	klineCache  *TTLCache[string, []NormalizedCandlestick]
+	newsCache   *TTLCache[string, []NormalizedNewsItem]
 
 	quoteBatcher  *SymbolBatcher[NormalizedQuote]
 	staticBatcher *SymbolBatcher[NormalizedStaticInfo]
@@ -149,6 +153,7 @@ type MarketGateway struct {
 	sfCalc     *Singleflight[[]NormalizedCalcIndex]
 	sfSession  *Singleflight[[]NormalizedTradingSession]
 	sfDays     *Singleflight[NormalizedTradingDays]
+	sfNews     *Singleflight[[]NormalizedNewsItem]
 
 	histMu                  sync.Mutex
 	historyUnsupportedUntil time.Time
@@ -196,6 +201,7 @@ func NewMarketGateway(opts MarketGatewayOptions) *MarketGateway {
 		quoteCache:    NewTTLCache[string, NormalizedQuote](2000, nowFn),
 		staticCache:   NewTTLCache[string, NormalizedStaticInfo](4000, nowFn),
 		klineCache:    NewTTLCache[string, []NormalizedCandlestick](2000, nowFn),
+		newsCache:     NewTTLCache[string, []NormalizedNewsItem](1000, nowFn),
 		sfCandles:     NewSingleflight[[]NormalizedCandlestick](),
 		sfDepth:       NewSingleflight[NormalizedDepth](),
 		sfTrades:      NewSingleflight[[]NormalizedTrade](),
@@ -203,6 +209,7 @@ func NewMarketGateway(opts MarketGatewayOptions) *MarketGateway {
 		sfCalc:        NewSingleflight[[]NormalizedCalcIndex](),
 		sfSession:     NewSingleflight[[]NormalizedTradingSession](),
 		sfDays:        NewSingleflight[NormalizedTradingDays](),
+		sfNews:        NewSingleflight[[]NormalizedNewsItem](),
 	}
 
 	g.quoteBatcher = NewSymbolBatcher(SymbolBatcherOptions[NormalizedQuote]{
@@ -627,6 +634,41 @@ func (g *MarketGateway) GetTradingDays(ctx context.Context, market MarketCode, b
 	return days, err
 }
 
+// GetNews returns cached or freshly fetched news items for symbol in language.
+func (g *MarketGateway) GetNews(ctx context.Context, symbol, language string, refresh bool, priority Priority) ([]NormalizedNewsItem, bool, error) {
+	lang, err := ParseNewsLanguage(language, g.config.Language)
+	if err != nil {
+		return nil, false, err
+	}
+	cacheKey := fmt.Sprintf("news:%s:%s", symbol, lang)
+	if !refresh {
+		if cached, ok := g.newsCache.Get(cacheKey); ok {
+			return slices.Clone(cached), true, nil
+		}
+	}
+	nc, ok := g.upstream.(UpstreamNewsClient)
+	if !ok {
+		return nil, false, NewHubError(501, "NEWS_UNSUPPORTED", "Upstream does not support news")
+	}
+	sfKey := cacheKey
+	if refresh {
+		sfKey += ":refresh"
+	}
+	items, _, err := g.sfNews.DoPriority(ctx, sfKey, priority, func(c context.Context) ([]NormalizedNewsItem, error) {
+		return ScheduleTyped(g.Limiter, c, priority, "news", func(inner context.Context) ([]NormalizedNewsItem, error) {
+			return nc.News(inner, symbol, lang)
+		})
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	if items == nil {
+		items = make([]NormalizedNewsItem, 0)
+	}
+	g.newsCache.Set(cacheKey, slices.Clone(items), defaultNewsTTL)
+	return slices.Clone(items), false, nil
+}
+
 func (g *MarketGateway) Close() {
 	g.quoteBatcher.Close()
 	g.staticBatcher.Close()
@@ -635,6 +677,7 @@ func (g *MarketGateway) Close() {
 	g.quoteCache.Clear()
 	g.staticCache.Clear()
 	g.klineCache.Clear()
+	g.newsCache.Clear()
 }
 
 func sortCandlesCopy(rows []NormalizedCandlestick) []NormalizedCandlestick {
