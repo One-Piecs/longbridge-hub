@@ -1,9 +1,11 @@
-bin/
-dist/
-*.test
-*.out
+/data/
+**/data/
+/bin/
+/hub-demo
+/hub-demo.exe
+*.db
+*.db-wal
+*.db-shm
 .env
 *.env
 *.log
-.DS_Store
-.openidea/

@@ -1,0 +1,210 @@
+package hub
+
+import (
+	"context"
+	"sync"
+	"time"
+)
+
+type listener struct {
+	symbol string
+	ch     chan Event
+}
+type Hub struct {
+	p            Provider
+	limit, queue int
+	ops          sync.Mutex // serialize upstream changes and shutdown; never held by Publish
+	mu           sync.Mutex
+	clients      map[uint64]listener
+	refs         map[string]int
+	upstream     map[string]bool
+	latest       map[string]Quote
+	next, seq    uint64
+	closed       bool
+	uncertain    bool
+}
+
+func New(p Provider, limit, queue int) *Hub {
+	if limit < 1 || limit > 500 {
+		limit = 480
+	}
+	if queue < 1 {
+		queue = 64
+	}
+	return &Hub{p: p, limit: limit, queue: queue, clients: map[uint64]listener{}, refs: map[string]int{}, upstream: map[string]bool{}, latest: map[string]Quote{}}
+}
+func (h *Hub) Quotes(ctx context.Context, symbols []string) ([]Quote, error) {
+	if len(symbols) == 0 || len(symbols) > 500 {
+		return nil, ErrInvalid
+	}
+	ss := make([]string, 0, len(symbols))
+	seen := map[string]bool{}
+	for _, s := range symbols {
+		n, e := Normalize(s)
+		if e != nil {
+			return nil, e
+		}
+		if !seen[n] {
+			ss = append(ss, n)
+			seen[n] = true
+		}
+	}
+	h.mu.Lock()
+	closed := h.closed
+	h.mu.Unlock()
+	if closed {
+		return nil, ErrClosed
+	}
+	return h.p.Quotes(ctx, ss)
+}
+func (h *Hub) History(ctx context.Context, q Query) (Series, error) {
+	q, e := Validate(q)
+	if e != nil {
+		return Series{}, e
+	}
+	h.mu.Lock()
+	closed := h.closed
+	h.mu.Unlock()
+	if closed {
+		return Series{}, ErrClosed
+	}
+	return h.p.History(ctx, q)
+}
+func (h *Hub) Subscribe(ctx context.Context, s string) (<-chan Event, func(), error) {
+	s, e := Normalize(s)
+	if e != nil {
+		return nil, nil, e
+	}
+	h.ops.Lock()
+	defer h.ops.Unlock()
+	h.mu.Lock()
+	if h.closed || h.uncertain {
+		h.mu.Unlock()
+		return nil, nil, ErrClosed
+	}
+	first := !h.upstream[s]
+	if first && len(h.upstream) >= h.limit {
+		h.mu.Unlock()
+		return nil, nil, ErrCapacity
+	}
+	h.next++
+	id := h.next
+	ch := make(chan Event, h.queue)
+	h.clients[id] = listener{s, ch}
+	h.refs[s]++
+	if first {
+		h.upstream[s] = true
+	}
+	if q, ok := h.latest[s]; ok {
+		h.seq++
+		ch <- Event{"quote", h.seq, q}
+	}
+	h.mu.Unlock()
+	if first {
+		if e = h.p.Subscribe(ctx, s); e != nil {
+			h.mu.Lock()
+			h.uncertain = true
+			h.removeLocked(id)
+			h.mu.Unlock()
+			return nil, nil, e
+		}
+	}
+	var once sync.Once
+	stop := func() { once.Do(func() { h.unsubscribe(id, s) }) }
+	return ch, stop, nil
+}
+func (h *Hub) removeLocked(id uint64) {
+	if l, ok := h.clients[id]; ok {
+		delete(h.clients, id)
+		h.refs[l.symbol]--
+		if h.refs[l.symbol] == 0 {
+			delete(h.refs, l.symbol)
+		}
+		close(l.ch)
+	}
+}
+func (h *Hub) unsubscribe(id uint64, s string) {
+	h.ops.Lock()
+	defer h.ops.Unlock()
+	h.mu.Lock()
+	h.removeLocked(id)
+	last := !h.closed && h.refs[s] == 0 && h.upstream[s]
+	h.mu.Unlock()
+	if last {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		e := h.p.Unsubscribe(ctx, s)
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if e == nil {
+			delete(h.upstream, s)
+			delete(h.latest, s)
+		} else {
+			h.uncertain = true
+		}
+	}
+}
+
+// Publish is safe from the provider callback; bounded queues close slow clients
+// instead of silently dropping events. Client must reconnect and pull snapshot.
+func (h *Hub) Publish(q Quote) {
+	s, e := Normalize(q.Symbol)
+	if e != nil || q.EventAt <= 0 || q.Last == "" {
+		return
+	}
+	q.Symbol = s
+	q.ReceivedAt = time.Now().UnixMilli()
+	h.mu.Lock()
+	if h.closed || !h.upstream[s] {
+		h.mu.Unlock()
+		return
+	}
+	if old, ok := h.latest[s]; ok && q.EventAt < old.EventAt {
+		h.mu.Unlock()
+		return
+	}
+	h.latest[s] = q
+	h.seq++
+	ev := Event{"quote", h.seq, q}
+	var slow []uint64
+	for id, l := range h.clients {
+		if l.symbol == s {
+			select {
+			case l.ch <- ev:
+			default:
+				slow = append(slow, id)
+				h.removeLocked(id)
+			}
+		}
+	}
+	h.mu.Unlock()
+	if len(slow) > 0 {
+		go h.unsubscribe(slow[0], s)
+	}
+}
+func (h *Hub) Status() map[string]any {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	status := "ok"
+	if h.closed {
+		status = "closed"
+	} else if h.uncertain {
+		status = "reconcile_required"
+	}
+	return map[string]any{"status": status, "clients": len(h.clients), "desired_symbols": len(h.refs), "upstream_symbols": len(h.upstream), "limit": h.limit}
+}
+func (h *Hub) Close() error {
+	h.ops.Lock()
+	defer h.ops.Unlock()
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return nil
+	}
+	h.closed = true
+	for id := range h.clients {
+		h.removeLocked(id)
+	}
+	h.mu.Unlock()
+	return h.p.Close()
+}

@@ -1,0 +1,17 @@
+# Local verification
+Mon Dec  7 18:33:12 UTC 2026
+go version go1.23.2 linux/amd64
+$ go test -race -count=1 ./...
+?   	github.com/One-Piecs/longbridge-hub/v3/cmd/hub-demo	[no test files]
+ok  	github.com/One-Piecs/longbridge-hub/v3/hub	1.015s
+ok  	github.com/One-Piecs/longbridge-hub/v3/storage	1.012s
+$ go vet ./...
+PASS
+$ go build -o /tmp/longbridge-hub-v3-demo ./cmd/hub-demo
+PASS
+$ python scripts/check-schema.py
+PASS: SQLite schema, WAL, rollback, revision retention, outbox, reopen, integrity_check
+$ bash -n scripts/prepare-v3.sh
+PASS
+NOT RUN: persist Go module integration tests (modernc dependency not downloaded); live SDK compilation and real account tests (network DNS failure, Go 1.23 local); GitHub CI; cross-platform runtime; migration script remote execution.
+GitHub create_tree and create_branch: HTTP 403 Resource not accessible by integration. No remote branch/commit created.

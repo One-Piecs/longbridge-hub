@@ -1,0 +1,24 @@
+# 开发路线、任务与发布门槛
+
+状态定义：DONE=有本地实际证据；SOURCE=已编写但真实依赖/运行未验证；TODO=设计待实现。P0 未完成不得宣称可替换 V2。
+
+| 阶段 | 优先级 | 任务 / 验收 | 当前 |
+|---|---|---|---|
+| 0 | P0 | Clean-room Core、规范化、基础引用计数、有限队列、HTTP/SSE、根模块 Go test/race/vet | DONE（基础） |
+| 1 | P0 | SQLite schema、版本及 outbox、持久化读取、真实 Go 驱动、原子回滚/重启 | SOURCE（Go SQL 编译、SQL smoke 已做；driver 待验） |
+| 2 | P0 | SDK v0.31.0 编译、OAuth、真实 quote/history、权限 profile | SOURCE（draft） |
+| 3 | P0 | Owner lock、epoch、重连、Desired/Actual、多频道、订阅恢复 | TODO |
+| 4 | P0 | US/HK/CN 日历、DST/半日/午休/夜盘、权限和复权版本 | TODO |
+| 5 | P0 | L1、Coverage、Singleflight、优先调度、历史分页/额度/增量 | TODO |
+| 6 | P0 | 逐笔聚合、权威确认、缺口修复与修订通知 | TODO |
+| 7 | P0 | DB UUID、精确 snapshot cursor、outbox retention、WS resume、V2 兼容 | TODO |
+| 8 | P0 | 外置/内嵌 Go Core 统一、OpenBar Chan/Wave/Pine 因果性、数据修正与离线 | TODO |
+| 9 | P0 | 故障注入、保留预算、备份/恢复、ACL、跨平台实机、许可 | TODO |
+| 10 | P1 | 监控、预加载、自选扫描、管理 Dashboard | TODO |
+| 11 | P2 | Parquet/DuckDB、其他 provider | TODO |
+
+## 发布门槛
+实际测试记录包含 commit、机器、系统、SDK、依赖版本、日历版本、数据许可、样本 checksum。目标：同账号单 Owner，实际权限下接近订阅上限不超配；缓存首屏 P95 目标 <50ms（需定义设备/样本）；无无界队列、关键事件无静默丢失、回测无未来数据。监控 p50/p95/p99、RSS、磁盘、WAL、队列、恢复时长。真实 US/HK/CN quote+history+session smoke 至少一次且权限符合；无许可不采集。所有 P0、race/vet、CI、跨平台实机验收通过才发 v3.0.0。先用预发行版本；不要移动 main 或原 tags。
+
+## Git 交付方式
+原 repo `One-Piecs/longbridge-hub`，基线 7b47453965067295586955a18c0b030d4fa12be1；新 v3 独立源码树，保留父提交、MIT。当前 GitHub 连接写权限 403，远程未创建。解压后 `bash scripts/prepare-v3.sh /path/to/new/checkout`（需要联网；目标必须不存在；不覆盖已有 v3；脚本不 push）。检查 diff、运行三模块测试、生成并提交 go.sum 后再 `git commit` / `git push -u origin v3`。main 不变；禁止 force push。若远程 v3 已存在，停止并审查，不自动替换。
