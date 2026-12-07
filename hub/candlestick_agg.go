@@ -603,6 +603,19 @@ func (s *candleSeriesState) applyTrade(halfDays map[string]struct{}, pushMode st
 		tradeType: sha256.Sum256([]byte(trade.TradeType)), direction: sha256.Sum256([]byte(trade.Direction))}
 	if tail != nil && barTime == tail.candle.Time {
 		if tail.candle.Ambiguous {
+			if fields&updatePrice == 0 || !tail.priceTimeKnown || trade.Time <= tail.lastPriceTime {
+				return nil
+		}
+			bar := tail.candle
+			bar.Close = trade.Price
+			bar.High = max(bar.High, trade.Price)
+			bar.Low = min(bar.Low, trade.Price)
+			tail.candle = bar
+			tail.lastPriceTime = trade.Time
+			s.bars[tail.index] = bar
+			if pushMode == "realtime" && s.sessionAllowed(trade.TradeSession) {
+				return []NormalizedPushCandlestick{s.event(bar, false)}
+			}
 			return nil
 		}
 		if tail.openUpdated && !tail.priceTimeKnown {

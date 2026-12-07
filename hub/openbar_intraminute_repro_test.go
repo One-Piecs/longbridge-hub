@@ -1,0 +1,14 @@
+package hub
+import("testing";"time")
+func TestOpenbarIntraminuteAfterSameSecond(t *testing.T) {
+ s:=newCandleSeriesState("SOXL.US",MarketUS,Period1m,SessionIntraday,"USMain",nil)
+ ts:=time.Date(2026,12,7,10,0,0,0,tzNewYork).Unix()
+ for _,tr:=range []NormalizedTrade{{Time:ts,Price:100,Volume:10,TradeSession:TradeSessionIntraday},{Time:ts,Price:101,Volume:11,TradeSession:TradeSessionIntraday}} { s.applyTrade(nil,"realtime",tr) }
+ if !s.bars[0].Ambiguous {t.Fatal("same-second ambiguity lost")}
+ before:=s.bars[0].Volume
+ events:=s.applyTrade(nil,"realtime",NormalizedTrade{Time:ts+1,Price:102,Volume:12,TradeSession:TradeSessionIntraday})
+ if len(events)!=1 || events[0].Candlestick.Close!=102 || events[0].IsConfirmed || !events[0].Candlestick.Ambiguous {t.Fatalf("later price not provisional: %+v",events)}
+ if s.bars[0].Volume!=before {t.Fatalf("uncertain volume silently changed: %d -> %d",before,s.bars[0].Volume)}
+ next:=s.applyTrade(nil,"realtime",NormalizedTrade{Time:ts+60,Price:103,Volume:10,TradeSession:TradeSessionIntraday})
+ for _,event:=range next {if event.IsConfirmed && event.Candlestick.Time==ts {t.Fatal("ambiguous bar was confirmed")}}
+}
