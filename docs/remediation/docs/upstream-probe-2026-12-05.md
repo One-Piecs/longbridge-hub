@@ -213,3 +213,9 @@ curl -s -H "Authorization: Bearer $LB_HUB_API_TOKEN" \
 ```
 
 探针实例用完即停，既有 44130 实例全程未触碰。
+
+## 10. 2026-12-08 复测（P10a–c）
+
+在部署实例 v2.3.4 上重做了 P4/P5/P8 三个维度（冬令时锚点、夏令时锚点、反向包含），结论不变：
+游标文本按市场本地时区解释并跟随 DST、锚点在双向都包含。详见
+`docs/remediation/docs/history-contract-recheck-2026-12-08.md`。
