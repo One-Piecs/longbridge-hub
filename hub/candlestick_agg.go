@@ -58,8 +58,13 @@ func mustLoadTZ(name string) *time.Location {
 // US235Cutover is the first US trading day on which the exchange's global session
 // (21:00-04:00 ET with a 20:00-21:00 maintenance pause) applies. Until then the
 // legacy 16-hour day stands and overnight is 20:00-04:00. The exchange announcement
-// is authoritative; 2026-12-26 is the announced start.
-const US235Cutover = "2026-12-26"
+// is authoritative: 2026-12-06.
+//
+// Verified against vendor history on 2026-12-07: the 20:00-21:00 ET hour carries only
+// zero-volume placeholder bars (flat OHLC at the last post-session price), while real
+// volume starts at 21:00 ET (2,973,113 on the first minute). So the pause hour is not
+// tradable and must not be bucketed as a session minute.
+const US235Cutover = "2026-12-06"
 
 // usOvernightSpans returns the US overnight spans for one trading day. Before the
 // cutover the session starts at 20:00 (legacy label), from the cutover at 21:00 with

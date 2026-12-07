@@ -208,4 +208,5 @@
   - 覆盖：`TestMisTaggedGlobalSessionTradeResolvesToOvernight`、`TestMisTaggedSessionOutsideGlobalWindowIsDropped`、`TestRowLevelAmbiguityDoesNotInvalidateSeries`、`TestHealthExplainsCandleInvalidations`、`TestOvernight*`、`TestUSSessionsMatch235Schedule`。
   - 已部署：环境变量 `LB_HUB_OVERNIGHT_MODE=synthesize`（env 备份 `hub.local.env.bak-*`），二进制带 `-ovn2` 标记。
 - 本轮复验：`make verify` exit 0。- **23/5 生效日修正（权威：交易所公告，2026-12-26 起）**：新增 `US235Cutover`，会话表按交易日**自动切换**：`< 2026-12-26` 为旧 16 小时制（夜盘 20:00–04:00），`>= 2026-12-26` 为 23/5（夜盘 21:00–04:00，20:00–21:00 维护暂停）。统一由 `sessionSpansFor` 解析，`CandlestickTime` 与 `candleCloseAt` 共用；health 新增 `usSessionSchedule`/`us235Cutover`。测试按两侧分别断言（旧制 20:30 属夜盘；新制 20:30/20:00 不成桶、21:00 起）。`scripts/probe-23-5-session.sh` 的基线提示与判定日期改为 2026-12-26。
+- 本轮复验：`make verify` exit 0。- **23/5 生效日最终确认（交易所公告：2026-12-06）**：`US235Cutover` 改为 `2026-12-06`，即**当前已在 23/5 制度下**（夜盘 21:00 → 次日 04:00）；旧 16 小时制（夜盘 20:00–04:00）只用于 12-05 及更早的历史时间戳。真实数据佐证：20:00–21:00 ET 只有 `volume=0`、OHLC 恒为 40.331 的占位行，21:00 起首分钟成交量 2,973,113 —— 该小时不可交易、不能成桶。health `usSessionSchedule` 现在应为 `235`。
 - 本轮复验：`make verify` exit 0。

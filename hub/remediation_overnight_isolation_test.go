@@ -151,11 +151,11 @@ func TestUSSessionsMatch235Schedule(t *testing.T) {
 	// Before the announced cutover the legacy 16-hour day stands: overnight starts
 	// at 20:00, so a 20:30 tick is real overnight data.
 	legacy := []tc{
-		{"legacy overnight start", TradeSessionOvernight, at(15, 20, 0), true, [2]int{20, 0}},
-		{"legacy 20:30 is overnight", TradeSessionOvernight, at(15, 20, 30), true, [2]int{20, 30}},
-		{"legacy late overnight", TradeSessionOvernight, at(15, 23, 59), true, [2]int{23, 59}},
-		{"legacy pre-dawn", TradeSessionOvernight, at(15, 3, 30), true, [2]int{3, 30}},
-		{"legacy post end", TradeSessionOvernight, at(15, 19, 59), false, [2]int{}},
+		{"legacy overnight start", TradeSessionOvernight, at(4, 20, 0), true, [2]int{20, 0}},
+		{"legacy 20:30 is overnight", TradeSessionOvernight, at(4, 20, 30), true, [2]int{20, 30}},
+		{"legacy late overnight", TradeSessionOvernight, at(4, 23, 59), true, [2]int{23, 59}},
+		{"legacy pre-dawn", TradeSessionOvernight, at(4, 3, 30), true, [2]int{3, 30}},
+		{"legacy post end", TradeSessionOvernight, at(4, 19, 59), false, [2]int{}},
 	}
 	// From 2026-12-26 the exchange global session starts at 21:00 and 20:00-21:00 is
 	// maintenance, so a 20:30 tick is not a session minute.
@@ -187,7 +187,7 @@ func TestUSSessionsMatch235Schedule(t *testing.T) {
 	run(legacy)
 	run(cutover)
 
-	if got := SessionScheduleName(time.Date(2026, 12, 15, 12, 0, 0, 0, tzNewYork)); got != "legacy-16h" {
+	if got := SessionScheduleName(time.Date(2026, 12, 4, 12, 0, 0, 0, tzNewYork)); got != "legacy-16h" {
 		t.Fatalf("schedule before cutover = %q", got)
 	}
 	if got := SessionScheduleName(time.Date(2026, 12, 28, 12, 0, 0, 0, tzNewYork)); got != "235" {
@@ -195,10 +195,10 @@ func TestUSSessionsMatch235Schedule(t *testing.T) {
 	}
 
 	// The regular session is untouched on both sides of the cutover.
-	if _, ok := CandlestickTime(MarketUS, "USMain", TradeSessionIntraday, nil, Period1m, at(15, 16, 5)); ok {
+	if _, ok := CandlestickTime(MarketUS, "USMain", TradeSessionIntraday, nil, Period1m, at(28, 16, 5)); ok {
 		t.Fatal("intraday accepted a post-close minute")
 	}
-	if _, ok := CandlestickTime(MarketUS, "USMain", TradeSessionPost, nil, Period1m, at(15, 20, 0)); ok {
+	if _, ok := CandlestickTime(MarketUS, "USMain", TradeSessionPost, nil, Period1m, at(28, 20, 0)); ok {
 		t.Fatal("post session accepted 20:00, which is the overnight window start")
 	}
 }
