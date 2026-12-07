@@ -120,6 +120,7 @@ type reliableOutboundSocket struct {
 	streamEpoch  string
 
 	mu     sync.Mutex
+	sendMu sync.Mutex
 	seq    uint64
 	closed bool
 }
@@ -171,6 +172,8 @@ func (r *reliableOutboundSocket) SendClass(data []byte, class outboundFrameClass
 	if frameType == "ping" || frameType == "pong" {
 		return sendInner(r.inner, data, class)
 	}
+	r.sendMu.Lock()
+	defer r.sendMu.Unlock()
 
 	seq, err := r.nextSequence()
 	if err != nil {
@@ -194,7 +197,12 @@ func (r *reliableOutboundSocket) SendClass(data []byte, class outboundFrameClass
 	if err != nil {
 		return err
 	}
-	return sendInner(r.inner, stamped, class)
+	// Sequenced frames must share one FIFO and cannot be coalesced after stamping.
+	if err := sendInner(r.inner, stamped, outboundReliable); err != nil {
+		_ = r.inner.Close(1011, "reliable send failed")
+		return err
+	}
+	return nil
 }
 
 // sendInner uses the class-aware path when the socket supports it, matching what
