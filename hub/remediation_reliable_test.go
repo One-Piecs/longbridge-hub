@@ -335,9 +335,13 @@ func TestReliableEpochChangeSendsGapThenCloses(t *testing.T) {
 
 	mock.getListeners().OnEpochChange(2)
 
+	// The reconnect is announced first (PROTOCOL §4), then the gap, then the close.
+	if first := readStreamFrame(t, conn); first["type"] != "upstream_reconnected" {
+		t.Fatalf("first frame after epoch change = %v, want upstream_reconnected", first["type"])
+	}
 	gap := readStreamFrame(t, conn)
 	if gap["type"] != "gap" {
-		t.Fatalf("frame after epoch change = %v, want gap", gap["type"])
+		t.Fatalf("frame after upstream_reconnected = %v, want gap", gap["type"])
 	}
 	if reason, _ := gap["reason"].(string); reason != "transport_epoch_changed" {
 		t.Fatalf("gap reason = %v", gap["reason"])
@@ -546,5 +550,65 @@ func TestReliableCapabilitiesFieldSet(t *testing.T) {
 		if !want[field] {
 			t.Fatalf("capabilities has undocumented field %q: %+v", field, msg)
 		}
+	}
+}
+
+// PROTOCOL §4: a reconnect is a frame, not something the client has to infer from a
+// gap. It carries the recovery state and the new generation, and precedes the gap that
+// closes the old connection.
+func TestReliableUpstreamReconnectedBeforeGap(t *testing.T) {
+	mock, url := startStreamServer(t)
+	conn := dialStream(t, url+"?protocol=reliable-v1", "secret-hub-token")
+	_ = frameSequence(t, readStreamFrame(t, conn)) // capabilities
+	if err := conn.WriteJSON(map[string]any{"action": "subscribe_candlesticks", "symbol": "SOXL.US", "period": "1m", "session": "all"}); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	for range 2 {
+		readStreamFrame(t, conn)
+	}
+
+	mock.getListeners().OnEpochChange(4)
+
+	reconnected := readStreamFrame(t, conn)
+	if reconnected["type"] != "upstream_reconnected" {
+		t.Fatalf("first frame after reconnect = %v, want upstream_reconnected", reconnected["type"])
+	}
+	if epoch, _ := reconnected["epoch"].(float64); int64(epoch) != 4 {
+		t.Fatalf("upstream_reconnected.epoch = %v, want 4", reconnected["epoch"])
+	}
+	if state, _ := reconnected["recoveryState"].(string); state == "" {
+		t.Fatal("upstream_reconnected carries no recoveryState")
+	}
+	frameSequence(t, reconnected)
+
+	gap := readStreamFrame(t, conn)
+	if gap["type"] != "gap" || gap["reason"] != "transport_epoch_changed" {
+		t.Fatalf("frame after upstream_reconnected = %+v, want the epoch gap", gap)
+	}
+	frameSequence(t, gap)
+}
+
+// subscription_recovered names the generation it recovered, so a collector can tie the
+// ready frame to the epoch whose tails were rebuilt.
+func TestSubscriptionRecoveredCarriesEpoch(t *testing.T) {
+	mock, url := startStreamServer(t)
+	// A legacy client survives the epoch change, which records the new generation.
+	legacy := dialStream(t, url, "secret-hub-token")
+	_ = readStreamFrame(t, legacy) // welcome
+	mock.getListeners().OnEpochChange(5)
+
+	conn := dialStream(t, url+"?protocol=reliable-v1", "secret-hub-token")
+	_ = frameSequence(t, readStreamFrame(t, conn)) // capabilities
+
+	mock.getListeners().OnRecoveryState(RecoveryStateReady)
+	recovered := readStreamFrame(t, conn)
+	if recovered["type"] != "subscription_recovered" {
+		t.Fatalf("frame after READY = %v", recovered["type"])
+	}
+	if epoch, _ := recovered["epoch"].(float64); int64(epoch) != 5 {
+		t.Fatalf("subscription_recovered.epoch = %v, want the generation 5", recovered["epoch"])
+	}
+	if state, _ := recovered["recoveryState"].(string); state != RecoveryStateReady {
+		t.Fatalf("recoveryState = %v", recovered["recoveryState"])
 	}
 }

@@ -84,7 +84,8 @@
 
 | 事件 | Hub 行为 |
 |---|---|
-| 恢复到 `READY` | 广播 `{"type":"subscription_recovered","recoveryState":"READY","symbols":["SOXL.US:1m",...]}`（只声明**传输**恢复） |
+| 上游重连（新世代） | 先发 `{"type":"upstream_reconnected","recoveryState":"<state>","epoch":N}`，随后 epoch `gap`，再以 1011 关闭旧连接 |
+| 恢复到 `READY` | 广播 `{"type":"subscription_recovered","recoveryState":"READY","epoch":N,"symbols":["SOXL.US:1m",...]}`（只声明**传输**恢复） |
 | 非 READY 转换 | 不发帧（避免把中间态当结论） |
 | 上游 epoch 变化 | 可靠连接先收 §5 的 epoch gap，随后被 **1011** 关闭（先排空写队列再关，保证 gap 送达）；必须重新握手 |
 | `sequence` 达 `MaxUint64` | 关闭 1011，**不回绕** |
@@ -114,7 +115,7 @@
 | Q3 | 行包装字段名 `finalKnown` / `isConfirmed` / `revision` / `observedAt` / `quality` 是否按 §4 冻结？ | 按 §4 |
 | Q4 | gap 的 `start` 是否接受 `null`（未知边界）而非猜值？ | 接受 null |
 | Q5 | epoch 变化时"gap 后关闭旧连接"是否同意（保守方案）？ | 关闭 1011 |
-| Q6 | `subscription_recovered.symbols` 用 `symbol:period` 键是否可接受？ | `SOXL.US:1m` |
+| Q6 | `subscription_recovered.symbols` 用 `symbol:period` 键、并附 `epoch` 是否可接受？ | `SOXL.US:1m` + epoch |
 | Q7 | 历史契约声明开关 `LB_HUB_HISTORY_CURSOR_CONTRACT=probed-2026-12-05` 是否可作为 MDS 侧放行严格模式的前提？ | 默认 unverified |
 | Q8 | 301607 守卫跨重启的语义（不伪造恢复时间）是否按 `UNKNOWN` 处理？ | UNKNOWN |
 
@@ -128,7 +129,7 @@
 | §3/§4 watermark 与行级最终性 | `TestReliableSnapshotCarriesWatermarkAndRowFinality` |
 | §5 gap 带区间；legacy 错误帧不变 | `TestReliableInvalidationGapCarriesRange`、`TestLegacyInvalidationKeepsErrorFrame` |
 | §6 epoch gap 后关闭 / legacy 保持 | `TestReliableEpochChangeSendsGapThenCloses`、`TestLegacyEpochChangeKeepsLegacyGap` |
-| §6 恢复帧 | `TestReliableSubscriptionRecoveredFrame` |
+| §6 恢复帧 | `TestReliableSubscriptionRecoveredFrame`、`TestReliableUpstreamReconnectedBeforeGap`、`TestSubscriptionRecoveredCarriesEpoch` |
 | legacy 无 envelope | `TestLegacyStreamHasNoReliableEnvelope`、`TestLegacySnapshotKeepsBareRows` |
 | §7 未知协议 | `TestUnsupportedStreamProtocolRejected` |
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- **`upstream_reconnected` 帧**：上游重连时可靠连接先收到 `{"type":"upstream_reconnected","recoveryState":...,"epoch":N}`，随后才是 epoch `gap` 与关闭；`subscription_recovered` 增加 `epoch`，采集端可把恢复绑定到对应世代。
+- 可靠控制面帧（`capabilities`/`upstream_reconnected`/`subscription_recovered`）纳入控制队列，不再与行情帧混排队列，保证它们相对 gap 的顺序。
+
 ## [v2.3.0] - 2026-12-07
 
 首个包含 R0–R4 整改与 23/5 夜盘支持的版本。Legacy 线协议保持逐字段不变；新能力默认关闭或按需求显式开启。

@@ -12,7 +12,7 @@
 
 **实现状态（Stage 2，已落地）**：快照在可靠连接上改为行级包装 `candlestick/isConfirmed/revision/observedAt/quality/finalKnown`（`finalKnown=false ⇒ isConfirmed=false, quality=PROVISIONAL`，未知 `observedAt` 为 `null`），并携带 `watermark`——发送端写占位符 `"<self>"`，序列化器把它替换为**该帧自身**的 `sequence`，因此 watermark 就是发布屏障本身；上游 epoch 变化时，可靠连接先收到可靠形状的 gap（`reason=transport_epoch_changed`、`affectedSymbols=[]`、`rangeKnown=false`、`start/end=null`），再经"排空后关闭"收到 1011 关闭（旧连接不会被用来跨世代拼接序号）；legacy 连接的 gap 仍是 `code=TRANSPORT_EPOCH_CHANGED` 且保持连接。
 
-**实现状态（Stage 3，已落地）**：能力帧补充 `recoveryState` 与 `upstreamEpoch`，新连接握手即可知道当前恢复态；恢复完成（`READY`）时向可靠连接广播 `subscription_recovered`（`recoveryState=READY`、`symbols` 为当前 live 蜡烛序列键），非 `READY` 转换不产生该帧；失效通知按协议分流——可靠客户端收到 `gap`（`reason` 取失效原因、`affectedSymbols` 精确到标的、`rangeKnown=true` 时 `start/end` 为 UTC 半开区间 RFC3339，边界不可证时仍为 `null`），legacy 客户端继续收 `CANDLE_AMBIGUOUS` 错误帧。
+**实现状态（Stage 3.1，已落地）**：上游重连时向可靠连接先发 `upstream_reconnected`（`recoveryState` + 新 `epoch`），再发 epoch `gap` 并关闭旧连接；`subscription_recovered` 也携带 `epoch`，采集端能把"恢复"绑定到被重建尾部的世代。能力帧补充 `recoveryState` 与 `upstreamEpoch`，新连接握手即可知道当前恢复态；恢复完成（`READY`）时向可靠连接广播 `subscription_recovered`（`recoveryState=READY`、`symbols` 为当前 live 蜡烛序列键），非 `READY` 转换不产生该帧；失效通知按协议分流——可靠客户端收到 `gap`（`reason` 取失效原因、`affectedSymbols` 精确到标的、`rangeKnown=true` 时 `start/end` 为 UTC 半开区间 RFC3339，边界不可证时仍为 `null`），legacy 客户端继续收 `CANDLE_AMBIGUOUS` 错误帧。
 
 features 现声明 `epoch`、`scoped_sequence`、`revision`、`observed_at`、`gap`、`session_filter`、`snapshot_watermark`、`recovery_state`；`reliableUnimplementedFeatures` 为空，但机制与测试保留，防止将来未实现的能力被提前声明。
 

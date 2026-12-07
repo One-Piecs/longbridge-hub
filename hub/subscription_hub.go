@@ -56,7 +56,10 @@ func controlFrameType(data []byte) bool {
 		return false
 	}
 	switch frame.Type {
-	case "welcome", "ack", "error", "control", "gap", "candlesticks_snapshot":
+	case "welcome", "ack", "error", "control", "gap", "candlesticks_snapshot",
+		// Reliable control plane: these must not be coalesced away, and a recovery
+		// frame has to keep its order relative to the gap that follows it.
+		"capabilities", "upstream_reconnected", "subscription_recovered":
 		return true
 	default:
 		return false
@@ -203,6 +206,10 @@ type SubscriptionHub struct {
 
 	// epochGapCount counts live-cache resets announced as gaps on reconnect.
 	epochGapCount int64
+	// recoveryState and upstreamEpoch are the last values the upstream reported, so
+	// recovery frames can carry them without asking the upstream again.
+	recoveryState string
+	upstreamEpoch int64
 }
 
 type SubscriptionHubOptions struct {
@@ -1852,6 +1859,9 @@ func (h *SubscriptionHub) handleBrokersPush(event NormalizedBrokers) {
 // actually completed. READY is only transport normal: MDS still reconciles
 // history, so the frame carries the symbols whose live tails were rebuilt.
 func (h *SubscriptionHub) handleRecoveryStateChange(state string) {
+	h.mu.Lock()
+	h.recoveryState = state
+	h.mu.Unlock()
 	if state != RecoveryStateReady {
 		return
 	}
@@ -1874,6 +1884,7 @@ func (h *SubscriptionHub) handleRecoveryStateChange(state string) {
 	frame := map[string]any{
 		"type":          "subscription_recovered",
 		"recoveryState": state,
+		"epoch":         h.upstreamEpoch,
 		"symbols":       symbols,
 	}
 	for _, ws := range targets {
@@ -1919,6 +1930,11 @@ func (h *SubscriptionHub) handleTransportEpochChange(epoch int64) {
 		}
 	}
 	h.epochGapCount++
+	h.upstreamEpoch = epoch
+	recoveryState := h.recoveryState
+	if recoveryState == "" {
+		recoveryState = RecoveryStateReconnecting
+	}
 	type epochTarget struct {
 		ws       OutboundSocket
 		reliable bool
@@ -1931,6 +1947,14 @@ func (h *SubscriptionHub) handleTransportEpochChange(epoch int64) {
 
 	for _, target := range targets {
 		if target.reliable {
+			// PROTOCOL §4: the reconnect itself is a frame, not something the client
+			// has to infer from a gap. It goes out before the gap so a collector sees
+			// why the generation changed, with the state and the new generation.
+			h.sendJSON(target.ws, map[string]any{
+				"type":          "upstream_reconnected",
+				"recoveryState": recoveryState,
+				"epoch":         epoch,
+			})
 			// PROTOCOL §2: the old reliable connection gets a gap in the reliable
 			// shape and is then closed, so the client re-handshakes instead of
 			// stitching two epochs together under one sequence scope.
