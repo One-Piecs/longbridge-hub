@@ -147,11 +147,11 @@ func TestUSSessionsMatch235Schedule(t *testing.T) {
 		wantOK         bool
 		wantHourMinute [2]int
 	}{
-		{"global session start", TradeSessionOvernight, at(20, 0), true, [2]int{20, 0}},
-		{"maintenance pause is still inside the label window", TradeSessionOvernight, at(20, 30), true, [2]int{20, 30}},
+		{"global session start", TradeSessionOvernight, at(21, 0), true, [2]int{21, 0}},
 		{"late global session", TradeSessionOvernight, at(23, 59), true, [2]int{23, 59}},
 		{"pre-dawn global session", TradeSessionOvernight, at(3, 30), true, [2]int{3, 30}},
-		{"post session end", TradeSessionOvernight, at(19, 59), false, [2]int{}},
+		{"maintenance pause", TradeSessionOvernight, at(20, 30), false, [2]int{}},
+		{"maintenance pause end", TradeSessionOvernight, at(20, 59), false, [2]int{}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -173,9 +173,8 @@ func TestUSSessionsMatch235Schedule(t *testing.T) {
 	if _, ok := CandlestickTime(MarketUS, "USMain", TradeSessionIntraday, nil, Period1m, at(16, 5)); ok {
 		t.Fatal("intraday accepted a post-close minute")
 	}
-	// Post ends where the overnight window begins: 20:00 belongs to overnight.
-	if _, ok := CandlestickTime(MarketUS, "USMain", TradeSessionPost, nil, Period1m, at(20, 0)); ok {
-		t.Fatal("post session accepted 20:00, which is the overnight window start")
+	if _, ok := CandlestickTime(MarketUS, "USMain", TradeSessionPost, nil, Period1m, at(20, 30)); ok {
+		t.Fatal("post session accepted a maintenance-pause minute")
 	}
 }
 

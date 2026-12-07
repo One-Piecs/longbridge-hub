@@ -207,5 +207,4 @@
   - 真实结果：`session=all` 订阅 70 秒产出 **27 条 `Overnight` bar**（provisional，volume 真实），期间 `dirtyCandleSeriesCount=0`、无失效原因、无日历跳过；`session=intraday` 客户端不接收夜盘行。
   - 覆盖：`TestMisTaggedGlobalSessionTradeResolvesToOvernight`、`TestMisTaggedSessionOutsideGlobalWindowIsDropped`、`TestRowLevelAmbiguityDoesNotInvalidateSeries`、`TestHealthExplainsCandleInvalidations`、`TestOvernight*`、`TestUSSessionsMatch235Schedule`。
   - 已部署：环境变量 `LB_HUB_OVERNIGHT_MODE=synthesize`（env 备份 `hub.local.env.bak-*`），二进制带 `-ovn2` 标记。
-- 本轮复验：`make verify` exit 0。- **夜盘窗口校正（按供应商实际标签）**：Overnight 从 `21:00–04:00` 改回 **`20:00–04:00`**（与 SDK `isUSOvernight`（`h<4||h>=20`）一致）；20:00–21:00 维护暂停仍在窗口内但无成交，因此不产生 bar；业务日归属改为 `≥20:00 → 下一自然日`。测试更新：`TestUSSessionsMatch235Schedule`（20:00 起、20:30 属标签窗口、19:59 拒绝、20:00 不属 Post）、`TestOvernightBusinessDayRollsForward`。
 - 本轮复验：`make verify` exit 0。
