@@ -1,5 +1,12 @@
 # Changelog
 
+## [v2.3.4] - 2026-12-08
+
+### Fixed
+
+- **reliable-v1 序号不再跳跃**：此前 wrapper 先分配 connection-scoped `sequence` 再把帧交给底层队列，而队列有两种行为会在编号之后破坏顺序：同一标的的 provisional 帧会被**合并替换**（被替换那帧的号码直接从线上消失，例如 3 跳到 5），control 帧会被**优先发送**（gap / error 可能抢在序号更小的 K 线之前）。现在所有已编号帧统一以 `outboundReliable` 进入同一条 FIFO 且禁止合并，编号与入队在同一把锁内完成，因此线上顺序恒等于序号顺序；keepalive（ping/pong）仍不占号；入队失败会以 1011 关闭连接，而不是让空洞发给客户端。legacy 客户端不受影响（wrapper 只在 `protocol=reliable-v1` 时存在），provisional 合并对 legacy 保持原样。
+- 未放宽客户端校验：没有任何序号容错被加入服务端或客户端契约。
+
 ## [v2.3.3] - 2026-12-07
 
 ### Fixed
