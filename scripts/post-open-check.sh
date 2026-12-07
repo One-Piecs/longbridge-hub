@@ -32,19 +32,33 @@ if [[ -z "$token" ]]; then
   exit 1
 fi
 
-# Only spend vendor calls while the US regular session is actually open: with 23/5
-# trading "today" is no longer a reliable way to decide this.
+# 23/5 trading means the US market is live almost around the clock, so the gate is
+# "is any US session open right now", not "has the regular session opened today".
+# 20:00-21:00 ET is the only pause in the new schedule.
 session_state="$(python3 -c '
 import datetime
 from zoneinfo import ZoneInfo
 now = datetime.datetime.now(ZoneInfo("America/New_York"))
-open_now = now.weekday() < 5 and (now.hour, now.minute) >= (9, 30) and now.hour < 16
-print("open" if open_now else "closed (%s ET)" % now.strftime("%a %H:%M"))
+h = now.hour
+if now.weekday() >= 5 and h < 20:
+    state = "closed (weekend %s ET)" % now.strftime("%a %H:%M")
+elif h == 20:
+    state = "closed (maintenance %s ET)" % now.strftime("%H:%M")
+elif 21 <= h or h < 4:
+    state = "global"
+elif h < 9 or (h == 9 and now.minute < 30):
+    state = "pre"
+elif h < 16:
+    state = "regular"
+else:
+    state = "post"
+print(state)
 ')"
-if [[ "$force" != true && "$session_state" != "open" ]]; then
-  echo "US regular session is not open: $session_state; not spending vendor calls. Use --force to override."
+if [[ "$force" != true && "$session_state" == closed* ]]; then
+  echo "US market not trading: $session_state; not spending vendor calls. Use --force to override."
   exit 4
 fi
+echo "US session: $session_state"
 
 [[ -f "$log_file" ]] || cat > "$log_file" <<'HEAD'
 # 23/5 开盘后检查记录
@@ -88,9 +102,9 @@ IFS=$'\t' read -r h_status u_status epoch dirty overnight <<<"$health"
 # 3) Recent 1m candles for a subscribed symbol (one vendor call on cache miss).
 today="$(TZ=America/New_York date +%Y-%m-%d)"
 recent_code="$(curl -sS -o "$tmp" -w '%{http_code}' -H "Authorization: Bearer $token" \
-  "$base/v1/kline?symbol=SOXL.US&period=1m&count=5&adjust=none&session=intraday")"
+  "$base/v1/kline?symbol=SOXL.US&period=1m&count=5&adjust=none&session=all")"
 recent="$(python3 - "$tmp" "$recent_code" <<'PY'
-import json, sys
+import json, sys, time
 raw = open(sys.argv[1]).read()
 try:
     d = json.loads(raw)
@@ -99,7 +113,18 @@ except Exception:
 rows = d.get("candles") or []
 if not rows:
     print("empty"); raise SystemExit(0)
-print(f"{len(rows)}:{rows[-1].get('timestamp','')}")
+last = rows[-1]
+stamp = last.get("timestamp", "")
+# /v1/kline?session=all returns vendor bars, which during the global session are
+# overnight rows: the hub does not synthesize those, it serves what upstream has.
+age = ""
+try:
+    import datetime
+    t = datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    age = f"{int(time.time() - t.timestamp())}s"
+except Exception:
+    pass
+print(f"{len(rows)}:{stamp}:{last.get('session','')}:age={age}")
 PY
 )"
 
