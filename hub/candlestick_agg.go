@@ -55,6 +55,49 @@ func mustLoadTZ(name string) *time.Location {
 	return loc
 }
 
+// US235Cutover is the first US trading day on which the exchange's global session
+// (21:00-04:00 ET with a 20:00-21:00 maintenance pause) applies. Until then the
+// legacy 16-hour day stands and overnight is 20:00-04:00. The exchange announcement
+// is authoritative; 2026-12-26 is the announced start.
+const US235Cutover = "2026-12-26"
+
+// usOvernightSpans returns the US overnight spans for one trading day. Before the
+// cutover the session starts at 20:00 (legacy label), from the cutover at 21:00 with
+// 20:00-21:00 reserved for maintenance.
+func usOvernightSpans(local time.Time) []sessionSpan {
+	if local.Format("2006-01-02") < US235Cutover {
+		return []sessionSpan{
+			newSessionSpan(0, 0, 0, 4, 0, 0),
+			newSessionSpan(20, 0, 0, 23, 59, 59).withInclusive(),
+		}
+	}
+	return []sessionSpan{
+		newSessionSpan(0, 0, 0, 4, 0, 0),
+		newSessionSpan(21, 0, 0, 23, 59, 59).withInclusive(),
+	}
+}
+
+// SessionScheduleName reports which US session table a date belongs to, for health
+// and for explaining why a bar did or did not appear.
+func SessionScheduleName(local time.Time) string {
+	if local.Format("2006-01-02") < US235Cutover {
+		return "legacy-16h"
+	}
+	return "235"
+}
+
+// sessionSpansFor resolves the spans of one session on one day. US overnight is
+// date-gated because the exchange schedule changes at US235Cutover.
+func sessionSpansFor(sched marketSchedule, market MarketCode, ts TradeSessionName, isHalf bool, local time.Time) []sessionSpan {
+	if market == MarketUS && ts == TradeSessionOvernight {
+		return usOvernightSpans(local)
+	}
+	if isHalf {
+		return sched.halfTradeSessions[ts]
+	}
+	return sched.tradeSessions[ts]
+}
+
 var (
 	tzNewYork  = mustLoadTZ("America/New_York")
 	tzHongKong = mustLoadTZ("Asia/Hong_Kong")
@@ -80,7 +123,7 @@ var (
 			TradeSessionPost:     {newSessionSpan(13, 0, 0, 17, 0, 0)},
 			TradeSessionOvernight: {
 				newSessionSpan(0, 0, 0, 4, 0, 0),
-				newSessionSpan(21, 0, 0, 23, 59, 59).withInclusive(),
+				newSessionSpan(20, 0, 0, 23, 59, 59).withInclusive(),
 			},
 		},
 		lotSize: 1,
@@ -295,12 +338,7 @@ func CandlestickTime(market MarketCode, board string, ts TradeSessionName, halfD
 	t := time.Unix(unixSec, 0).In(sched.location)
 	dateKey := t.Format("2006-01-02")
 	_, isHalf := halfDays[dateKey]
-	var spans []sessionSpan
-	if !isHalf {
-		spans = sched.tradeSessions[ts]
-	} else {
-		spans = sched.halfTradeSessions[ts]
-	}
+	spans := sessionSpansFor(sched, market, ts, isHalf, t)
 	if len(spans) == 0 {
 		return 0, false
 	}
@@ -1335,10 +1373,8 @@ func candleCloseAt(st *candleSeriesState, bar NormalizedCandlestick, halfDays ma
 		return time.Time{}, false
 	}
 	open := time.Unix(bar.Time, 0).In(schedule.location)
-	spans := schedule.tradeSessions[bar.Session]
-	if _, half := halfDays[open.Format("2006-01-02")]; half {
-		spans = schedule.halfTradeSessions[bar.Session]
-	}
+	_, half := halfDays[open.Format("2006-01-02")]
+	spans := sessionSpansFor(schedule, st.market, bar.Session, half, open)
 	sec := open.Hour()*3600 + open.Minute()*60 + open.Second()
 	midnight := time.Date(open.Year(), open.Month(), open.Day(), 0, 0, 0, 0, schedule.location)
 	for _, span := range spans {

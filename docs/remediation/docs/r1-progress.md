@@ -207,4 +207,5 @@
   - 真实结果：`session=all` 订阅 70 秒产出 **27 条 `Overnight` bar**（provisional，volume 真实），期间 `dirtyCandleSeriesCount=0`、无失效原因、无日历跳过；`session=intraday` 客户端不接收夜盘行。
   - 覆盖：`TestMisTaggedGlobalSessionTradeResolvesToOvernight`、`TestMisTaggedSessionOutsideGlobalWindowIsDropped`、`TestRowLevelAmbiguityDoesNotInvalidateSeries`、`TestHealthExplainsCandleInvalidations`、`TestOvernight*`、`TestUSSessionsMatch235Schedule`。
   - 已部署：环境变量 `LB_HUB_OVERNIGHT_MODE=synthesize`（env 备份 `hub.local.env.bak-*`），二进制带 `-ovn2` 标记。
+- 本轮复验：`make verify` exit 0。- **23/5 生效日修正（权威：交易所公告，2026-12-26 起）**：新增 `US235Cutover`，会话表按交易日**自动切换**：`< 2026-12-26` 为旧 16 小时制（夜盘 20:00–04:00），`>= 2026-12-26` 为 23/5（夜盘 21:00–04:00，20:00–21:00 维护暂停）。统一由 `sessionSpansFor` 解析，`CandlestickTime` 与 `candleCloseAt` 共用；health 新增 `usSessionSchedule`/`us235Cutover`。测试按两侧分别断言（旧制 20:30 属夜盘；新制 20:30/20:00 不成桶、21:00 起）。`scripts/probe-23-5-session.sh` 的基线提示与判定日期改为 2026-12-26。
 - 本轮复验：`make verify` exit 0。

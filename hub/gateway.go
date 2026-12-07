@@ -88,6 +88,10 @@ type GatewayHealth struct {
 	// OvernightMode says whether the 23/5 global session is synthesized or only
 	// counted: clients must not infer coverage from the presence of ticks.
 	OvernightMode string `json:"overnightMode,omitempty"`
+	// USSessionSchedule says which US session table applies today (legacy-16h before
+	// the exchange cutover, 235 after), so a missing overnight bar is explainable.
+	USSessionSchedule string `json:"usSessionSchedule,omitempty"`
+	US235Cutover      string `json:"us235Cutover,omitempty"`
 	// CandleInvalidations explains why series stopped synthesizing: without it a
 	// non-zero dirtyCandleSeriesCount cannot be diagnosed from health alone.
 	CandleInvalidations map[string]int `json:"candleInvalidations,omitempty"`
@@ -370,6 +374,8 @@ func (g *MarketGateway) GetHealth(ctx context.Context) (GatewayHealth, error) {
 		DirtyCandleSeriesCount:  dirtySeries,
 		Calendars:               calendars,
 		OvernightMode:           overnightMode,
+		USSessionSchedule:       SessionScheduleName(now.In(tzNewYork)),
+		US235Cutover:            US235Cutover,
 		CandleInvalidations:     candleInvalidations,
 	}, nil
 }

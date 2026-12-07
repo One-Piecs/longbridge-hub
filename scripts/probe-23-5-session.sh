@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # T1 probe: does the vendor's trading-session API publish the US 23/5 overnight
-# segment yet? The change takes effect 2026-12-06 21:00 ET; before that the answer
-# is expected to be "absent".
+# segment yet? The exchange cutover is 2026-12-26; before that the answer is
+# expected to be "absent" (see US235Cutover in hub/candlestick_agg.go).
 #
 # Exit codes: 0 = overnight segment present, 2 = still absent, 1 = probe failed.
 # Appends one row to docs/remediation/docs/us-235-probe-log.md so runs accumulate.
@@ -97,11 +97,11 @@ effective_epoch="$(python3 - <<'PY'
 import datetime
 from zoneinfo import ZoneInfo
 # 2026-12-06 21:00 America/New_York (change takes effect)
-print(int(datetime.datetime(2026, 12, 6, 21, 0, tzinfo=ZoneInfo("America/New_York")).timestamp()))
+print(int(datetime.datetime(2026, 12, 26, 21, 0, tzinfo=ZoneInfo("America/New_York")).timestamp()))
 PY
 )"
 if [[ "$status" == "ABSENT" && "$(date +%s)" -lt "$effective_epoch" ]]; then
-  echo "note: before 2026-12-06 21:00 ET, ABSENT is the expected baseline."
+  echo "note: before the 2026-12-26 exchange cutover, ABSENT is the expected baseline."
 fi
 
 [[ "$status" == "PRESENT" ]] && exit 0 || exit 2
