@@ -323,3 +323,57 @@ func TestHealthExplainsCandleInvalidations(t *testing.T) {
 		t.Fatalf("dirtyCandleSeriesCount = %d, want 1", health.DirtyCandleSeriesCount)
 	}
 }
+
+// A bar whose price order inside one second cannot be established is unverifiable,
+// but the bars after it are not. Stopping the whole series here is what killed
+// overnight synthesis on ordinary activity: prices repeat and trades cluster in the
+// same second. The row is marked, the series keeps synthesizing.
+func TestAmbiguousBarDoesNotStopSeries(t *testing.T) {
+	loc := tzNewYork
+	monday := time.Date(2026, 12, 7, 0, 0, 0, 0, loc)
+	agg := newCandlestickAggregator("realtime")
+	agg.setOvernightSynthesis(true)
+	agg.setCalendar(MarketUS, monday.Format("2006-01-02"), monday.Format("2006-01-02"),
+		[]string{monday.Format("2006-01-02")}, nil, monday.Add(-time.Hour), calendarTTL)
+	agg.subscribeSeries("SOXL.US", MarketUS, Period1m, SessionAll, "USMain", nil)
+
+	first := time.Date(2026, 12, 7, 2, 10, 0, 0, loc)
+	agg.onTrades("SOXL.US", MarketUS, []NormalizedTrade{{Time: first.Unix(), Price: 36.20, Volume: 1, TradeSession: TradeSessionIntraday}})
+	// Same second, different price: cannot be ordered.
+	agg.onTrades("SOXL.US", MarketUS, []NormalizedTrade{{Time: first.Unix(), Price: 36.40, Volume: 1, TradeSession: TradeSessionIntraday}})
+
+	if got := agg.dirtySeriesCount(); got != 0 {
+		t.Fatalf("dirty series = %d, want 0: one unverifiable bar must not stop the series", got)
+	}
+	next := first.Add(time.Minute)
+	events := agg.onTrades("SOXL.US", MarketUS, []NormalizedTrade{{Time: next.Unix(), Price: 36.30, Volume: 1, TradeSession: TradeSessionIntraday}})
+	synthesizedNext := false
+	for _, event := range events {
+		if event.Candlestick.Time == next.Unix() {
+			synthesizedNext = true
+		}
+	}
+	if !synthesizedNext {
+		t.Fatalf("next bar was not synthesized after an ambiguous one: %+v", events)
+	}
+}
+
+// Every path that stops a series records why, so health can attribute it.
+func TestDirtySeriesReportsItsReason(t *testing.T) {
+	// A trading-hour bar whose calendar is missing: finalize cannot verify the close.
+	loc := tzNewYork
+	day := time.Date(2026, 12, 7, 0, 0, 0, 0, loc)
+	agg := newCandlestickAggregator("realtime")
+	agg.subscribeSeries("SOXL.US", MarketUS, Period1m, SessionIntraday, "USMain", nil)
+	agg.onTrades("SOXL.US", MarketUS, []NormalizedTrade{{
+		Time: day.Add(10*time.Hour + 30*time.Minute).Unix(), Price: 100, Volume: 1, TradeSession: TradeSessionIntraday,
+	}})
+	agg.FinalizeDue(day.Add(11 * time.Hour))
+
+	if got := agg.dirtySeriesCount(); got != 1 {
+		t.Fatalf("dirty series = %d, want 1", got)
+	}
+	if stats := agg.invalidationStats(); stats["calendar-unknown"] != 1 {
+		t.Fatalf("invalidation stats = %v, want calendar-unknown=1", stats)
+	}
+}

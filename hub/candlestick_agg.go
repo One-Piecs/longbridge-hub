@@ -503,7 +503,10 @@ type candleSeriesState struct {
 	// no longer the tail. Those bars no longer carry tick-order state, so their
 	// revisions are conservative and stay flagged ambiguous.
 	barRevisionFingerprints map[barRevisionKey]map[tradeFingerprint]struct{}
-	dirty                   bool
+	// dirtyReason says why synthesis stopped, so health can attribute a dirty
+	// series instead of only counting it.
+	dirtyReason string
+	dirty       bool
 }
 
 func newCandleSeriesState(symbol string, market MarketCode, period PeriodKey, sessionMode SessionMode, board string, initial []NormalizedCandlestick) *candleSeriesState {
@@ -623,7 +626,9 @@ func (s *candleSeriesState) applyTrade(halfDays map[string]struct{}, pushMode st
 		}
 		tail.trades[fingerprint] = struct{}{}
 		if tail.candle.Ambiguous {
-			s.dirty = true
+			// The bar is unverifiable (same-second price tie), but later bars are not:
+			// stopping the whole series here is what killed overnight synthesis on
+			// ordinary activity. Mark the row and keep going.
 			if len(events) == 0 {
 				return s.ambiguousTradeEvent(trade.TradeSession)
 			}
@@ -1071,9 +1076,6 @@ type candlestickAggregator struct {
 	halfDays           map[MarketCode]map[string]struct{}
 	calendars          map[MarketCode]candleCalendar
 	series             map[string]map[PeriodKey]*candleSeriesState
-	// invalidationCounts records why series were stopped. Without it "some series
-	// is dirty" is unanswerable from health alone.
-	invalidationCounts map[string]int
 }
 
 type candleCalendar struct {
@@ -1087,12 +1089,11 @@ func newCandlestickAggregator(pushMode string) *candlestickAggregator {
 		pushMode = "realtime"
 	}
 	return &candlestickAggregator{
-		pushMode:           pushMode,
-		boards:             make(map[string]string),
-		halfDays:           make(map[MarketCode]map[string]struct{}),
-		calendars:          make(map[MarketCode]candleCalendar),
-		series:             make(map[string]map[PeriodKey]*candleSeriesState),
-		invalidationCounts: make(map[string]int),
+		pushMode:  pushMode,
+		boards:    make(map[string]string),
+		halfDays:  make(map[MarketCode]map[string]struct{}),
+		calendars: make(map[MarketCode]candleCalendar),
+		series:    make(map[string]map[PeriodKey]*candleSeriesState),
 	}
 }
 
@@ -1420,6 +1421,7 @@ func (a *candlestickAggregator) FinalizeDue(now time.Time) []NormalizedPushCandl
 				}
 				if !a.calendarUsableLocked(st.market, bar.Session, time.Unix(bar.Time, 0), now) {
 					st.dirty = true
+					st.dirtyReason = "calendar-unknown"
 					bar.Ambiguous = true
 					events = append(events, st.event(bar, false))
 					break
@@ -1427,6 +1429,7 @@ func (a *candlestickAggregator) FinalizeDue(now time.Time) []NormalizedPushCandl
 				closeAt, ok := candleCloseAt(st, bar, a.halfDays[st.market])
 				if !ok {
 					st.dirty = true
+					st.dirtyReason = "close-unknown"
 					bar.Ambiguous = true
 					events = append(events, st.event(bar, false))
 					break
@@ -1451,6 +1454,7 @@ func (a *candlestickAggregator) FinalizeDue(now time.Time) []NormalizedPushCandl
 				bar := tail.candle
 				if !a.calendarUsableLocked(st.market, session, time.Unix(bar.Time, 0), now) {
 					st.dirty = true
+					st.dirtyReason = "calendar-unknown"
 					tail.candle.Ambiguous = true
 					st.bars[tail.index] = tail.candle
 					events = append(events, st.event(tail.candle, false))
@@ -1459,6 +1463,7 @@ func (a *candlestickAggregator) FinalizeDue(now time.Time) []NormalizedPushCandl
 				closeAt, ok := candleCloseAt(st, bar, a.halfDays[st.market])
 				if !ok {
 					st.dirty = true
+					st.dirtyReason = "close-unknown"
 					tail.candle.Ambiguous = true
 					st.bars[tail.index] = tail.candle
 					events = append(events, st.event(tail.candle, false))
@@ -1502,17 +1507,26 @@ func (a *candlestickAggregator) InvalidateAllWithReason(reason string, until int
 	return events
 }
 
-// invalidationStats reports how many series each reason stopped, most frequent
-// first is not guaranteed; callers should render it as a plain map.
+// invalidationStats reports how many series each reason stopped. It reads the series
+// state itself, so a new stop path cannot silently miss the counter.
 func (a *candlestickAggregator) invalidationStats() map[string]int {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if len(a.invalidationCounts) == 0 {
-		return nil
-	}
-	out := make(map[string]int, len(a.invalidationCounts))
-	for reason, count := range a.invalidationCounts {
-		out[reason] = count
+	var out map[string]int
+	for _, periods := range a.series {
+		for _, st := range periods {
+			if !st.dirty {
+				continue
+			}
+			if out == nil {
+				out = make(map[string]int, 2)
+			}
+			reason := st.dirtyReason
+			if reason == "" {
+				reason = "unknown"
+			}
+			out[reason]++
+		}
 	}
 	return out
 }
@@ -1524,10 +1538,7 @@ func (a *candlestickAggregator) invalidateLocked(periods map[PeriodKey]*candleSe
 			continue
 		}
 		st.dirty = true
-		if a.invalidationCounts == nil {
-			a.invalidationCounts = make(map[string]int)
-		}
-		a.invalidationCounts[reason]++
+		st.dirtyReason = reason
 		st.pending = nil
 		for _, tail := range st.tails {
 			tail.candle.Ambiguous = true
