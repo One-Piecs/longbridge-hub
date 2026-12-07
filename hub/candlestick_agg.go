@@ -602,33 +602,32 @@ func (s *candleSeriesState) applyTrade(halfDays map[string]struct{}, pushMode st
 	fingerprint := tradeFingerprint{time: trade.Time, priceBits: math.Float64bits(trade.Price), volume: trade.Volume,
 		tradeType: sha256.Sum256([]byte(trade.TradeType)), direction: sha256.Sum256([]byte(trade.Direction))}
 	if tail != nil && barTime == tail.candle.Time {
-		if tail.candle.Ambiguous {
-			if fields&updatePrice == 0 || trade.Time < tail.candle.Time || (tail.priceTimeKnown && trade.Time <= tail.lastPriceTime) {
-				return nil
-			}
-			bar := tail.candle
-			bar.Close = trade.Price
-			if !tail.openUpdated {
-				bar.Open, bar.High, bar.Low = trade.Price, trade.Price, trade.Price
-				tail.openUpdated = true
-				tail.firstPriceTime = trade.Time
-			} else {
-				bar.High = max(bar.High, trade.Price)
-				if bar.Low == 0 || trade.Price < bar.Low {
-					bar.Low = trade.Price
-				}
-			}
-			tail.candle = bar
-			tail.lastPriceTime = trade.Time
-			tail.priceTimeKnown = true
-			s.bars[tail.index] = bar
-			if pushMode == "realtime" && s.sessionAllowed(trade.TradeSession) {
-				return []NormalizedPushCandlestick{s.event(bar, false)}
-			}
-			return nil
-		}
+		// An ambiguous bar is not a frozen bar: the ambiguity only says the order of
+		// prices inside one second is unknown, so every trade of the minute still
+		// belongs to it. mergeTick accumulates volume, high/low and a close taken from
+		// a later second, and keeps the row flagged. Handling ambiguous bars in a
+		// separate path here dropped same-second trades and lost their volume, which
+		// made K-lines look like they advanced once per minute while quotes moved.
 		if tail.openUpdated && !tail.priceTimeKnown {
-			return s.ambiguousTradeEvent(trade.TradeSession)
+			// The bar came from a seed snapshot: it has a price but no event time, so
+			// this tick cannot be ordered against the seed and its volume may or may not
+			// already be included. Refusing to merge froze the bar for the rest of the
+			// minute - the seed row never moved while quotes did, which is what made
+			// K-lines look like they advanced once per minute.
+			//
+			// A realtime tick continues the bar from here: the row is flagged ambiguous
+			// (the seed/live volume cut is unprovable) and this tick becomes the first
+			// known price time, so later ticks in the minute order correctly. A confirmed
+			// push keeps the fail-closed behaviour instead: it is a finished bar whose
+			// volume must not be added twice.
+			if pushMode == "realtime" {
+				tail.candle.Ambiguous = true
+				tail.priceTimeKnown = true
+				tail.firstPriceTime = trade.Time
+				tail.lastPriceTime = trade.Time - 1
+			} else {
+				return s.ambiguousTradeEvent(trade.TradeSession)
+			}
 		}
 		// A finalized bar accepts late trades as a revision (handled in
 		// mergeTick) instead of invalidating the whole series. Deduplication for

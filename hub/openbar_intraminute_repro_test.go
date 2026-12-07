@@ -19,8 +19,12 @@ func TestOpenbarIntraminuteAfterSameSecond(t *testing.T) {
 	if len(events) != 1 || events[0].Candlestick.Close != 102 || events[0].IsConfirmed || !events[0].Candlestick.Ambiguous {
 		t.Fatalf("later price not provisional: %+v", events)
 	}
-	if s.bars[0].Volume != before {
-		t.Fatalf("uncertain volume silently changed: %d -> %d", before, s.bars[0].Volume)
+	// The row stays flagged ambiguous, but the trades after the tie are real and belong
+	// to this minute: freezing the volume made a live chart under-report the bar. Replays
+	// are still rejected by trade fingerprint, so accumulation cannot double count one
+	// packet twice.
+	if s.bars[0].Volume != before+12 {
+		t.Fatalf("volume = %d, want %d: later trades in the minute must be counted", s.bars[0].Volume, before+12)
 	}
 	next := s.applyTrade(nil, "realtime", NormalizedTrade{Time: ts + 60, Price: 103, Volume: 10, TradeSession: TradeSessionIntraday})
 	for _, event := range next {
