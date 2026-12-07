@@ -66,12 +66,13 @@ var (
 			TradeSessionIntraday: {newSessionSpan(9, 30, 0, 16, 0, 0)},
 			TradeSessionPre:      {newSessionSpan(4, 0, 0, 9, 30, 0)},
 			TradeSessionPost:     {newSessionSpan(16, 0, 0, 20, 0, 0)},
-			// 23/5 trading from 2026-12-06 21:00 ET: the global session runs
-			// 21:00-04:00 and 20:00-21:00 is a maintenance/settlement pause, not
-			// part of any session.
+			// The vendor keeps labelling 20:00-04:00 as the overnight session after
+			// the 2026-12-06 23/5 change (it matches the SDK's own window). The
+			// exchange's 20:00-21:00 maintenance pause still has no trading, so no
+			// bars appear there in practice.
 			TradeSessionOvernight: {
 				newSessionSpan(0, 0, 0, 4, 0, 0),
-				newSessionSpan(21, 0, 0, 23, 59, 59).withInclusive(),
+				newSessionSpan(20, 0, 0, 23, 59, 59).withInclusive(),
 			},
 		},
 		halfTradeSessions: map[TradeSessionName][]sessionSpan{
@@ -80,7 +81,7 @@ var (
 			TradeSessionPost:     {newSessionSpan(13, 0, 0, 17, 0, 0)},
 			TradeSessionOvernight: {
 				newSessionSpan(0, 0, 0, 4, 0, 0),
-				newSessionSpan(21, 0, 0, 23, 59, 59).withInclusive(),
+				newSessionSpan(20, 0, 0, 23, 59, 59).withInclusive(),
 			},
 		},
 		lotSize: 1,
@@ -1303,12 +1304,12 @@ func (a *candlestickAggregator) CalendarSkipReason(market MarketCode, session Tr
 }
 
 // overnightBusinessDay returns the trading day an overnight event belongs to.
-// The 23/5 trading day runs 21:00 ET of the previous calendar day to 20:00 ET, so
-// anything at or after 21:00 local belongs to the next day: Sunday 22:00 is
-// Monday's session.
+// The overnight window is 20:00-04:00, so anything at or after 20:00 belongs to the
+// next calendar day: Sunday 22:00 is Monday's session, and 00:00-04:00 stays on the
+// day it occurs.
 func overnightBusinessDay(schedule marketSchedule, eventTime time.Time) string {
 	local := eventTime.In(schedule.location)
-	if local.Hour() >= 21 {
+	if local.Hour() >= 20 {
 		local = local.AddDate(0, 0, 1)
 	}
 	return local.Format("2006-01-02")
