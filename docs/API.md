@@ -629,7 +629,7 @@ five_minutes_change_rate
 | 参数 | 必填 | 默认 | 说明 |
 | --- | --- | --- | --- |
 | `symbol` | 是 | — | |
-| `lang` | 否 | 服务端配置，最终回退 `zh-CN` | `zh-CN` / `zh-HK` / `en` |
+| `lang` | 否 | `LONGBRIDGE_LANGUAGE`（默认 `zh-CN`） | `zh-CN` / `zh-HK` / `en` |
 | `refresh` | 否 | — | `1` 或 `true` 跳过缓存 |
 
 ```json
@@ -763,10 +763,10 @@ ws://<host>:<port>/v1/stream?protocol=reliable-v1
 启用后：
 
 1. **首帧变为 `capabilities`**（不是 `welcome`），占 `sequence="1"`。
-2. 所有业务帧与控制帧（含 `capabilities`/`ack`/snapshot/`error`/`gap`/`subscription_recovered`）在 **connection scope** 上连续编号；WebSocket ping/pong 不占序号。
+2. 所有业务帧与控制帧（含 `capabilities`/`ack`/snapshot/`error`/`gap`/`upstream_reconnected`/`subscription_recovered`）在 **connection scope** 上连续编号；WebSocket ping/pong 不占序号。
 3. 每帧公共字段：`type`、`connectionId`、`streamEpoch`、`sequence`（uint64 十进制字符串，无前导零）。
 4. `candlesticks_snapshot` 的每行改为包装对象：`candlestick`、`isConfirmed`、`revision`、`observedAt`（未知为 `null`）、`quality`、`finalKnown`；并带 `watermark`（等于该帧自身 `sequence`，服务端写占位符、序列化时替换）。
-5. 上游 epoch 变化时，可靠连接先收可靠形状的 `gap`（`reason=transport_epoch_changed`、`affectedSymbols=[]`、`rangeKnown=false`、`start/end=null`），再经排空后以 `1011` 关闭，新连接序号从 1 重来。
+5. 上游 epoch 变化时，可靠连接先收 `upstream_reconnected`（`recoveryState` + 新 `epoch`），再收可靠形状的 `gap`（`reason=transport_epoch_changed`、`affectedSymbols=[]`、`rangeKnown=false`、`start/end=null`），再经排空后以 `1011` 关闭，新连接序号从 1 重来。重连本身是一帧，客户端不必从 `gap` 反推世代变更。
 6. 恢复完成时广播 `subscription_recovered`（`recoveryState=READY` + 当前 live 蜡烛序列键）。
 7. 失效通知按协议分流：可靠客户端收 `gap`（`reason`、`affectedSymbols`、`rangeKnown`、`start`/`end` 为 UTC 半开区间 RFC3339 或 `null`），legacy 客户端继续收 `CANDLE_AMBIGUOUS` 错误帧。
 8. 未知 `protocol` 返回 400；Reliable 默认关闭，须显式协商。
@@ -804,6 +804,7 @@ ws://<host>:<port>/v1/stream?protocol=reliable-v1
 | `INVALID_BOOLEAN` | 400 | `forward` 非布尔 |
 | `INVALID_INDEX` | 400 | 未支持的 calc index |
 | `INVALID_PARAMETER` | 400 | 其他参数非法（如 `lang`） |
+| `INVALID_NUMBER` | 400 | 整型参数非整数或越界（如 `count`） |
 | `INVALID_HISTORY_MODE` | 400 | `mode` 非 offset/date/auto |
 | `INVALID_HISTORY_PARAMS` | 400 | 模式与参数不匹配 |
 | `UNSUPPORTED_HISTORY_CONTRACT` | 400 | `contract` 非 `strict-v1` |
@@ -843,10 +844,14 @@ ws://<host>:<port>/v1/stream?protocol=reliable-v1
 | `LB_HUB_QUOTE_TTL_MS` | `2500` | 报价缓存 TTL |
 | `LB_HUB_STATIC_TTL_MS` | `86400000` | 静态信息缓存 TTL |
 | `LB_HUB_HISTORY_CURSOR_CONTRACT` | `unverified` | `unverified` 或 `probed-2026-12-05` |
-| `LB_HUB_REGION` | `global` | `cn` 走国内节点（A 股 LV1 实时） |
-| `LB_HUB_SOCKS5_PROXY` | 空 | 上游出口代理 |
+| `LB_HUB_REGION` | `global` | `cn` 走国内节点（A 股 LV1 实时）；别名 `LONGBRIDGE_REGION` / `LONGPORT_REGION` |
+| `LB_HUB_SOCKS5_PROXY` | 空 | 上游出口代理；与 `LB_HUB_UPSTREAM_PROXY` 同时设置时优先生效 |
+| `LB_HUB_UPSTREAM_PROXY` | 空 | 上游出口代理（等价别名）。支持 `socks5://`、`socks5h://`、`http://`、`https://`；裸 `host:port` 按 `socks5://` 处理，域名在代理端解析 |
 | `LB_HUB_AUTH_MODE` | `auto` | `auto` / `oauth` / `apikey` |
-| `LB_HUB_OVERNIGHT_MODE` | 见代码 | 夜盘合成/计数模式 |
+| `LB_HUB_OAUTH_CONFIG_PATH` | `~/.config/longbridge-hub/oauth.json` | OAuth 客户端元数据缓存路径 |
+| `LB_HUB_OVERNIGHT_MODE` | `quarantine` | `quarantine`（夜盘 tick 只计数、不入蜡烛序列）或 `synthesize`（合成夜盘 bar） |
+| `LONGBRIDGE_PUSH_CANDLESTICK_MODE` | `realtime` | `realtime` 或 `confirmed`；决定流式 `candlestick.isConfirmed` 的推送时机 |
+| `LONGBRIDGE_LANGUAGE` | `zh-CN` | `/v1/news` 的默认 `lang`（`zh-CN` / `zh-HK` / `en`） |
 
 ---
 
