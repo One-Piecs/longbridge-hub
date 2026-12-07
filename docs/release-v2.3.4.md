@@ -37,9 +37,10 @@ legacy 保持原样（`TestProvisionalFramesCoalesceInSendQueue` 仍通过）。
 ## 测试
 
 `make verify` exit 0：gofmt、`go mod verify`、`go vet`、`go test -race`（全量）、
-五目标 CGO=0 构建、`git diff --check`。`go test ./hub` 359 项通过。
+五目标 CGO=0 构建、`git diff --check`。`go test ./hub` **363 项通过**（v2.3.3 时 359 项）。
 
-新增 `hub/openbar_reliable_order_test.go`，每一项在**未应用修复时都会失败**（已逐项验证）：
+`hub/openbar_reliable_order_test.go` 共 6 项测试，其中 4 项为本次审查新增；这 4 项与
+工作区原有的 2 项一样，都在**未应用修复时失败**（已逐项回退验证）：
 
 | 测试 | 覆盖 |
 | --- | --- |
