@@ -39,9 +39,12 @@ type HubConfig struct {
 	AppSecret             string
 	AccessToken           string
 	PushCandlestickMode   string // realtime | confirmed
-	Language              string // zh-CN | zh-HK | en
-	Region                string // "" | global | cn
-	UpstreamProxy         string // optional socks5/http/https proxy URL
+	// OvernightMode decides what the 23/5 global session does: "quarantine"
+	// (default) counts and skips its ticks, "synthesize" builds overnight bars.
+	OvernightMode string
+	Language      string // zh-CN | zh-HK | en
+	Region        string // "" | global | cn
+	UpstreamProxy string // optional socks5/http/https proxy URL
 }
 
 // ResolveOAuthTokenPath returns the standard Longbridge OpenAPI OAuth token path.
@@ -116,6 +119,7 @@ func DefaultConfig(oauthConfigPath string) HubConfig {
 		OAuthClientID:         oauthClientID,
 		OAuthCallbackPort:     60355,
 		PushCandlestickMode:   "realtime",
+		OvernightMode:         OvernightModeQuarantine,
 		Language:              "zh-CN",
 	}
 }
@@ -184,6 +188,11 @@ func LoadConfig(lookupEnv func(string) string) (HubConfig, error) {
 	}
 	if authModeRaw != "auto" && authModeRaw != "oauth" && authModeRaw != "apikey" {
 		return HubConfig{}, fmt.Errorf("invalid LB_HUB_AUTH_MODE=%q (use auto, oauth, or apikey)", authModeRaw)
+	}
+
+	overnightMode, err := NormalizeOvernightMode(lookupEnv("LB_HUB_OVERNIGHT_MODE"))
+	if err != nil {
+		return HubConfig{}, err
 	}
 
 	pushModeRaw := strings.ToLower(strings.TrimSpace(lookupEnv("LONGBRIDGE_PUSH_CANDLESTICK_MODE")))
@@ -288,6 +297,7 @@ func LoadConfig(lookupEnv func(string) string) (HubConfig, error) {
 		AppSecret:             strings.TrimSpace(lookupEnv("LONGBRIDGE_APP_SECRET")),
 		AccessToken:           strings.TrimSpace(lookupEnv("LONGBRIDGE_ACCESS_TOKEN")),
 		PushCandlestickMode:   pushCandlestickMode,
+		OvernightMode:         overnightMode,
 		Language:              language,
 		Region:                regionRaw,
 		UpstreamProxy:         upstreamProxy,

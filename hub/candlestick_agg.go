@@ -3,6 +3,7 @@ package hub
 import (
 	"cmp"
 	"crypto/sha256"
+	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -1012,12 +1013,16 @@ func (s *candleSeriesState) appendNewBar(
 // candlestickAggregator synthesizes real-time push candlesticks across subscribed (symbol, period) series
 // using live trades and quote updates, matching Longbridge Rust SDK's store semantics.
 type candlestickAggregator struct {
-	mu        sync.Mutex
-	pushMode  string
-	boards    map[string]string
-	halfDays  map[MarketCode]map[string]struct{}
-	calendars map[MarketCode]candleCalendar
-	series    map[string]map[PeriodKey]*candleSeriesState
+	mu       sync.Mutex
+	pushMode string
+	// overnightSynthesis turns the 23/5 global session from "quarantine" into a
+	// synthesized session. It is off by default because the coverage contract is
+	// not agreed yet; see OvernightMode.
+	overnightSynthesis bool
+	boards             map[string]string
+	halfDays           map[MarketCode]map[string]struct{}
+	calendars          map[MarketCode]candleCalendar
+	series             map[string]map[PeriodKey]*candleSeriesState
 }
 
 type candleCalendar struct {
@@ -1037,6 +1042,35 @@ func newCandlestickAggregator(pushMode string) *candlestickAggregator {
 		calendars: make(map[MarketCode]candleCalendar),
 		series:    make(map[string]map[PeriodKey]*candleSeriesState),
 	}
+}
+
+// Overnight session handling modes. The default is quarantine: overnight ticks are
+// real but the hub declares no coverage for them, so they are counted and skipped
+// instead of poisoning regular-hours synthesis.
+const (
+	OvernightModeQuarantine = "quarantine"
+	OvernightModeSynthesize = "synthesize"
+)
+
+// NormalizeOvernightMode validates LB_HUB_OVERNIGHT_MODE. An unknown value is
+// rejected rather than silently falling back to a different coverage claim.
+func NormalizeOvernightMode(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", OvernightModeQuarantine:
+		return OvernightModeQuarantine, nil
+	case OvernightModeSynthesize:
+		return OvernightModeSynthesize, nil
+	default:
+		return "", fmt.Errorf("invalid LB_HUB_OVERNIGHT_MODE=%q (use %q or %q)", raw, OvernightModeQuarantine, OvernightModeSynthesize)
+	}
+}
+
+// setOvernightSynthesis enables overnight bar synthesis. Default stays false:
+// overnight ticks are then counted and skipped, never poisoning the series.
+func (a *candlestickAggregator) setOvernightSynthesis(enabled bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.overnightSynthesis = enabled
 }
 
 func (a *candlestickAggregator) setBoard(symbol, board string) {
@@ -1213,23 +1247,29 @@ func (a *candlestickAggregator) calendarSkipReasonLocked(market MarketCode, sess
 	if !ok {
 		return "unknown_session"
 	}
+	var day string
 	switch session {
 	case TradeSessionIntraday, TradeSessionPre, TradeSessionPost:
+		day = eventTime.In(schedule.location).Format("2006-01-02")
 	case TradeSessionOvernight:
-		return calendarSkipOvernight
+		if !a.overnightSynthesis {
+			return calendarSkipOvernight
+		}
+		day = overnightBusinessDay(schedule, eventTime)
 	case TradeSessionUnknown:
 		// The vendor may introduce a session value this build does not know (23/5
 		// global trading is new). A mis-tagged regular-hours trade must still fail
-		// closed, but an unmapped event outside covered hours is the global session
-		// and is quarantined instead of poisoning the series.
+		// closed, but an unmapped event outside covered hours is the global session.
 		if eventFallsInCoveredSession(schedule, eventTime) {
 			return "unknown_session"
 		}
-		return calendarSkipOvernight
+		if !a.overnightSynthesis {
+			return calendarSkipOvernight
+		}
+		day = overnightBusinessDay(schedule, eventTime)
 	default:
 		return "unknown_session"
 	}
-	day := eventTime.In(schedule.location).Format("2006-01-02")
 	calendar, ok := a.calendars[market]
 	if !ok {
 		return "missing"
@@ -1251,6 +1291,18 @@ func (a *candlestickAggregator) CalendarSkipReason(market MarketCode, session Tr
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.calendarSkipReasonLocked(market, session, eventTime, now)
+}
+
+// overnightBusinessDay returns the trading day an overnight event belongs to.
+// The 23/5 trading day runs 21:00 ET of the previous calendar day to 20:00 ET, so
+// anything at or after 21:00 local belongs to the next day: Sunday 22:00 is
+// Monday's session.
+func overnightBusinessDay(schedule marketSchedule, eventTime time.Time) string {
+	local := eventTime.In(schedule.location)
+	if local.Hour() >= 21 {
+		local = local.AddDate(0, 0, 1)
+	}
+	return local.Format("2006-01-02")
 }
 
 // eventFallsInCoveredSession reports whether an instant sits inside intraday,
@@ -1283,6 +1335,11 @@ func candleCloseAt(st *candleSeriesState, bar NormalizedCandlestick, halfDays ma
 	for _, span := range spans {
 		if sec >= span.startSec && sec < span.endSec {
 			end := midnight.Add(time.Duration(span.endSec) * time.Second)
+			if span.inclusive && span.endSec >= 86399 {
+				// A session that runs to the end of the day (23/5 global session)
+				// ends at the next midnight, not one second before it.
+				end = midnight.Add(24 * time.Hour)
+			}
 			closeAt := open.Add(time.Duration(minutes) * time.Minute)
 			if closeAt.After(end) {
 				closeAt = end

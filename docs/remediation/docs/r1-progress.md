@@ -193,4 +193,10 @@
   - 未知 session 枚举分窗：落在已声明覆盖时段（RTH/盘前/盘后）内仍 `unknown_session`（fail closed）；落在覆盖时段外按夜盘隔离。这样供应商若为新时段启用新枚举值，不会毒化 RTH。
   - 测试：`TestUSSessionsMatch235Schedule`（21:00 起始、23:59、03:30、20:30/20:59 维护暂停拒绝、RTH/盘后边界）、`TestOvernightTradeIsQuarantinedNotPoisoned`、`TestUnknownTradeSessionStillInvalidates`、`TestUnmappedSessionInGlobalWindowIsQuarantined`；原 `TestOvernightTradeIsIsolatedAsUnknownSession` 因策略变更重写。
   - 明确不承诺：Hub 不合成夜盘 K 线、不声明夜盘覆盖；夜盘只能走历史（`session=all` 实测有 `Overnight` 行）。
+- 本轮复验：`make verify` exit 0。- **夜盘合成开关（选项 B）**：`LB_HUB_OVERNIGHT_MODE=quarantine|synthesize`（默认 quarantine，行为不变）。
+  - `synthesize` 下夜盘 tick 参与合成：业务日按“本地 ≥21:00 归下一自然日”解析（周日 22:30 → 周一；周五 22:00 → 周六→非交易日 fail closed；周一 02:00 仍属周一）；23:59 bar 以次日 00:00 为会话上界，在 `00:00+grace` 确认一次。
+  - 会话过滤沿用既有语义：只有 `session=all` 订阅者收到夜盘行，`intraday` 客户端永不收到；20:00–21:00 维护暂停在两种模式下都不成桶。
+  - `health.overnightMode` 明确当前覆盖声明，避免“有 tick 就以为有 bar”。
+  - 覆盖：`TestOvernightSynthesisPublishesBarsWhenEnabled`、`TestOvernightBusinessDayRollsForward`、`TestOvernightQuarantineIsDefault`、`TestOvernightBarFinalizesAtMidnight`、`TestOvernightBarsAreFilteredForIntradayClients`、`TestOvernightModeConfigAndHealth`。
+  - 过程记录：`make verify` 又抓到两处 gofmt（config/candlestick_agg 结构体对齐），修好才通过。
 - 本轮复验：`make verify` exit 0。

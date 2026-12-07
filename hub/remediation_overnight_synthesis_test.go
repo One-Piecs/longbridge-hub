@@ -1,0 +1,228 @@
+package hub
+
+import (
+	"testing"
+	"time"
+)
+
+// overnightTestCalendar returns a calendar covering the window around a Sunday
+// night session whose business day is the following Monday.
+func overnightTestCalendar(t *testing.T) (agg *candlestickAggregator, now time.Time, sunday, monday time.Time) {
+	t.Helper()
+	loc := tzNewYork
+	base := time.Date(2026, 12, 6, 0, 0, 0, 0, loc) // Sunday 2026-12-06
+	sunday = base.Add(22*time.Hour + 30*time.Minute)
+	monday = base.AddDate(0, 0, 1)
+	now = monday.Add(1 * time.Hour)
+
+	agg = newCandlestickAggregator("realtime")
+	agg.setOvernightSynthesis(true)
+	agg.setCalendar(MarketUS,
+		sunday.Format("2006-01-02"), monday.Format("2006-01-02"),
+		[]string{monday.Format("2006-01-02")}, nil,
+		now.Add(-time.Hour), calendarTTL)
+	return agg, now, sunday, monday
+}
+
+// Option B: with synthesis enabled the 23/5 global session produces overnight
+// bars instead of being counted and skipped.
+func TestOvernightSynthesisPublishesBarsWhenEnabled(t *testing.T) {
+	agg, now, sunday, _ := overnightTestCalendar(t)
+
+	// Sunday 22:30 ET belongs to Monday's trading day, so the calendar check must
+	// accept it even though Sunday itself never trades.
+	if reason := agg.CalendarSkipReason(MarketUS, TradeSessionOvernight, sunday, now); reason != "" {
+		t.Fatalf("Sunday-night global session rejected as %q, want usable", reason)
+	}
+
+	agg.subscribeSeries("SOXL.US", MarketUS, Period1m, SessionAll, "USMain", nil)
+	events := agg.onTrades("SOXL.US", MarketUS, []NormalizedTrade{{
+		Time: sunday.Unix(), Price: 100, Volume: 5, TradeSession: TradeSessionOvernight,
+	}})
+	if len(events) != 1 {
+		t.Fatalf("events = %+v, want one overnight bar", events)
+	}
+	if events[0].Candlestick.Session != TradeSessionOvernight {
+		t.Fatalf("bar session = %v, want Overnight", events[0].Candlestick.Session)
+	}
+	if events[0].Candlestick.Time != sunday.Unix() {
+		t.Fatalf("bar time = %d, want %d", events[0].Candlestick.Time, sunday.Unix())
+	}
+}
+
+// The trading day of an overnight event rolls forward: 21:00 ET and later belong
+// to the next calendar day, so a Friday-night tick has no trading day at all.
+func TestOvernightBusinessDayRollsForward(t *testing.T) {
+	loc := tzNewYork
+	friday := time.Date(2026, 12, 11, 0, 0, 0, 0, loc)  // Friday
+	monday := time.Date(2026, 12, 14, 0, 0, 0, 0, loc)  // Monday
+	tuesday := time.Date(2026, 12, 15, 0, 0, 0, 0, loc) // coverage must reach it
+
+	agg := newCandlestickAggregator("realtime")
+	agg.setOvernightSynthesis(true)
+	agg.setCalendar(MarketUS, friday.Format("2006-01-02"), tuesday.Format("2006-01-02"),
+		[]string{friday.Format("2006-01-02"), monday.Format("2006-01-02")}, nil,
+		time.Now().Add(-time.Hour), calendarTTL)
+
+	mondayLate := time.Date(2026, 12, 14, 22, 0, 0, 0, loc) // belongs to Tuesday 12-15
+	if reason := agg.CalendarSkipReason(MarketUS, TradeSessionOvernight, mondayLate, time.Now()); reason != "non_trading_day" {
+		t.Fatalf("Mon 22:00 mapped to %q, want non_trading_day (belongs to Tuesday)", reason)
+	}
+	fridayLate := time.Date(2026, 12, 11, 22, 0, 0, 0, loc) // belongs to Saturday 12-12
+	if reason := agg.CalendarSkipReason(MarketUS, TradeSessionOvernight, fridayLate, time.Now()); reason != "non_trading_day" {
+		t.Fatalf("Fri 22:00 mapped to %q, want non_trading_day (weekend)", reason)
+	}
+	// Pre-dawn hours of a trading day stay on that day.
+	mondayDawn := time.Date(2026, 12, 14, 2, 0, 0, 0, loc)
+	if reason := agg.CalendarSkipReason(MarketUS, TradeSessionOvernight, mondayDawn, time.Now()); reason != "" {
+		t.Fatalf("Mon 02:00 rejected as %q, want usable", reason)
+	}
+}
+
+// Default stays quarantine: overnight ticks are counted and skipped, never
+// synthesized, and never poison the series.
+func TestOvernightQuarantineIsDefault(t *testing.T) {
+	if mode, err := NormalizeOvernightMode(""); err != nil || mode != OvernightModeQuarantine {
+		t.Fatalf("default mode = %q (err=%v), want quarantine", mode, err)
+	}
+	if _, err := NormalizeOvernightMode("guess"); err == nil {
+		t.Fatal("unknown overnight mode accepted")
+	}
+	if mode, err := NormalizeOvernightMode(OvernightModeSynthesize); err != nil || mode != OvernightModeSynthesize {
+		t.Fatalf("synthesize mode = %q (err=%v)", mode, err)
+	}
+
+	now := time.Now()
+	agg := newCandlestickAggregator("realtime")
+	agg.setCalendar(MarketUS, now.In(tzNewYork).Format("2006-01-02"), now.In(tzNewYork).Format("2006-01-02"),
+		[]string{now.In(tzNewYork).Format("2006-01-02")}, nil, now.Add(-time.Hour), calendarTTL)
+	event := time.Date(now.In(tzNewYork).Year(), now.In(tzNewYork).Month(), now.In(tzNewYork).Day(), 22, 30, 0, 0, tzNewYork)
+	if reason := agg.CalendarSkipReason(MarketUS, TradeSessionOvernight, event, now); reason != calendarSkipOvernight {
+		t.Fatalf("default mode reason = %q, want %q", reason, calendarSkipOvernight)
+	}
+}
+
+// An overnight bar that ends at midnight confirms once, just after the close.
+func TestOvernightBarFinalizesAtMidnight(t *testing.T) {
+	loc := tzNewYork
+	sunday := time.Date(2026, 12, 6, 0, 0, 0, 0, loc)
+	monday := sunday.AddDate(0, 0, 1)
+
+	agg := newCandlestickAggregator("realtime")
+	agg.setOvernightSynthesis(true)
+	agg.setCalendar(MarketUS, sunday.Format("2006-01-02"), monday.Format("2006-01-02"),
+		[]string{monday.Format("2006-01-02")}, nil, monday.Add(-time.Hour), calendarTTL)
+	agg.subscribeSeries("SOXL.US", MarketUS, Period1m, SessionAll, "USMain", nil)
+
+	lastMinute := time.Date(2026, 12, 6, 23, 59, 0, 0, loc)
+	if got := agg.onTrades("SOXL.US", MarketUS, []NormalizedTrade{{
+		Time: lastMinute.Unix(), Price: 100, Volume: 1, TradeSession: TradeSessionOvernight,
+	}}); len(got) != 1 || got[0].IsConfirmed {
+		t.Fatalf("setup expected one provisional overnight bar, got %+v", got)
+	}
+
+	// The session ends at midnight; the bar confirms once grace has passed.
+	if got := agg.FinalizeDue(monday.Add(2 * time.Second)); len(got) != 0 {
+		t.Fatalf("confirmed before the close: %+v", got)
+	}
+	confirmed := agg.FinalizeDue(monday.Add(candleFinalizationGrace + time.Second))
+	if len(confirmed) != 1 || !confirmed[0].IsConfirmed {
+		t.Fatalf("finalize = %+v, want exactly one confirmation", confirmed)
+	}
+	if confirmed[0].Candlestick.Session != TradeSessionOvernight {
+		t.Fatalf("confirmed session = %v, want Overnight", confirmed[0].Candlestick.Session)
+	}
+	if again := agg.FinalizeDue(monday.Add(time.Minute)); len(again) != 0 {
+		t.Fatalf("duplicate confirmation: %+v", again)
+	}
+}
+
+// Intraday-only clients never see overnight rows even when synthesis is on.
+func TestOvernightBarsAreFilteredForIntradayClients(t *testing.T) {
+	up := &stubSubUpstream{}
+	limiter := NewPriorityRateLimiter(RateLimiterOptions{RatePerSec: 1000, Burst: 20, MaxConcurrent: 4, MaxQueueSize: 50})
+	defer limiter.Close()
+	h := NewSubscriptionHub(SubscriptionHubOptions{Upstream: up, Limiter: limiter})
+	defer h.Close()
+
+	allSock, intradaySock := newFakeSocket(), newFakeSocket()
+	allClient := h.RegisterClient(allSock)
+	intradayClient := h.RegisterClient(intradaySock)
+	h.HandleClientMessage(t.Context(), allClient, []byte(`{"action":"subscribe_candlesticks","symbol":"SOXL.US","period":"1m","session":"all"}`))
+	h.HandleClientMessage(t.Context(), intradayClient, []byte(`{"action":"subscribe_candlesticks","symbol":"SOXL.US","period":"1m","session":"intraday"}`))
+
+	up.getListeners().OnCandlestick(NormalizedPushCandlestick{Symbol: "SOXL.US", Period: Period1m, Candlestick: NormalizedCandlestick{
+		Time: 1796608200, Timestamp: unixToISOUTC(1796608200), Session: TradeSessionOvernight, Close: 36.25, Volume: 10,
+	}})
+
+	countOvernight := func(sock *fakeSocket) (rows int) {
+		sock.mu.Lock()
+		defer sock.mu.Unlock()
+		for _, msg := range sock.sent {
+			var payloads []any
+			switch msg["type"] {
+			case "candlesticks_snapshot":
+				payloads, _ = msg["candlesticks"].([]any)
+			case "candlestick":
+				payloads = []any{msg["candlestick"]}
+			}
+			for _, payload := range payloads {
+				if bar, ok := payload.(map[string]any); ok && bar["session"] == string(TradeSessionOvernight) {
+					rows++
+				}
+			}
+		}
+		return rows
+	}
+	if got := countOvernight(allSock); got == 0 {
+		t.Fatal("all-session client did not receive the overnight bar")
+	}
+	if got := countOvernight(intradaySock); got != 0 {
+		t.Fatalf("intraday client received %d overnight rows", got)
+	}
+}
+
+// Config plumbing: env value is validated and reaches the upstream/health.
+func TestOvernightModeConfigAndHealth(t *testing.T) {
+	cfg, err := LoadConfig(func(string) string { return "" })
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.OvernightMode != OvernightModeQuarantine {
+		t.Fatalf("default OvernightMode = %q", cfg.OvernightMode)
+	}
+
+	cfg, err = LoadConfig(func(k string) string {
+		if k == "LB_HUB_OVERNIGHT_MODE" {
+			return OvernightModeSynthesize
+		}
+		return ""
+	})
+	if err != nil {
+		t.Fatalf("LoadConfig with synthesize: %v", err)
+	}
+	if cfg.OvernightMode != OvernightModeSynthesize {
+		t.Fatalf("OvernightMode = %q", cfg.OvernightMode)
+	}
+
+	if _, err := LoadConfig(func(k string) string {
+		if k == "LB_HUB_OVERNIGHT_MODE" {
+			return "maybe"
+		}
+		return ""
+	}); err == nil {
+		t.Fatal("invalid LB_HUB_OVERNIGHT_MODE accepted")
+	}
+
+	up := NewLongbridgeUpstream(cfg)
+	defer func() { _ = up.Close() }()
+	gw := NewMarketGateway(MarketGatewayOptions{Upstream: up, Config: cfg})
+	defer gw.Close()
+	health, err := gw.GetHealth(t.Context())
+	if err != nil {
+		t.Fatalf("GetHealth: %v", err)
+	}
+	if health.OvernightMode != OvernightModeSynthesize {
+		t.Fatalf("health.overnightMode = %q, want synthesize", health.OvernightMode)
+	}
+}

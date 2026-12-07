@@ -85,6 +85,9 @@ type GatewayHealth struct {
 	DownstreamOverflowCount int64                       `json:"downstreamOverflowCount,omitzero"`
 	DirtyCandleSeriesCount  int                         `json:"dirtyCandleSeriesCount,omitzero"`
 	Calendars               map[string]CalendarCoverage `json:"calendars,omitempty"`
+	// OvernightMode says whether the 23/5 global session is synthesized or only
+	// counted: clients must not infer coverage from the presence of ticks.
+	OvernightMode string `json:"overnightMode,omitempty"`
 }
 
 type QuotesResponse struct {
@@ -312,6 +315,10 @@ func (g *MarketGateway) GetHealth(ctx context.Context) (GatewayHealth, error) {
 			}
 		}
 	}
+	var overnightMode string
+	if observer, ok := g.upstream.(interface{ OvernightMode() string }); ok {
+		overnightMode = observer.OvernightMode()
+	}
 	var calendarSkipped int64
 	if observer, ok := g.upstream.(interface{ CalendarSkippedCount() int64 }); ok {
 		calendarSkipped = observer.CalendarSkippedCount()
@@ -355,6 +362,7 @@ func (g *MarketGateway) GetHealth(ctx context.Context) (GatewayHealth, error) {
 		DownstreamOverflowCount: g.Subscriptions.DownstreamOverflowCount(),
 		DirtyCandleSeriesCount:  dirtySeries,
 		Calendars:               calendars,
+		OvernightMode:           overnightMode,
 	}, nil
 }
 

@@ -306,7 +306,7 @@ func (u *LongbridgeUpstream) SetWireLimiter(l *PriorityRateLimiter) {
 }
 
 func NewLongbridgeUpstream(cfg HubConfig) *LongbridgeUpstream {
-	return &LongbridgeUpstream{
+	u := &LongbridgeUpstream{
 		config:          cfg,
 		authMode:        "none",
 		authStatus:      "auth_required",
@@ -321,6 +321,10 @@ func NewLongbridgeUpstream(cfg HubConfig) *LongbridgeUpstream {
 		calendarRefresh: make(map[MarketCode]*calendarRefreshState),
 		recoveryState:   RecoveryStateConnected,
 	}
+	if cfg.OvernightMode == OvernightModeSynthesize {
+		u.candleAgg.setOvernightSynthesis(true)
+	}
+	return u
 }
 
 // Init authenticates (non-interactively) and establishes the single upstream quote WebSocket.
@@ -429,6 +433,8 @@ func (u *LongbridgeUpstream) buildSDKConfig(o *oauth.OAuth, appKey, appSecret, a
 		}
 		sdkCfg.Client = httpCli
 	}
+	// The global session is always subscribed (23/5 trades around the clock); the
+	// mode only decides whether its ticks become bars or are quarantined.
 	sdkCfg.EnableOvernight = true
 	sdkCfg.QuoteTransport = "ws"
 	switch u.config.Language {
@@ -714,6 +720,12 @@ func (u *LongbridgeUpstream) CalendarCoverages() map[MarketCode]CalendarCoverage
 // unverifiable interval and need a fresh subscribe to recover.
 func (u *LongbridgeUpstream) DirtyCandleSeriesCount() int {
 	return u.candleAgg.dirtySeriesCount()
+}
+
+// OvernightMode reports how the 23/5 global session is handled: quarantine (count
+// and skip) or synthesize (build overnight bars).
+func (u *LongbridgeUpstream) OvernightMode() string {
+	return u.config.OvernightMode
 }
 
 // WireRequestCount counts quota-consuming commands written to the vendor socket.
