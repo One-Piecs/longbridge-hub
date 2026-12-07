@@ -1,0 +1,51 @@
+# Changelog
+
+## [v2.3.0] - 2026-12-07
+
+首个包含 R0–R4 整改与 23/5 夜盘支持的版本。Legacy 线协议保持逐字段不变；新能力默认关闭或按需求显式开启。
+
+### Added
+
+- **美股 23/5 夜盘合成（`LB_HUB_OVERNIGHT_MODE=synthesize`）**：夜盘 `21:00–04:00 ET`（生效日 2026-12-06，之前为 `20:00–04:00`）可参与合成，业务日按「≥20:00 归下一自然日」解析；`session=all` 订阅者才会收到夜盘行。默认仍为 `quarantine`（只计数、不合成）。
+- **Reliable v1（opt-in，`?protocol=reliable-v1`）**：能力帧为首帧且占 `sequence="1"`；每连接 `connectionId`、不透明 `streamEpoch`、连接级连续序号；快照携带 `watermark`（= 该帧自身序号）与行级 `isConfirmed/revision/observedAt/quality/finalKnown`；`READY` 时广播 `subscription_recovered`；上游 epoch 变化先发可靠 gap 再 1011 关闭。契约见 `docs/remediation/docs/reliable-v1-contract-for-mds.md`。
+- **历史接口**：单页 `metadata`（含 `atCap`、`truncated`、`firstTime/lastTime`、`constraints`）、游标契约回显；`LB_HUB_HISTORY_CURSOR_CONTRACT=probed-2026-12-05` 可声明已实测的游标语义（`market-local` + `inclusive`）并放行 `contract=strict-v1`，默认仍为 `unverified`。
+- **额度与并发**：wire 计费下沉到 `wsDo` 单一入口，wire/history/control 三桶隔离；历史并发默认 1（`LB_HUB_HISTORY_CONCURRENCY`）；控制面保留名额；调度等待时间度量（`highWaitMs*`/`lowWaitMs*`）。
+- **健康检查**：新增 `usSessionSchedule`、`us235Cutover`、`overnightMode`、`candleInvalidations`、`calendars`、`calendarSkipBreakdown`（含 `overnight`）、`ingressDrops`、`downstreamDrops`、`historyGuard`、`historyContract`、`dirtyCandleSeriesCount` 等。
+
+### Changed（行为变更，请阅读）
+
+- **行级歧义不再触发对账**：同一秒内不同价格无法定序时，该行仍标 `ambiguous`，但不再把整条序列标记为不可信、也不再向客户端发 `CANDLE_AMBIGUOUS`；只有**带 `gap`** 的失效事件才要求重新同步。
+- **单根 bar 的歧义不再停止序列**：无法去重的重复成交只作废那一根 bar（永不确认），序列继续合成。此前一个重复成交就会永久停掉该 series。
+- **会话标签按时间校正**：供应商把全球时段成交标成常规/未知会话时，按时间归为 `Overnight`（覆盖窗口外仍丢弃）。
+- **301600 映射**：`too many query days` 从 `404 SYMBOL_NOT_FOUND` 改为 `400 UPSTREAM_INVALID_REQUEST`（保留 `upstreamCode`）。
+- **半日市算作交易日**：供应商只把半日市放在 `halfTradingDays`，此前会被判为非交易日并停止合成。
+
+### Fixed
+
+- 溢出丢包不再让全 hub 永久停合成：控制路径按可证明的标的逐个失效，不可证明时才全网保守失效；丢弃按类型计数。
+- 重连恢复期间取消的订阅不再被重订阅复活（补偿 unsubscribe，`resubscribeReverted` 可见）。
+- live 缓存按 `revision`/最终性合并，迟到行不再覆盖更新的行。
+- 失效事件带上有界 gap（`from`/`to`/`reason`），可靠客户端按协议形状接收。
+- 客户端命令队列按条数与字节双限；控制帧独立队列；临时帧在发送队列内合并。
+
+### Known limitations
+
+- 真实 **RTH 全天**与供应商 **301607 阈值**未验证；夜盘覆盖未与 market-data-service 冻结。
+- 无 CHANGELOG/发布签名历史：`dist/` 只提供 SHA256 校验和，无 GPG/codesign。
+- `historyGuard` 为进程内状态，重启后语义 `UNKNOWN`（不伪造恢复时间）。
+
+## [v2.2.1] - 2026-12-04
+
+- 上游订阅失败/超时回滚订阅（含引用计数与 lane 顺序）。
+
+## [v2.2.0] - 2026-11-27
+
+- 模块路径改为 `/v2`。
+
+## [v2.1.1] - 2026-11-19
+
+- 导出 `hub` 包、MIT LICENSE、内嵌 OAuth 辅助。
+
+## [v2.1.0] - 2026-11-05
+
+- `LB_HUB_REGION=cn`（中国大陆接入点）支持；SOCKS5 代理归一化（`socks5h` → `socks5`）。
