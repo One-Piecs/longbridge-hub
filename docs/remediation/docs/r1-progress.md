@@ -199,4 +199,12 @@
   - `health.overnightMode` 明确当前覆盖声明，避免“有 tick 就以为有 bar”。
   - 覆盖：`TestOvernightSynthesisPublishesBarsWhenEnabled`、`TestOvernightBusinessDayRollsForward`、`TestOvernightQuarantineIsDefault`、`TestOvernightBarFinalizesAtMidnight`、`TestOvernightBarsAreFilteredForIntradayClients`、`TestOvernightModeConfigAndHealth`。
   - 过程记录：`make verify` 又抓到两处 gofmt（config/candlestick_agg 结构体对齐），修好才通过。
+- 本轮复验：`make verify` exit 0。- **夜盘合成（选项 B）真实联调与三个缺陷修复**：
+  - 会话标签与时钟不一致：按角色时段不匹配时用**时钟**解析到 `Overnight`（供应商会把全球时段标成常规时段）；覆盖窗口外仍丢弃（fail closed）。
+  - 行级歧义（同秒不同价无法定序）不再被当成 series 失效：只有**带 gap** 的歧义事件才失效；行级歧义照常下发并带 `ambiguous` 标记。否则夜盘/盘中正常成交就会把健康序列打脏。
+  - 无法去重的重复成交只标记**该根 bar**（永不确认），不再 `dirty` 整条序列——夜盘价格重复导致指纹冲突很常见，之前会在几十秒内停掉合成。
+  - 新增 `health.candleInvalidations`（原因→次数），让"有 series 是 dirty"可定位。
+  - 真实结果：`session=all` 订阅 70 秒产出 **27 条 `Overnight` bar**（provisional，volume 真实），期间 `dirtyCandleSeriesCount=0`、无失效原因、无日历跳过；`session=intraday` 客户端不接收夜盘行。
+  - 覆盖：`TestMisTaggedGlobalSessionTradeResolvesToOvernight`、`TestMisTaggedSessionOutsideGlobalWindowIsDropped`、`TestRowLevelAmbiguityDoesNotInvalidateSeries`、`TestHealthExplainsCandleInvalidations`、`TestOvernight*`、`TestUSSessionsMatch235Schedule`。
+  - 已部署：环境变量 `LB_HUB_OVERNIGHT_MODE=synthesize`（env 备份 `hub.local.env.bak-*`），二进制带 `-ovn2` 标记。
 - 本轮复验：`make verify` exit 0。

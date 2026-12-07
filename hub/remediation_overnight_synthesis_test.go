@@ -226,3 +226,100 @@ func TestOvernightModeConfigAndHealth(t *testing.T) {
 		t.Fatalf("health.overnightMode = %q, want synthesize", health.OvernightMode)
 	}
 }
+
+func overnightTrade(at time.Time, session TradeSessionName) []NormalizedTrade {
+	return []NormalizedTrade{{Time: at.Unix(), Price: 36.25, Volume: 1, TradeSession: session}}
+}
+
+// The vendor can tag a global-session trade with the regular session. Bucketing that
+// as Intraday fails and used to surface as an ambiguous bar that poisoned the
+// series; the session is now resolved by clock instead.
+func TestMisTaggedGlobalSessionTradeResolvesToOvernight(t *testing.T) {
+	agg, _, _, monday := overnightTestCalendar(t)
+	dawn := time.Date(monday.Year(), monday.Month(), monday.Day(), 2, 50, 0, 0, tzNewYork)
+	agg.subscribeSeries("SOXL.US", MarketUS, Period1m, SessionAll, "USMain", nil)
+
+	// Distinct price/volume per tag: an identical replay would be rejected as a
+	// duplicate fingerprint (that path is covered by the replay tests).
+	for i, tag := range []TradeSessionName{TradeSessionIntraday, TradeSessionUnknown} {
+		// Distinct minutes: two prices inside one second are a row-level ordering
+		// ambiguity by design, which is covered by the trade-ambiguity tests.
+		trades := overnightTrade(dawn.Add(time.Duration(i)*time.Minute), tag)
+		trades[0].Price = 36.25 + float64(i)
+		events := agg.onTrades("SOXL.US", MarketUS, trades)
+		if len(events) != 1 {
+			t.Fatalf("tag %q: events = %+v, want one bar", tag, events)
+		}
+		if events[0].Candlestick.Ambiguous {
+			t.Fatalf("tag %q produced an ambiguous bar instead of an overnight bar", tag)
+		}
+		if events[0].Candlestick.Session != TradeSessionOvernight {
+			t.Fatalf("tag %q: bar session = %v, want Overnight", tag, events[0].Candlestick.Session)
+		}
+	}
+}
+
+// With the default quarantine mode the same mis-tagged trade must produce nothing at
+// all: not a bar, and not an ambiguous event that dirties the series.
+func TestMisTaggedGlobalSessionTradeIsQuarantinedByDefault(t *testing.T) {
+	loc := tzNewYork
+	monday := time.Date(2026, 12, 7, 0, 0, 0, 0, loc)
+	agg := newCandlestickAggregator("realtime") // synthesis off
+	agg.setCalendar(MarketUS, monday.Format("2006-01-02"), monday.Format("2006-01-02"),
+		[]string{monday.Format("2006-01-02")}, nil, monday.Add(-time.Hour), calendarTTL)
+	agg.subscribeSeries("SOXL.US", MarketUS, Period1m, SessionAll, "USMain", nil)
+
+	dawn := time.Date(2026, 12, 7, 2, 50, 0, 0, loc)
+	if events := agg.onTrades("SOXL.US", MarketUS, overnightTrade(dawn, TradeSessionIntraday)); len(events) != 0 {
+		t.Fatalf("quarantine mode produced %+v, want nothing", events)
+	}
+	if got := agg.dirtySeriesCount(); got != 0 {
+		t.Fatalf("dirty series = %d, want 0", got)
+	}
+}
+
+// A mis-tagged session outside the global window is not reclassified as overnight:
+// it stays undatable and is dropped rather than being bucketed into a wrong session.
+func TestMisTaggedSessionOutsideGlobalWindowIsDropped(t *testing.T) {
+	agg, _, _, monday := overnightTestCalendar(t)
+	afternoon := time.Date(monday.Year(), monday.Month(), monday.Day(), 15, 0, 0, 0, tzNewYork)
+	agg.subscribeSeries("SOXL.US", MarketUS, Period1m, SessionAll, "USMain", nil)
+
+	events := agg.onTrades("SOXL.US", MarketUS, overnightTrade(afternoon, TradeSessionPre))
+	if len(events) != 0 {
+		t.Fatalf("events = %+v, want nothing (undatable, never reclassified)", events)
+	}
+	if got := agg.dirtySeriesCount(); got != 0 {
+		t.Fatalf("dirty series = %d, want 0", got)
+	}
+}
+
+// A dirty series is useless without the reason, so health reports the breakdown.
+func TestHealthExplainsCandleInvalidations(t *testing.T) {
+	now := time.Now()
+	up := NewLongbridgeUpstream(HubConfig{})
+	defer func() { _ = up.Close() }()
+	up.candleAgg.subscribeSeries("SOXL.US", MarketUS, Period1m, SessionIntraday, "USMain", nil)
+
+	if got := up.CandleInvalidations(); got != nil {
+		t.Fatalf("invalidation stats = %v before any invalidation", got)
+	}
+	up.candleAgg.InvalidateSymbolWithReason("SOXL.US", "epoch", now.Unix())
+
+	stats := up.CandleInvalidations()
+	if stats["epoch"] != 1 {
+		t.Fatalf("invalidation stats = %v, want epoch=1", stats)
+	}
+	gw := NewMarketGateway(MarketGatewayOptions{Upstream: up, Config: makeTestConfig("token")})
+	defer gw.Close()
+	health, err := gw.GetHealth(t.Context())
+	if err != nil {
+		t.Fatalf("GetHealth: %v", err)
+	}
+	if health.CandleInvalidations["epoch"] != 1 {
+		t.Fatalf("health.candleInvalidations = %v, want epoch=1", health.CandleInvalidations)
+	}
+	if health.DirtyCandleSeriesCount != 1 {
+		t.Fatalf("dirtyCandleSeriesCount = %d, want 1", health.DirtyCandleSeriesCount)
+	}
+}

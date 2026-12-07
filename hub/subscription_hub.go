@@ -1596,12 +1596,18 @@ func (h *SubscriptionHub) handleCandlestickPush(event NormalizedPushCandlestick)
 	key := event.Symbol + ":" + string(event.Period)
 
 	h.mu.Lock()
-	if event.Candlestick.Ambiguous {
+	if event.Candlestick.Ambiguous && event.Gap != nil {
+		// A gap-bearing ambiguous event is an invalidation: the series crossed an
+		// interval it cannot verify, so every subscriber must resync.
 		targets := h.markCandleUncertainLocked(key)
 		h.mu.Unlock()
 		h.notifyCandleUncertain(targets, event.Symbol, event.Gap, "CANDLE_AMBIGUOUS", "Candlestick requires historical reconciliation")
 		return
 	}
+	// Ambiguity without a gap is row-level only: two trades in the same second at
+	// different prices cannot be ordered, but the series itself is fine. Dropping
+	// such a row into the invalidation path would dirty a healthy series on normal
+	// market activity, so it is forwarded with its ambiguous flag instead.
 	// The live cache is the shared truth for already-subscribed clients: an older
 	// state must not overwrite a newer one just because it arrived later.
 	if existing, ok := h.liveCandles[key]; ok {

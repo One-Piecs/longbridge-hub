@@ -722,6 +722,11 @@ func (u *LongbridgeUpstream) DirtyCandleSeriesCount() int {
 	return u.candleAgg.dirtySeriesCount()
 }
 
+// CandleInvalidations reports how many series each invalidation reason stopped.
+func (u *LongbridgeUpstream) CandleInvalidations() map[string]int {
+	return u.candleAgg.invalidationStats()
+}
+
 // OvernightMode reports how the 23/5 global session is handled: quarantine (count
 // and skip) or synthesize (build overnight bars).
 func (u *LongbridgeUpstream) OvernightMode() string {

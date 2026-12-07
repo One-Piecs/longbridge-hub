@@ -613,7 +613,7 @@ func (s *candleSeriesState) reviseEarlierBar(barTime int64, trade NormalizedTrad
 	seen := s.barRevisionFingerprints[key]
 	if seen == nil {
 		if len(s.barRevisionFingerprints) >= maxCandleTradeFingerprints {
-			return s.lateOutOfWindowGap(session, barTime)
+			return s.lateOutOfWindowGap(barTime)
 		}
 		seen = make(map[tradeFingerprint]struct{})
 		s.barRevisionFingerprints[key] = seen
@@ -622,7 +622,7 @@ func (s *candleSeriesState) reviseEarlierBar(barTime int64, trade NormalizedTrad
 		return nil
 	}
 	if len(seen) >= maxCandleTradeFingerprints {
-		return s.lateOutOfWindowGap(session, barTime)
+		return s.lateOutOfWindowGap(barTime)
 	}
 	seen[fp] = struct{}{}
 
@@ -663,10 +663,10 @@ func (s *candleSeriesState) reviseEarlierBar(barTime int64, trade NormalizedTrad
 			s.pending[i].Ambiguous = true
 		}
 	}
-	return s.lateOutOfWindowGap(session, barTime)
+	return s.lateOutOfWindowGap(barTime)
 }
 
-func (s *candleSeriesState) lateOutOfWindowGap(session TradeSessionName, at int64) []NormalizedPushCandlestick {
+func (s *candleSeriesState) lateOutOfWindowGap(at int64) []NormalizedPushCandlestick {
 	var oldest int64
 	for _, bar := range s.bars {
 		if oldest == 0 || bar.Time < oldest {
@@ -685,8 +685,13 @@ func (s *candleSeriesState) ambiguousTradeEvent(session TradeSessionName) []Norm
 	if tail == nil || !s.sessionAllowed(session) {
 		return nil
 	}
+	// The ambiguity belongs to this bar: an indistinguishable replay or a
+	// same-second price tie makes the bar's volume/OHLC unverifiable, but it does
+	// not create a hole in the bars that follow. Dirtying the whole series here
+	// stopped synthesis on ordinary activity (overnight prices repeat, so identical
+	// fingerprints are common), so the bar is marked unusable and the series
+	// continues; the ambiguous bar can never be confirmed.
 	tail.candle.Ambiguous = true
-	s.dirty = true
 	s.bars[tail.index] = tail.candle
 	return []NormalizedPushCandlestick{s.event(tail.candle, false)}
 }
@@ -1023,6 +1028,9 @@ type candlestickAggregator struct {
 	halfDays           map[MarketCode]map[string]struct{}
 	calendars          map[MarketCode]candleCalendar
 	series             map[string]map[PeriodKey]*candleSeriesState
+	// invalidationCounts records why series were stopped. Without it "some series
+	// is dirty" is unanswerable from health alone.
+	invalidationCounts map[string]int
 }
 
 type candleCalendar struct {
@@ -1036,11 +1044,12 @@ func newCandlestickAggregator(pushMode string) *candlestickAggregator {
 		pushMode = "realtime"
 	}
 	return &candlestickAggregator{
-		pushMode:  pushMode,
-		boards:    make(map[string]string),
-		halfDays:  make(map[MarketCode]map[string]struct{}),
-		calendars: make(map[MarketCode]candleCalendar),
-		series:    make(map[string]map[PeriodKey]*candleSeriesState),
+		pushMode:           pushMode,
+		boards:             make(map[string]string),
+		halfDays:           make(map[MarketCode]map[string]struct{}),
+		calendars:          make(map[MarketCode]candleCalendar),
+		series:             make(map[string]map[PeriodKey]*candleSeriesState),
+		invalidationCounts: make(map[string]int),
 	}
 }
 
@@ -1452,6 +1461,21 @@ func (a *candlestickAggregator) InvalidateAllWithReason(reason string, until int
 	return events
 }
 
+// invalidationStats reports how many series each reason stopped, most frequent
+// first is not guaranteed; callers should render it as a plain map.
+func (a *candlestickAggregator) invalidationStats() map[string]int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.invalidationCounts) == 0 {
+		return nil
+	}
+	out := make(map[string]int, len(a.invalidationCounts))
+	for reason, count := range a.invalidationCounts {
+		out[reason] = count
+	}
+	return out
+}
+
 func (a *candlestickAggregator) invalidateLocked(periods map[PeriodKey]*candleSeriesState, reason string, until int64) []NormalizedPushCandlestick {
 	var events []NormalizedPushCandlestick
 	for _, st := range periods {
@@ -1459,6 +1483,10 @@ func (a *candlestickAggregator) invalidateLocked(periods map[PeriodKey]*candleSe
 			continue
 		}
 		st.dirty = true
+		if a.invalidationCounts == nil {
+			a.invalidationCounts = make(map[string]int)
+		}
+		a.invalidationCounts[reason]++
 		st.pending = nil
 		for _, tail := range st.tails {
 			tail.candle.Ambiguous = true
@@ -1559,11 +1587,36 @@ func (a *candlestickAggregator) onQuote(q NormalizedPushQuote) []NormalizedPushC
 		return nil
 	}
 	half := a.halfDays[q.Market]
+	resolved := a.resolveSessionLocked(q.Market, a.boards[q.Symbol], q.TradeSession, q.Time)
+	if resolved == TradeSessionOvernight && !a.overnightSynthesis {
+		return nil
+	}
+	q.TradeSession = resolved
 	var out []NormalizedPushCandlestick
 	for _, st := range byPeriod {
 		out = append(out, st.applyQuote(half, a.pushMode, q)...)
 	}
 	return out
+}
+
+// resolveSessionLocked corrects a session tag whose own span does not contain the
+// event time. With 23/5 trading the vendor can tag a global-session tick with the
+// regular session (or with no session at all); bucketing that as Intraday fails and
+// would be reported as an undatable/ambiguous bar, poisoning the series. Anything
+// outside its own span but inside the global window is the overnight session.
+//
+// A mis-tagged event outside the global window is left alone so it still fails
+// closed as undatable.
+func (a *candlestickAggregator) resolveSessionLocked(market MarketCode, board string, session TradeSessionName, unixSec int64) TradeSessionName {
+	if _, ok := CandlestickTime(market, board, session, a.halfDays[market], Period1m, unixSec); ok {
+		return session
+	}
+	if session != TradeSessionOvernight {
+		if _, ok := CandlestickTime(market, board, TradeSessionOvernight, a.halfDays[market], Period1m, unixSec); ok {
+			return TradeSessionOvernight
+		}
+	}
+	return session
 }
 
 func (a *candlestickAggregator) onTrades(symbol string, market MarketCode, trades []NormalizedTrade) []NormalizedPushCandlestick {
@@ -1574,8 +1627,15 @@ func (a *candlestickAggregator) onTrades(symbol string, market MarketCode, trade
 		return nil
 	}
 	half := a.halfDays[market]
+	board := a.boards[symbol]
 	var out []NormalizedPushCandlestick
 	for _, trade := range trades {
+		resolved := a.resolveSessionLocked(market, board, trade.TradeSession, trade.Time)
+		if resolved == TradeSessionOvernight && !a.overnightSynthesis {
+			// Quarantine: the session is real, its coverage is not declared.
+			continue
+		}
+		trade.TradeSession = resolved
 		for _, st := range byPeriod {
 			out = append(out, st.applyTrade(half, a.pushMode, trade)...)
 		}

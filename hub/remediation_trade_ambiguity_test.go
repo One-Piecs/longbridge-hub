@@ -34,7 +34,12 @@ func TestAmbiguousCandleInvalidatesCacheAndNotifiesSubscriber(t *testing.T) {
 	defer h.Close()
 	socket := newFakeSocket()
 	h.HandleClientMessage(t.Context(), h.RegisterClient(socket), []byte(`{"action":"subscribe_candlesticks","symbol":"SOXL.US","period":"1m","session":"intraday"}`))
-	up.getListeners().OnCandlestick(NormalizedPushCandlestick{Symbol: "SOXL.US", Period: Period1m, Candlestick: NormalizedCandlestick{Time: 1795617000, Session: TradeSessionIntraday, Ambiguous: true, Volume: 1000}})
+	// An invalidation event carries the gap it cannot verify.
+	up.getListeners().OnCandlestick(NormalizedPushCandlestick{
+		Symbol: "SOXL.US", Period: Period1m,
+		Candlestick: NormalizedCandlestick{Time: 1795617000, Session: TradeSessionIntraday, Ambiguous: true, Volume: 1000},
+		Gap:         &CandleGap{From: 1795616940, To: 1795617000, Reason: "overflow"},
+	})
 	if _, ok := h.GetLiveCandlesticks("SOXL.US", Period1m, 1, AdjustNone, SessionIntraday); ok {
 		t.Fatal("ambiguous candle remained in live cache")
 	}
@@ -105,5 +110,42 @@ func TestTrimmedNewSessionTailDoesNotPanic(t *testing.T) {
 	st.applyTrade(nil, "realtime", NormalizedTrade{Time: earlier, Price: 100, Volume: 1, TradeSession: TradeSessionPre})
 	if _, ok := st.tails[TradeSessionPre]; ok {
 		t.Fatal("trimmed tail was retained")
+	}
+}
+
+// Ambiguity without a gap is row-level (two prices inside one second cannot be
+// ordered). It must be forwarded with its flag and must not dirty a healthy series:
+// treating it as an invalidation broke overnight synthesis on normal activity.
+func TestRowLevelAmbiguityDoesNotInvalidateSeries(t *testing.T) {
+	up := &stubSubUpstream{}
+	limiter := NewPriorityRateLimiter(RateLimiterOptions{RatePerSec: 1000, Burst: 20, MaxConcurrent: 4, MaxQueueSize: 50})
+	defer limiter.Close()
+	h := NewSubscriptionHub(SubscriptionHubOptions{Upstream: up, Limiter: limiter})
+	defer h.Close()
+	socket := newFakeSocket()
+	h.HandleClientMessage(t.Context(), h.RegisterClient(socket), []byte(`{"action":"subscribe_candlesticks","symbol":"SOXL.US","period":"1m","session":"intraday"}`))
+
+	up.getListeners().OnCandlestick(NormalizedPushCandlestick{Symbol: "SOXL.US", Period: Period1m, Candlestick: NormalizedCandlestick{
+		Time: 1795617060, Session: TradeSessionIntraday, Close: 45, Volume: 100, Ambiguous: true,
+	}})
+
+	socket.mu.Lock()
+	defer socket.mu.Unlock()
+	for _, msg := range socket.sent {
+		if msg["type"] == "error" && msg["code"] == "CANDLE_AMBIGUOUS" {
+			t.Fatalf("row-level ambiguity was escalated to a series invalidation: %+v", msg)
+		}
+	}
+	published := false
+	for _, msg := range socket.sent {
+		if msg["type"] == "candlestick" {
+			published = true
+		}
+	}
+	if !published {
+		t.Fatal("row-level ambiguous row was not forwarded")
+	}
+	if bars, ok := h.GetLiveCandlesticks("SOXL.US", Period1m, 1, AdjustNone, SessionIntraday); !ok || len(bars) != 1 {
+		t.Fatalf("live cache was dropped for a row-level ambiguity: %+v ok=%v", bars, ok)
 	}
 }

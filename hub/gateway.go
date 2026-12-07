@@ -88,6 +88,9 @@ type GatewayHealth struct {
 	// OvernightMode says whether the 23/5 global session is synthesized or only
 	// counted: clients must not infer coverage from the presence of ticks.
 	OvernightMode string `json:"overnightMode,omitempty"`
+	// CandleInvalidations explains why series stopped synthesizing: without it a
+	// non-zero dirtyCandleSeriesCount cannot be diagnosed from health alone.
+	CandleInvalidations map[string]int `json:"candleInvalidations,omitempty"`
 }
 
 type QuotesResponse struct {
@@ -315,6 +318,10 @@ func (g *MarketGateway) GetHealth(ctx context.Context) (GatewayHealth, error) {
 			}
 		}
 	}
+	var candleInvalidations map[string]int
+	if observer, ok := g.upstream.(interface{ CandleInvalidations() map[string]int }); ok {
+		candleInvalidations = observer.CandleInvalidations()
+	}
 	var overnightMode string
 	if observer, ok := g.upstream.(interface{ OvernightMode() string }); ok {
 		overnightMode = observer.OvernightMode()
@@ -363,6 +370,7 @@ func (g *MarketGateway) GetHealth(ctx context.Context) (GatewayHealth, error) {
 		DirtyCandleSeriesCount:  dirtySeries,
 		Calendars:               calendars,
 		OvernightMode:           overnightMode,
+		CandleInvalidations:     candleInvalidations,
 	}, nil
 }
 
