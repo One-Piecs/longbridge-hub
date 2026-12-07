@@ -19,6 +19,9 @@ const (
 	defaultQuoteRefreshInterval = time.Minute
 	quoteRefreshTimeout         = 10 * time.Second
 	rollbackWireTimeout         = 10 * time.Second
+	// recoveryRebuildTimeout bounds one series rebuild after an epoch change. It is
+	// deliberately shorter than a normal request timeout so Close stays bounded.
+	recoveryRebuildTimeout = 10 * time.Second
 )
 
 // outboundFrameClass decides what happens to a frame when a client socket is
@@ -210,6 +213,12 @@ type SubscriptionHub struct {
 	// recovery frames can carry them without asking the upstream again.
 	recoveryState string
 	upstreamEpoch int64
+	// epochRecovery keeps one series-rebuild pass at a time: an epoch change already
+	// dropped the caches, so overlapping passes would only duplicate wire calls.
+	// epochRecoveryWG lets Close wait for a pass instead of leaving it running against
+	// a closed hub.
+	epochRecovery   atomic.Bool
+	epochRecoveryWG sync.WaitGroup
 }
 
 type SubscriptionHubOptions struct {
@@ -1118,6 +1127,8 @@ func (h *SubscriptionHub) Stats() SubscriptionStats {
 }
 
 func (h *SubscriptionHub) Close() {
+	// A recovery pass must not keep calling the upstream after the hub is gone.
+	h.epochRecoveryWG.Wait()
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
@@ -1892,6 +1903,104 @@ func (h *SubscriptionHub) handleRecoveryStateChange(state string) {
 	}
 }
 
+// recoverCandleSeriesAfterEpoch rebuilds every live candle subscription from a fresh
+// vendor seed. An epoch change invalidates the synthesized tails and clears the live
+// caches; without this the series stays dirty and stops producing bars until some
+// client unsubscribes and subscribes again.
+//
+// The rebuild reuses the normal subscribe path on the upstream (fresh seed resets the
+// aggregator series), stages whatever deltas arrive meanwhile, and fails closed to an
+// uncertain cache when the seed and the staged deltas cannot be reconciled.
+func (h *SubscriptionHub) recoverCandleSeriesAfterEpoch() {
+	type rebuildTarget struct {
+		key     string
+		symbol  string
+		period  PeriodKey
+		session SessionMode
+	}
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return
+	}
+	targets := make([]rebuildTarget, 0, len(h.candleSubs))
+	for key, entry := range h.candleSubs {
+		entry.bootstrap = &candleBootstrap{}
+		targets = append(targets, rebuildTarget{key, entry.symbol, entry.period, entry.session})
+	}
+	h.mu.Unlock()
+
+	for _, target := range targets {
+		ctx, cancel := context.WithTimeout(context.Background(), recoveryRebuildTimeout)
+		seed, err := h.upstream.SubscribeCandlesticks(ctx, target.symbol, target.period, target.session)
+		cancel()
+		h.finishCandleRecovery(target.key, target.symbol, target.period, seed, err)
+	}
+}
+
+// finishCandleRecovery publishes the rebuilt series to the clients that were already
+// subscribed. Reliable clients are deliberately skipped: the same epoch change sends
+// them a gap and closes the connection, so they rebuild through a fresh handshake.
+func (h *SubscriptionHub) finishCandleRecovery(key, symbol string, period PeriodKey, seed []NormalizedCandlestick, seedErr error) {
+	h.mu.Lock()
+	entry := h.candleSubs[key]
+	if entry == nil || h.closed {
+		h.mu.Unlock()
+		return
+	}
+	bootstrap := entry.bootstrap
+	entry.bootstrap = nil
+	if seedErr != nil || bootstrap == nil {
+		targets := h.markCandleUncertainLocked(key)
+		h.mu.Unlock()
+		h.notifyCandleUncertain(targets, symbol, nil, "CANDLE_BOOTSTRAP_UNCERTAIN", "Candlestick snapshot requires historical reconciliation")
+		return
+	}
+	bars, uncertain := mergeCandleBootstrap(seed, bootstrap)
+	if uncertain {
+		h.liveCandles[key] = &liveCandleEntry{session: entry.session, uncertain: true}
+		h.bootstrapUncertain++
+		targets := h.markCandleUncertainLocked(key)
+		h.mu.Unlock()
+		h.notifyCandleUncertain(targets, symbol, nil, "CANDLE_BOOTSTRAP_UNCERTAIN", "Candlestick snapshot requires historical reconciliation")
+		return
+	}
+	h.liveCandles[key] = &liveCandleEntry{session: entry.session, bars: bars}
+
+	// Group legacy subscribers by the session they asked for so an intraday-only
+	// client never receives an overnight row.
+	byMode := make(map[SessionMode][]OutboundSocket)
+	for client := range h.clients {
+		requested, ok := client.candleKeys[key]
+		if !ok || client.Reliable {
+			continue
+		}
+		byMode[requested] = append(byMode[requested], client.WS)
+	}
+	snapshotBars := make(map[SessionMode][]NormalizedCandlestick, len(byMode))
+	for requested := range byMode {
+		filtered := make([]NormalizedCandlestick, 0, len(bars))
+		for _, bar := range bars {
+			if candleSessionMatches(requested, bar.Session) {
+				filtered = append(filtered, bar)
+			}
+		}
+		snapshotBars[requested] = filtered
+	}
+	h.mu.Unlock()
+
+	for requested, sockets := range byMode {
+		rows := snapshotBars[requested]
+		if len(rows) == 0 {
+			continue
+		}
+		frame := candleSnapshotFrame(symbol, period, entry.session, rows, false)
+		for _, ws := range sockets {
+			h.sendJSON(ws, frame)
+		}
+	}
+}
+
 func (h *SubscriptionHub) handleTransportEpochChange(epoch int64) {
 	h.quoteBroadcastMu.Lock()
 	defer h.quoteBroadcastMu.Unlock()
@@ -1944,6 +2053,17 @@ func (h *SubscriptionHub) handleTransportEpochChange(epoch int64) {
 		targets = append(targets, epochTarget{ws: client.WS, reliable: client.Reliable})
 	}
 	h.mu.Unlock()
+
+	// Existing subscriptions would otherwise stay dirty after the invalidation and
+	// serve nothing until a client happened to resubscribe.
+	if h.epochRecovery.CompareAndSwap(false, true) {
+		h.epochRecoveryWG.Add(1)
+		go func() {
+			defer h.epochRecoveryWG.Done()
+			defer h.epochRecovery.Store(false)
+			h.recoverCandleSeriesAfterEpoch()
+		}()
+	}
 
 	for _, target := range targets {
 		if target.reliable {

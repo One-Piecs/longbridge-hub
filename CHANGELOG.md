@@ -1,5 +1,16 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- **epoch 变化后自动重建蜡烛序列**：上游重连会失效合成尾部并清空 live 缓存；此前已有订阅会一直保持 dirty、不再产出 bar，直到客户端自行退订重订。现在每次世代切换会为现有蜡烛订阅重新拉取 seed 重建序列（复用正常订阅路径，seed 与 staging 冲突时仍 fail closed 为 uncertain），并向 legacy 订阅者补发快照；可靠连接本就随该世代关闭，不重复补发。重建全程有 10s 预算、单次串行，`Close` 会等待其结束。
+- `health.candleInvalidations` 记录 dirty 序列的原因（`epoch`、`calendar-unknown`、`close-unknown`、具体日历原因等），此前只能看到计数。
+
+### Fixed
+
+- 单根不可验证的 bar 不再停掉整条序列；行级歧义不再被当作整条序列失效。
+
 ## [v2.3.1] - 2026-12-07
 
 ### Added

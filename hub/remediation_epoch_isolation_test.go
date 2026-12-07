@@ -229,3 +229,105 @@ func TestEpochChangeDropsBufferedCandleFrames(t *testing.T) {
 		t.Fatal("dropped frames must be announced as an ambiguity")
 	}
 }
+
+// An epoch change invalidates the tails and clears the caches. Without a rebuild the
+// series stays dirty and serves nothing until a client happens to resubscribe, which
+// on a flapping network means synthesis stays dead for as long as the client waits.
+func TestEpochChangeRebuildsCandleSeries(t *testing.T) {
+	up := &stubSubUpstream{}
+	limiter := NewPriorityRateLimiter(RateLimiterOptions{RatePerSec: 1000, Burst: 20, MaxConcurrent: 4, MaxQueueSize: 50})
+	defer limiter.Close()
+	h := NewSubscriptionHub(SubscriptionHubOptions{Upstream: up, Limiter: limiter})
+	defer h.Close()
+
+	sock := newFakeSocket()
+	h.HandleClientMessage(t.Context(), h.RegisterClient(sock), []byte(`{"action":"subscribe_candlesticks","symbol":"SOXL.US","period":"1m","session":"all"}`))
+	up.mu.Lock()
+	before := up.subCandleCalls
+	up.mu.Unlock()
+
+	up.getListeners().OnEpochChange(2)
+
+	// Wait for the asynchronous rebuild to re-subscribe and repopulate the cache.
+	deadline := time.Now().Add(3 * time.Second)
+	var bars []NormalizedCandlestick
+	for time.Now().Before(deadline) {
+		up.mu.Lock()
+		calls := up.subCandleCalls
+		up.mu.Unlock()
+		if calls > before {
+			if got, ok := h.GetLiveCandlesticks("SOXL.US", Period1m, 1, AdjustNone, SessionAll); ok {
+				bars = got
+				break
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	up.mu.Lock()
+	after := up.subCandleCalls
+	up.mu.Unlock()
+	if after <= before {
+		t.Fatalf("epoch change did not re-subscribe the series (calls %d -> %d)", before, after)
+	}
+	if len(bars) == 0 {
+		t.Fatal("live candle cache was not rebuilt after the epoch change")
+	}
+
+	// The snapshot is sent after the cache is published, so wait for it instead of
+	// counting once.
+	countSnapshots := func() int {
+		sock.mu.Lock()
+		defer sock.mu.Unlock()
+		n := 0
+		for _, msg := range sock.sent {
+			if msg["type"] == "candlesticks_snapshot" {
+				n++
+			}
+		}
+		return n
+	}
+	snapDeadline := time.Now().Add(3 * time.Second)
+	for countSnapshots() < 2 && time.Now().Before(snapDeadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := countSnapshots(); got < 2 {
+		t.Fatalf("snapshots = %d, want the initial one plus a rebuild snapshot", got)
+	}
+}
+
+// A reliable client is closed by the same epoch change, so it must not be handed a
+// rebuilt snapshot on a socket that is about to go away.
+func TestEpochRecoverySkipsReliableClients(t *testing.T) {
+	up := &stubSubUpstream{}
+	limiter := NewPriorityRateLimiter(RateLimiterOptions{RatePerSec: 1000, Burst: 20, MaxConcurrent: 4, MaxQueueSize: 50})
+	defer limiter.Close()
+	h := NewSubscriptionHub(SubscriptionHubOptions{Upstream: up, Limiter: limiter})
+	defer h.Close()
+
+	inner := newFakeSocket()
+	reliable := newReliableOutboundSocket(inner, "cid", "epoch")
+	h.HandleClientMessage(t.Context(), h.RegisterClient(reliable), []byte(`{"action":"subscribe_candlesticks","symbol":"SOXL.US","period":"1m","session":"all"}`))
+	inner.mu.Lock()
+	beforeFrames := len(inner.sent)
+	inner.mu.Unlock()
+
+	up.getListeners().OnEpochChange(3)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		up.mu.Lock()
+		calls := up.subCandleCalls
+		up.mu.Unlock()
+		if calls >= 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	inner.mu.Lock()
+	defer inner.mu.Unlock()
+	for _, msg := range inner.sent[beforeFrames:] {
+		if msg["type"] == "candlesticks_snapshot" {
+			t.Fatalf("reliable client received a rebuild snapshot on a closing socket: %+v", msg)
+		}
+	}
+}
