@@ -112,10 +112,38 @@ The script copies and validates the digest, live module path, target
 architecture and CGO setting; it keeps a non-executable digest-named
 file beside the current binary. It does not replace the running executable,
 start/stop services, alter configuration or open a database. Embedded
-metadata is not authenticity evidence. Activation and binary rollback
-remain blocked on exact schema compatibility, verified pre-upgrade backup
-and a tested recovery path. Restoring an older binary after a forward-only
-database migration is unsafe.
+metadata is not authenticity evidence. Offline activation is limited to binaries which both explicitly report schema
+V6 via the new schema-version command. The installed binary and the candidate
+must be trusted; the command executes them without provider credentials.
+Older builds without this command cannot use this switch path. Cross-schema
+migration and rollback remain prohibited.
+
+Stop the service and all other owners explicitly. For a clean installation
+without market.db:
+
+```sh
+bash deploy/v3/linux/switch-binary.sh --sha256 <trusted-digest>
+```
+
+If market.db exists, confirm backup retention rights and supply a fresh
+private local backup directory:
+
+```sh
+bash deploy/v3/linux/switch-binary.sh --sha256 <trusted-digest> --backup "$HOME/v3-pre-switch-001"
+```
+
+Requires the standard installed unit/config, no local drop-ins or data path
+overrides, clean offline database without sidecars, schema V6 and valid
+identity. Takes a backup and checks the database bytes have not changed
+before acquiring the owner lock for the switch. Retains the previous binary
+as a digest-named non-executable candidate and atomically renames the new
+binary into place. No auto start, no configuration or database migration.
+Reusing the previous digest performs a same-schema binary rollback; if the
+database exists, use a new backup directory for each switch. This cannot
+undo changes to market data or other databases. Exact schema numbers are
+necessary, not sufficient, for semantic compatibility; trust the release
+and verify actual client/analysis compatibility before activation.
+Do not run competing manual/systemd starts during maintenance.
 
 ## Offline doctor
 
@@ -177,6 +205,33 @@ A successful /health is process liveness only. Validate authenticated
 /v3/status and a separately authorized limited provider smoke test before
 adopting this endpoint in OpenBar. Never print credentials in logs or shell
 history. Data quality, permissions and finality remain independent gates.
+
+## Local service check and retirement
+
+```sh
+bash deploy/v3/linux/check-service.sh
+```
+
+Reads only the local V3 /health and authenticated /v3/status endpoints.
+The token is read from the private configuration without shell evaluation
+or command-line exposure. Reports process liveness and subscription state
+only. A reconcile-required or closed status is nonzero; no provider calls
+or data-readiness certification. The check does not start/stop any service.
+
+For service retirement, first explicitly stop V3 and other owners:
+
+```sh
+systemctl --user stop longbridge-hub-v3.service
+bash deploy/v3/linux/retire-service.sh --keep-data
+```
+
+Preserves the unit as longbridge-hub-v3.service.retired, acquires the owner
+lock, reloads the user manager, and retains binaries, configuration,
+credentials, and all data. Does not touch V2. This is service
+decommissioning, not complete package deletion. If daemon reload fails,
+reconcile the manager before starting another owner. No automatic reinstall
+or reactivation. Manual/remote owners, custom units and other users remain
+an operator responsibility.
 
 ## Operator rollback to the existing V2 service
 
