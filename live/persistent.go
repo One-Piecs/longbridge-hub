@@ -99,6 +99,7 @@ func combineHandlers(realtime, history http.Handler) http.Handler {
 	mux.Handle("/v3/quota", history)
 	mux.Handle("/v3/cache", history)
 	mux.Handle("/v3/audit", history)
+	mux.Handle("/v3/repairs", history)
 	// Do not allow the legacy unguarded history pull to bypass local budgets.
 	mux.Handle("/v3/kline", history)
 	mux.Handle("/", realtime)
