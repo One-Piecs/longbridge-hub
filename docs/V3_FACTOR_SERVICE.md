@@ -1,0 +1,24 @@
+# Owner-supplied V3 factors
+
+Import an independently pinned FactorSet JSON (not an adjustment.Record) using
+persist/cmd/hub-factor-import. Required -data existing private owner directory,
+-file, -sha256, -scope, -factor-source, -permit-import. Input must contain real
+authority/evidence supplied by the owner. No corporate action retrieval or
+automatic factor construction. Validated before registry creation, exclusive
+owner lock, registration timestamp supplied locally, idempotent exact import.
+Outputs registered record JSON and its SHA-256 on stderr. Do not import
+fabricated factor bands or assume factor 1 for unknown actions.
+
+To expose factors for the same dataset scope from persistent live, explicitly
+set LB_HUB_FACTOR_SOURCE to the actual registered source before startup;
+existing factors.db under the market owner directory is required. For offline
+hub-cache use -factor-source. Disabled by default. GET /v3/factors?symbol=AAPL.US
+optionally &basis=... selects latest locally registered or exact basis.
+Bearer required, owner scope/source/raw basis fixed, regular raw 1m only.
+No caller scope/source override, no writes, provider calls or quota consumption.
+Four concurrent reads, 3s context, <=1 MiB response, no-store; exact JSON bytes
+and X-Factor-SHA256 header. 404 unavailable, 501 disabled, 429 busy, 503 read
+failure. Digest binds bytes, not independent authority; authenticated owner
+is the trust boundary. Registry opened read-only for service lifetime.
+Stop the owner before importing a new record. No automatic reload or
+historical availability guarantee.

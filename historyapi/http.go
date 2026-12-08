@@ -66,10 +66,16 @@ func New(reader Reader, filler Filler, c Config) (http.Handler, error) {
 }
 
 func NewWithQuota(reader Reader, filler Filler, c Config, quota QuotaReader) (http.Handler, error) {
+	return NewWithFactors(reader,filler,c,quota,nil,"")
+}
+
+func NewWithFactors(reader Reader, filler Filler,c Config,quota QuotaReader,factors FactorReader,factorSource string)(http.Handler,error){
+	if (factors==nil)!=(factorSource=="") || len(factorSource)>64 || (factors!=nil&&(c.Source!="longbridge"||c.Basis!="date-v1")){return nil,hub.ErrInvalid}
 	if reader == nil || len(c.Token) < 16 || c.Source == "" || len(c.Source) > 64 || c.Scope == "" || len(c.Scope) > 128 || c.Basis == "" || len(c.Basis) > 128 {
 		return nil, hub.ErrInvalid
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v3/factors",factorHandler(c,factors,factorSource))
 	mux.HandleFunc("GET /v3/compat/v2/history", compatHistory(reader, c))
 	mux.HandleFunc("GET /v3/snapshot", cursorHandler(reader, c, true))
 	mux.HandleFunc("GET /v3/revisions", cursorHandler(reader, c, false))

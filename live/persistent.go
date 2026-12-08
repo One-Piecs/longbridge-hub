@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"sync"
+
+	"github.com/One-Piecs/longbridge-hub/v3/adjustment"
 	"strconv"
 	"time"
 
@@ -18,6 +21,7 @@ const historyBasis = "date-v1"
 
 type persistenceConfig struct {
 	enabled bool
+	factorSource string
 	api     historyapi.Config
 	guard   historysync.GuardConfig
 }
@@ -46,6 +50,8 @@ func readPersistenceConfig(getenv func(string) string, token string) (persistenc
 	if e1 != nil || e2 != nil || e3 != nil || requests < 1 || requests > 10000 || symbols < 1 || symbols > 100000 || window < time.Millisecond || window > 24*time.Hour || window%time.Millisecond != 0 {
 		return c, fmt.Errorf("set positive LB_HUB_HISTORY_REQUESTS, LB_HUB_HISTORY_SYMBOLS and LB_HUB_HISTORY_WINDOW (whole milliseconds, 1ms..24h) within local guard limits")
 	}
+	c.factorSource=getenv("LB_HUB_FACTOR_SOURCE")
+	if len(c.factorSource)>64{return c,fmt.Errorf("LB_HUB_FACTOR_SOURCE exceeds 64 bytes")}
 	c.enabled = true
 	c.api = historyapi.Config{Token: token, Source: "longbridge", Scope: scope, Basis: historyBasis}
 	c.guard = historysync.GuardConfig{Scope: scope, MaxRequests: requests, Window: window, MaxSymbols: symbols}
@@ -55,9 +61,11 @@ func readPersistenceConfig(getenv func(string) string, token string) (persistenc
 type persistentHistory struct {
 	http.Handler
 	coalescer *historysync.Coalescer
+	factors *adjustment.Registry
+	closeOnce sync.Once
 }
 
-func (h *persistentHistory) Close() { h.coalescer.Close() }
+func (h *persistentHistory) Close() { h.closeOnce.Do(func(){h.coalescer.Close();if h.factors!=nil{_ = h.factors.Close()}}) }
 
 // Caller must hold the owner lock for dir for the lifetime of the returned
 // store. Startup performs no source fetch. Close history before store and SDK.
@@ -81,21 +89,32 @@ func openPersistentHistory(dir string, c persistenceConfig, src historysync.Sour
 		s.Close()
 		return nil, nil, err
 	}
-	h, err := historyapi.NewWithQuota(s, flights, c.api, func(ctx context.Context) (storage.BudgetView, error) {
+	var registry *adjustment.Registry
+	var factors historyapi.FactorReader
+	if c.factorSource!=""{
+		ctx,cancel:=context.WithTimeout(context.Background(),10*time.Second)
+		registry,err=persist.OpenExistingFactorRegistryReadOnly(ctx,filepath.Join(dir,"factors.db"))
+		cancel()
+		if err!=nil{flights.Close();s.Close();return nil,nil,err}
+		factors=registry
+	}
+	h, err := historyapi.NewWithFactors(s, flights, c.api, func(ctx context.Context) (storage.BudgetView, error) {
 		return s.HistoryBudgetView(ctx, storage.HistoryBudget(c.guard), time.Now())
-	})
+	},factors,c.factorSource)
 	if err != nil {
+		if registry!=nil{registry.Close()}
 		flights.Close()
 		s.Close()
 		return nil, nil, err
 	}
-	return s, &persistentHistory{Handler: h, coalescer: flights}, nil
+	return s, &persistentHistory{Handler: h, coalescer: flights,factors:registry}, nil
 }
 
 func combineHandlers(realtime, history http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/v3/compat/v2/history", history)
 	mux.Handle("/v3/history", history)
+	mux.Handle("/v3/factors",history)
 	mux.Handle("/v3/sync", history)
 	mux.Handle("/v3/quota", history)
 	mux.Handle("/v3/cache", history)

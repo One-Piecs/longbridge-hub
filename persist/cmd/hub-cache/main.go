@@ -23,6 +23,7 @@ func run() error {
 	source := flag.String("source", "longbridge", "dataset source")
 	scope := flag.String("scope", "", "opaque dataset scope")
 	basis := flag.String("basis", "", "dataset basis version")
+	factorSource:=flag.String("factor-source","","enable read-only registered factor access for this explicit source")
 	flag.Parse()
 	token := os.Getenv("LB_HUB_TOKEN")
 	if *dir == "" || *scope == "" || *basis == "" || len(token) < 16 {
@@ -42,7 +43,16 @@ func run() error {
 		return err
 	}
 	defer s.Close()
-	h, err := historyapi.New(s, nil, historyapi.Config{Token: token, Source: *source, Scope: *scope, Basis: *basis})
+	var factors historyapi.FactorReader
+	if *factorSource!=""{
+		ctx,cancel:=context.WithTimeout(context.Background(),10*time.Second)
+		registry,e:=persist.OpenExistingFactorRegistryReadOnly(ctx,filepath.Join(*dir,"factors.db"))
+		cancel()
+		if e!=nil{return e}
+		defer registry.Close()
+		factors=registry
+	}
+	h, err := historyapi.NewWithFactors(s, nil, historyapi.Config{Token: token, Source: *source, Scope: *scope, Basis: *basis},nil,factors,*factorSource)
 	if err != nil {
 		return err
 	}
