@@ -54,3 +54,31 @@ func TestFactorRouteExactRecord(t *testing.T){
 	rec.Factors.Raw.Scope="other"
 	if w=call(h,"GET","/v3/factors?symbol=AAPL.US","",cfg.Token);w.Code!=503{t.Fatal(w.Code)}
 }
+
+func TestFactorRouteDailyPeriodIsolation(t *testing.T){
+	d:=storage.Dataset{Symbol:"AAPL.US",Period:"1d",Session:"regular",Adjustment:"none",Source:cfg.Source,Scope:cfg.Scope,Basis:cfg.Basis}
+	i:=storage.Interval{Start:86400000,End:259200000}
+	f:=adjustment.FactorSet{Raw:d,Interval:i,KnownAt:i.End+1,Source:"fixture",Evidence:"daily synthetic",Bands:[]adjustment.Band{{Interval:i,Factor:"1"}}}
+	raw,_:=json.Marshal(f)
+	sum:=sha256.Sum256(raw)
+	rec:=adjustment.Record{ID:1,Basis:"forward-factor-v1:"+hex.EncodeToString(sum[:]),RegisteredAt:i.End+2,Factors:f}
+	reads:=0
+	r:=readFunc(func(context.Context,storage.Dataset,storage.Interval,int)(storage.CacheView,error){t.Fatal("market read");return storage.CacheView{},nil})
+	h,e:=NewWithFactors(r,nil,cfg,nil,factorFunc(func(_ context.Context,got storage.Dataset,_,_ string,_ time.Time)(adjustment.Record,error){
+		reads++
+		if got!=d{return adjustment.Record{},adjustment.ErrFactorUnavailable}
+		return rec,nil
+	}),"fixture")
+	if e!=nil{t.Fatal(e)}
+	for _,tc:=range []struct{path string;status int}{
+		{"/v3/factors?symbol=AAPL.US&period=1h",400},
+		{"/v3/factors?symbol=AAPL.US&period=1d&period=1m",400},
+		{"/v3/factors?symbol=AAPL.US&period=",400},
+		{"/v3/factors?symbol=AAPL.US",404},
+		{"/v3/factors?symbol=AAPL.US&period=1d",200},
+	}{
+		w:=call(h,"GET",tc.path,"",cfg.Token)
+		if w.Code!=tc.status{t.Fatal(tc,w.Code,w.Body)}
+	}
+	if reads!=2{t.Fatal(reads)}
+}

@@ -22,3 +22,7 @@ failure. Digest binds bytes, not independent authority; authenticated owner
 is the trust boundary. Registry opened read-only for service lifetime.
 Stop the owner before importing a new record. No automatic reload or
 historical availability guarantee.
+
+### Native daily records
+
+The factor endpoint accepts an optional `period=1m|1d` (default 1m). The registry lookup and response must match the requested raw period exactly; no minute-to-daily substitution or fallback. Register a period-specific factor record with the existing import tool and populate the native daily cache through an explicitly authorized history workflow. The daily snapshot/revision endpoints already accept `period=1d`. No automatic history fill or provider call is introduced by factor reads. The synthetic SQLite/HTTP contract exercises daily revision and exact factor digest separately from minute history.

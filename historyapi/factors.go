@@ -27,9 +27,12 @@ func factorHandler(c Config,reader FactorReader,source string)http.HandlerFunc{
 		q,e:=url.ParseQuery(r.URL.RawQuery)
 		if e!=nil{fail(w,400,"invalid_request");return}
 		for k,v:=range q{
-			if (k!="symbol"&&k!="basis")||len(v)!=1||v[0]==""{fail(w,400,"invalid_request");return}
+			if (k!="symbol"&&k!="basis"&&k!="period")||len(v)!=1||v[0]==""{fail(w,400,"invalid_request");return}
 		}
-		d:=storage.Dataset{Symbol:q.Get("symbol"),Period:"1m",Session:"regular",Adjustment:"none",Source:c.Source,Scope:c.Scope,Basis:c.Basis}
+		period:=q.Get("period")
+		if period==""{period="1m"}
+		if period!="1m"&&period!="1d"{fail(w,400,"invalid_request");return}
+		d:=storage.Dataset{Symbol:q.Get("symbol"),Period:period,Session:"regular",Adjustment:"none",Source:c.Source,Scope:c.Scope,Basis:c.Basis}
 		if _,e=d.Key();e!=nil||len(q.Get("basis"))>128{fail(w,400,"invalid_request");return}
 		d.Symbol,_=hub.Normalize(d.Symbol)
 		if reader==nil{fail(w,501,"factors_disabled");return}
