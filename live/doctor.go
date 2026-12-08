@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	_ "modernc.org/sqlite"
 )
 
 // doctor is an offline preflight, never a provider or readiness probe.
@@ -21,12 +20,12 @@ import (
 const doctorSchemaVersion = 6
 
 type doctorReport struct {
-	Mode           string `json:"mode"`
-	Persistence    bool   `json:"persistence"`
-	Database       string `json:"database"`
-	SchemaVersion  int    `json:"schema_version,omitempty"`
-	ExpectedSchema int    `json:"expected_schema"`
-	ProviderChecked bool  `json:"provider_checked"`
+	Mode            string `json:"mode"`
+	Persistence     bool   `json:"persistence"`
+	Database        string `json:"database"`
+	SchemaVersion   int    `json:"schema_version,omitempty"`
+	ExpectedSchema  int    `json:"expected_schema"`
+	ProviderChecked bool   `json:"provider_checked"`
 }
 
 func doctor(getenv func(string) string, out io.Writer) error {
@@ -84,6 +83,7 @@ func doctor(getenv func(string) string, out io.Writer) error {
 					p = "/" + p
 				}
 				u := url.URL{Scheme: "file", Path: p, RawQuery: "mode=ro&immutable=1"}
+				// The live package already imports persist, which registers the SQLite driver.
 				db, err := sql.Open("sqlite", u.String())
 				if err != nil {
 					return fmt.Errorf("cannot open offline market database")
