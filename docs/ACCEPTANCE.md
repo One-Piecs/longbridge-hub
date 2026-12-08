@@ -9,7 +9,7 @@
 | 2 | P0 | SDK v0.31.0 编译、OAuth、真实 quote/history、权限 profile | SOURCE（SDK 已编译；2026-12-08 一次真实 OAuth 首次授权及 US/HK/CN quote + 日K 只读冒烟通过；token 刷新、权限 profile、推送订阅未验） |
 | 3 | P0 | Owner lock、epoch、重连、Desired/Actual、多频道、订阅恢复 | SOURCE（Owner 进程锁：本机跨进程互斥与崩溃释放已测，Windows/Linux 仅交叉编译；Hub Reconcile/Supervise 离线 fake 已测，真实 SDK 重复订阅幂等、推送、退订重订已验（2026-12-08）；未做真实断线重连、ACK 对账、多频道、容量压力）|
 | 4 | P0 | US/HK/CN 日历、DST/半日/午休/夜盘、权限和复权版本 | SOURCE（`calendar` 包：2026 年供应商快照，午休、DST、节假日、半日、越界均有测试，美股/港股/A股；半日收盘时间、夜盘交易日归属、2027 年及以后覆盖、复权版本、权限、A股 14:57-15:00 集合竞价未做） |
-| 5 | P0 | L1、Coverage、Singleflight、优先调度、历史分页/额度/增量 | SOURCE（Coverage、historysync 基础、SQLite 重启续传已通过三平台 CI；新增 Longbridge by-date 源，日期窗口/DST/边界测试通过；SDK wrapper 编译与真实日期分页待验证；coverage 仍 unknown，权限额度、日历证据、优先调度、HTTP/live 持久化接线未做） |
+| 5 | P0 | L1、Coverage、Singleflight、优先调度、历史分页/额度/增量 | SOURCE（Coverage/historysync/by-date SDK 三平台 CI 通过；用户提供 2026-12-08 美港 A 股 1d/1m 真实日期查询 PASS；新增交易日历逐分钟对账及离线回归，真实时间标签诊断待复验；coverage 保持 unknown，权限额度、覆盖升级、优先调度、HTTP/live 持久化接线未做） |
 | 6 | P0 | 逐笔聚合、权威确认、缺口修复与修订通知 | TODO |
 | 7 | P0 | DB UUID、精确 snapshot cursor、outbox retention、WS resume、V2 兼容 | TODO |
 | 8 | P0 | 外置/内嵌 Go Core 统一、OpenBar Chan/Wave/Pine 因果性、数据修正与离线 | TODO |

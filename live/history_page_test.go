@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/One-Piecs/longbridge-hub/v3/calendar"
 	"github.com/One-Piecs/longbridge-hub/v3/historysync"
 	"github.com/One-Piecs/longbridge-hub/v3/hub"
 	"github.com/One-Piecs/longbridge-hub/v3/storage"
@@ -48,7 +51,22 @@ func TestLiveHistoryDatePage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct{ symbol, zone string }{{"AAPL.US", "America/New_York"}, {"700.HK", "Asia/Hong_Kong"}, {"600519.SH", "Asia/Shanghai"}} {
+	for _, tc := range []struct {
+		symbol, zone string
+		market       calendar.Market
+	}{{"AAPL.US", "America/New_York", calendar.US}, {"700.HK", "Asia/Hong_Kong", calendar.HK}, {"600519.SH", "Asia/Shanghai", calendar.CN}} {
+		raw, err := os.ReadFile(filepath.Join("..", "calendar", "testdata", string(tc.market)+"-2026.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var snapshot calendar.Snapshot
+		if err = json.Unmarshal(raw, &snapshot); err != nil {
+			t.Fatal(err)
+		}
+		cal, err := calendar.New(snapshot)
+		if err != nil {
+			t.Fatal(err)
+		}
 		loc, err := time.LoadLocation(tc.zone)
 		if err != nil {
 			t.Fatal(err)
@@ -66,6 +84,26 @@ func TestLiveHistoryDatePage(t *testing.T) {
 				t.Errorf("%s %s: unexpected page, bars=%d status=%s", tc.symbol, period, len(page.Bars), page.Coverage.Status)
 			}
 			t.Logf("%s %s bars=%d coverage=%s", tc.symbol, period, len(page.Bars), page.Coverage.Status)
+			report, err := historysync.AssessCalendar(page, cal, time.Now())
+			if err != nil {
+				t.Errorf("%s %s calendar assessment: %v", tc.symbol, period, err)
+				continue
+			}
+			t.Logf("%s %s calendar=%s expected=%d observed=%d missing=%d unexpected=%d reason=%s",
+				tc.symbol, period, report.Status, report.Expected, report.Observed,
+				len(report.MissingStarts), len(report.UnexpectedStarts), report.Reason)
+			if period == "1m" {
+				t.Logf("%s local minute labels (first 12): missing=%v unexpected=%v",
+					tc.symbol, minuteLabels(report.MissingStarts, loc), minuteLabels(report.UnexpectedStarts, loc))
+			}
 		}
 	}
+}
+
+func minuteLabels(starts []int64, loc *time.Location) []string {
+	out := make([]string, 0, min(len(starts), 12))
+	for _, ms := range starts[:min(len(starts), 12)] {
+		out = append(out, time.UnixMilli(ms).In(loc).Format("15:04:05.000"))
+	}
+	return out
 }
