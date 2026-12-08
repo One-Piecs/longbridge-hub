@@ -59,11 +59,48 @@ func (q request) dataset(c Config) (storage.Dataset, storage.Interval, error) {
 	return d, storage.Interval{Start: q.From, End: q.To}, nil
 }
 
+type QuotaReader func(context.Context) (storage.BudgetView, error)
+
 func New(reader Reader, filler Filler, c Config) (http.Handler, error) {
+	return NewWithQuota(reader, filler, c, nil)
+}
+
+func NewWithQuota(reader Reader, filler Filler, c Config, quota QuotaReader) (http.Handler, error) {
 	if reader == nil || len(c.Token) < 16 || c.Source == "" || len(c.Source) > 64 || c.Scope == "" || len(c.Scope) > 128 || c.Basis == "" || len(c.Basis) > 128 {
 		return nil, hub.ErrInvalid
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v3/quota", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery != "" {
+			fail(w, 400, "invalid_request")
+			return
+		}
+		if quota == nil {
+			fail(w, 501, "quota_disabled")
+			return
+		}
+		v, err := quota(r.Context())
+		if err != nil {
+			fail(w, 503, "quota_unavailable")
+			return
+		}
+		if v.Scope != c.Scope {
+			fail(w, 503, "quota_unavailable")
+			return
+		}
+		var stats *historysync.FlightStats
+		if f, ok := filler.(interface {
+			Stats() historysync.FlightStats
+		}); ok {
+			x := f.Stats()
+			stats = &x
+		}
+		send(w, 200, struct {
+			Mode string `json:"mode"`
+			storage.BudgetView
+			Sync *historysync.FlightStats `json:"sync,omitempty"`
+		}{"local_safety_budget", v, stats})
+	})
 	mux.HandleFunc("GET /v3/kline", func(w http.ResponseWriter, r *http.Request) {
 		fail(w, 501, "use_explicit_sync")
 	})
@@ -187,7 +224,8 @@ func New(reader Reader, filler Filler, c Config) (http.Handler, error) {
 			Complete       bool               `json:"coverage_complete"`
 			Error          string             `json:"error,omitempty"`
 			RefreshPending []storage.Interval `json:"refresh_pending_ranges"`
-		}{d, result.Pages, result.Missing, result.Complete && e == nil, code, result.RefreshPending})
+			Joined         bool               `json:"joined,omitempty"`
+		}{d, result.Pages, result.Missing, result.Complete && e == nil, code, result.RefreshPending, result.Joined})
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+c.Token)) != 1 {

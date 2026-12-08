@@ -81,6 +81,7 @@ func TestPersistentHistoryBootstrapAndGuardedRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	defer history.Close()
 	if _, err = os.Stat(filepath.Join(dir, "market.db")); err != nil || calls != 0 {
 		t.Fatalf("startup database: %v, calls=%d", err, calls)
 	}
@@ -124,6 +125,7 @@ func TestPersistentHistoryBootstrapAndGuardedRoutes(t *testing.T) {
 	if w := call("POST", "/v3/sync", post, token); w.Code != 429 || calls != 1 {
 		t.Fatalf("%d %s calls=%d", w.Code, w.Body, calls)
 	}
+	history.Close()
 	if err = s.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -132,6 +134,7 @@ func TestPersistentHistoryBootstrapAndGuardedRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s2.Close()
+	defer history2.Close()
 	h = combineHandlers(fallback, history2)
 	if v := read(call("GET", get, "", token)); len(v.Bars) != 1 || v.Bars[0].Revision != 1 || calls != 1 {
 		t.Fatalf("%+v calls=%d", v, calls)
@@ -142,5 +145,17 @@ func TestPersistentHistoryBootstrapAndGuardedRoutes(t *testing.T) {
 	}
 	if w := call("POST", "/v3/sync", post, token); w.Code != 429 || calls != 1 {
 		t.Fatalf("budget after reopen: %d %s calls=%d", w.Code, w.Body, calls)
+	}
+	w := call("GET", "/v3/quota", "", token)
+	var v struct {
+		Mode string
+		storage.BudgetView
+		Sync historysync.FlightStats
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &v) != nil || v.Mode != "local_safety_budget" || v.Scope != c.api.Scope || v.RequestsUsed != 1 || v.RequestsRemaining != 0 || v.SymbolsUsed != 1 || v.NewSymbolsRemaining != 0 || v.Sync.Active != 0 || v.Sync.Waiters != 0 || calls != 1 {
+		t.Fatalf("quota after reopen: %d %s calls=%d", w.Code, w.Body, calls)
+	}
+	if w := call("GET", "/v3/quota", "", "wrong"); w.Code != 401 {
+		t.Fatal(w.Code)
 	}
 }

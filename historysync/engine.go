@@ -76,6 +76,7 @@ func (e *Engine) Plan(ctx context.Context, d storage.Dataset, want storage.Inter
 }
 
 type Result struct {
+	Joined         bool               // caller joined an existing flight; Pages describes the shared execution
 	Pages          int                // successfully committed pages, including evidence-only pages
 	Missing        []storage.Interval // nil on errors other than page-budget exhaustion
 	Complete       bool               // current coverage only; not a pinned snapshot or freshness claim
@@ -97,6 +98,10 @@ func (e *Engine) FillWithMaxAge(ctx context.Context, d storage.Dataset, want sto
 // FillWithPriority yields between pages, retaining one admission slot for
 // interactive callers. Prefetch is disabled when MaxPending is one.
 func (e *Engine) FillWithPriority(ctx context.Context, d storage.Dataset, want storage.Interval, maxAge time.Duration, priority Priority) (Result, error) {
+	return e.fillWithPromotion(ctx, d, want, maxAge, priority, nil)
+}
+
+func (e *Engine) fillWithPromotion(ctx context.Context, d storage.Dataset, want storage.Interval, maxAge time.Duration, priority Priority, promote <-chan struct{}) (Result, error) {
 	var result Result
 	if priority != PriorityInteractive && priority != PriorityPrefetch {
 		return result, hub.ErrInvalid
@@ -151,7 +156,7 @@ func (e *Engine) FillWithPriority(ctx context.Context, d storage.Dataset, want s
 	// the same attempt. Replan the remaining suffix under the page lane.
 	cursor := want.Start
 	for {
-		if err := e.lane.acquire(ctx, priority); err != nil {
+		if err := e.lane.acquirePromotable(ctx, priority, promote); err != nil {
 			return result, err
 		}
 		done, err := func() (bool, error) {

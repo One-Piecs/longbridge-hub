@@ -27,16 +27,27 @@ type pageLane struct {
 type pageWaiter struct {
 	ready   chan struct{}
 	granted bool
+	promote <-chan struct{}
 }
 
 func (l *pageLane) acquire(ctx context.Context, p Priority) error {
+	return l.acquirePromotable(ctx, p, nil)
+}
+
+func (l *pageLane) acquirePromotable(ctx context.Context, p Priority, promote <-chan struct{}) error {
 	if p != PriorityInteractive && p != PriorityPrefetch {
 		return hub.ErrInvalid
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	w := &pageWaiter{ready: make(chan struct{})}
+	select {
+	case <-promote:
+		p = PriorityInteractive
+		promote = nil
+	default:
+	}
+	w := &pageWaiter{ready: make(chan struct{}), promote: promote}
 	l.mu.Lock()
 	if p == PriorityInteractive {
 		l.high = append(l.high, w)
@@ -58,16 +69,14 @@ func (l *pageLane) acquire(ctx context.Context, p Priority) error {
 			l.busy = false
 			l.dispatch()
 		} else {
-			q := &l.high
-			if p == PriorityPrefetch {
-				q = &l.low
-			}
-			for i, v := range *q {
-				if v == w {
-					copy((*q)[i:], (*q)[i+1:])
-					(*q)[len(*q)-1] = nil
-					*q = (*q)[:len(*q)-1]
-					break
+			for _, q := range []*[]*pageWaiter{&l.high, &l.low} {
+				for i, v := range *q {
+					if v == w {
+						copy((*q)[i:], (*q)[i+1:])
+						(*q)[len(*q)-1] = nil
+						*q = (*q)[:len(*q)-1]
+						break
+					}
 				}
 			}
 		}
@@ -81,6 +90,18 @@ func (l *pageLane) dispatch() {
 	if l.busy {
 		return
 	}
+	// Inspect promotions before selecting a grant, not in a racing waiter.
+	keep := l.low[:0]
+	for _, w := range l.low {
+		select {
+		case <-w.promote:
+			l.high = append(l.high, w)
+		default:
+			keep = append(keep, w)
+		}
+	}
+	clear(l.low[len(keep):])
+	l.low = keep
 	var q *[]*pageWaiter
 	if len(l.low) > 0 && (len(l.high) == 0 || l.burst >= interactiveBurst) {
 		q = &l.low

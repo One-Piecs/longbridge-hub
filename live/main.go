@@ -147,6 +147,7 @@ func run() error {
 			return fmt.Errorf("initialize market database: %w", e)
 		}
 		defer store.Close()
+		defer history.Close()
 		handler = combineHandlers(handler, history)
 		log.Printf("persistent history enabled: %s", filepath.Join(dir, "market.db"))
 	}

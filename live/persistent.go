@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -51,9 +52,16 @@ func readPersistenceConfig(getenv func(string) string, token string) (persistenc
 	return c, nil
 }
 
+type persistentHistory struct {
+	http.Handler
+	coalescer *historysync.Coalescer
+}
+
+func (h *persistentHistory) Close() { h.coalescer.Close() }
+
 // Caller must hold the owner lock for dir for the lifetime of the returned
-// store. Startup performs no source fetch. Close only after HTTP shuts down.
-func openPersistentHistory(dir string, c persistenceConfig, src historysync.Source) (*storage.Store, http.Handler, error) {
+// store. Startup performs no source fetch. Close history before store and SDK.
+func openPersistentHistory(dir string, c persistenceConfig, src historysync.Source) (*storage.Store, *persistentHistory, error) {
 	s, err := persist.Open(filepath.Join(dir, "market.db"))
 	if err != nil {
 		return nil, nil, err
@@ -68,18 +76,27 @@ func openPersistentHistory(dir string, c persistenceConfig, src historysync.Sour
 		s.Close()
 		return nil, nil, err
 	}
-	h, err := historyapi.New(s, engine, c.api)
+	flights, err := historysync.NewCoalescer(engine, 30*time.Second)
 	if err != nil {
 		s.Close()
 		return nil, nil, err
 	}
-	return s, h, nil
+	h, err := historyapi.NewWithQuota(s, flights, c.api, func(ctx context.Context) (storage.BudgetView, error) {
+		return s.HistoryBudgetView(ctx, storage.HistoryBudget(c.guard), time.Now())
+	})
+	if err != nil {
+		flights.Close()
+		s.Close()
+		return nil, nil, err
+	}
+	return s, &persistentHistory{Handler: h, coalescer: flights}, nil
 }
 
 func combineHandlers(realtime, history http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/v3/history", history)
 	mux.Handle("/v3/sync", history)
+	mux.Handle("/v3/quota", history)
 	// Do not allow the legacy unguarded history pull to bypass local budgets.
 	mux.Handle("/v3/kline", history)
 	mux.Handle("/", realtime)
