@@ -65,4 +65,30 @@ done
 deny env MOCK_FAILURE=1 bash "$guard"
 MOCK_V2_STATE=inactive bash "$guard"
 MOCK_V2_STATE=failed bash "$guard"
+# Explicit adoption in a fresh HOME: held lock rejects, successful adoption
+# preserves the existing market and WAL bytes and leaves persistence off.
+export HOME="$tmp/adopt" XDG_CONFIG_HOME="$tmp/adopt/.config"
+mkdir -p "$HOME"
+data="$HOME/.longbridge-hub-v3"
+mkdir -m 700 "$data"
+(umask 077; printf 'existing market\n' > "$data/market.db"; printf 'existing WAL\n' > "$data/market.db-wal"; printf 'owner sentinel\n' > "$data/owner.lock")
+before=$(sha256sum "$data/"*)
+deny bash "$installer"
+exec 8>>"$data/owner.lock"
+flock -n 8
+deny bash "$installer" --adopt-existing-data
+[[ ! -e "$HOME/.local/lib/longbridge-hub-v3" ]]
+flock -u 8
+exec 8>&-
+chmod 644 "$data/market.db"
+deny bash "$installer" --adopt-existing-data
+chmod 600 "$data/market.db"
+ln -s "$tmp/nonexistent" "$data/market.db-shm"
+deny bash "$installer" --adopt-existing-data
+rm "$data/market.db-shm"
+bash "$installer" --adopt-existing-data
+[[ $(sha256sum "$data/"*) == "$before" ]]
+grep -qx 'LB_HUB_PERSIST=0' "$HOME/.config/longbridge-hub-v3/hub.env"
+[[ ! -e "$HOME/systemctl.log" ]]
+deny bash "$installer" --adopt-existing-data
 echo 'offline installer tests PASS'
