@@ -41,15 +41,15 @@ type Config struct {
 	MaxPending int // active plus waiting Fill calls, 1..1024
 }
 
-// Engine is owned once per repository. The initial implementation deliberately
-// serializes all fills: waiting calls replan from committed coverage, so verified
-// overlapping requests do not fetch again. A future scheduler may shard by key.
+// Engine is owned once per repository. Planning, fetching and committing one
+// page are serialized; each remaining suffix is replanned after yielding.
 type Engine struct {
 	repo      Repository
 	source    Source
 	cfg       Config
 	admission chan struct{}
-	lane      chan struct{}
+	lane      pageLane
+	prefetch  chan struct{}
 	now       func() time.Time
 }
 
@@ -57,7 +57,7 @@ func New(repo Repository, source Source, cfg Config) (*Engine, error) {
 	if repo == nil || source == nil || cfg.PageSize < 1 || cfg.PageSize > 1000 || cfg.MaxPages < 1 || cfg.MaxPages > 1000 || cfg.MaxPending < 1 || cfg.MaxPending > 1024 {
 		return nil, hub.ErrInvalid
 	}
-	return &Engine{repo: repo, source: source, cfg: cfg, admission: make(chan struct{}, cfg.MaxPending), lane: make(chan struct{}, 1), now: time.Now}, nil
+	return &Engine{repo: repo, source: source, cfg: cfg, admission: make(chan struct{}, cfg.MaxPending), prefetch: make(chan struct{}, cfg.MaxPending-1), now: time.Now}, nil
 }
 
 // Plan reads current coverage; it makes no upstream calls.
@@ -91,7 +91,16 @@ func (e *Engine) Fill(ctx context.Context, d storage.Dataset, want storage.Inter
 // FillWithMaxAge optionally reuses recently fetched unknown ranges. It never
 // treats them as verified; zero retains the original strict sync behavior.
 func (e *Engine) FillWithMaxAge(ctx context.Context, d storage.Dataset, want storage.Interval, maxAge time.Duration) (Result, error) {
+	return e.FillWithPriority(ctx, d, want, maxAge, PriorityInteractive)
+}
+
+// FillWithPriority yields between pages, retaining one admission slot for
+// interactive callers. Prefetch is disabled when MaxPending is one.
+func (e *Engine) FillWithPriority(ctx context.Context, d storage.Dataset, want storage.Interval, maxAge time.Duration, priority Priority) (Result, error) {
 	var result Result
+	if priority != PriorityInteractive && priority != PriorityPrefetch {
+		return result, hub.ErrInvalid
+	}
 	if maxAge < 0 || maxAge > 24*time.Hour {
 		return result, hub.ErrInvalid
 	}
@@ -105,74 +114,91 @@ func (e *Engine) FillWithMaxAge(ctx context.Context, d storage.Dataset, want sto
 	if err = ctx.Err(); err != nil {
 		return result, err
 	}
+	if priority == PriorityPrefetch {
+		select {
+		case e.prefetch <- struct{}{}:
+			defer func() { <-e.prefetch }()
+		default:
+			return result, ErrBusy
+		}
+	}
 	select {
 	case e.admission <- struct{}{}:
 		defer func() { <-e.admission }()
 	default:
 		return result, ErrBusy
 	}
-	select {
-	case e.lane <- struct{}{}:
-		defer func() { <-e.lane }()
-	case <-ctx.Done():
-		return result, ctx.Err()
-	}
-	if err = ctx.Err(); err != nil {
-		return result, err
-	}
-	ranges, err := e.repo.Coverage(ctx, d, want)
-	if err != nil {
-		return result, err
-	}
-	missing, err := storage.RefreshRanges(want, ranges, e.now(), maxAge)
-	if err != nil {
-		return result, err
-	}
-	finish := func(cause error) (Result, error) {
+	finish := func(cause error) error {
 		ranges, err := e.repo.Coverage(ctx, d, want)
 		if err != nil {
-			return result, errors.Join(cause, err)
+			return errors.Join(cause, err)
 		}
 		remaining, err := storage.MissingRanges(want, ranges)
 		if err != nil {
-			return result, errors.Join(cause, err)
+			return errors.Join(cause, err)
 		}
 		result.Missing = remaining
 		result.Complete = len(remaining) == 0
 		if maxAge > 0 {
 			result.RefreshPending, err = storage.RefreshRanges(want, ranges, e.now(), maxAge)
 			if err != nil {
-				return result, errors.Join(cause, err)
+				return errors.Join(cause, err)
 			}
 		}
-		return result, cause
+		return cause
 	}
-	for _, gap := range missing {
-		for gap.Start < gap.End {
-			if err = ctx.Err(); err != nil {
-				return result, err
+	// A monotonic per-attempt cursor prevents re-fetching unknown pages in
+	// the same attempt. Replan the remaining suffix under the page lane.
+	cursor := want.Start
+	for {
+		if err := e.lane.acquire(ctx, priority); err != nil {
+			return result, err
+		}
+		done, err := func() (bool, error) {
+			defer e.lane.release()
+			if err := ctx.Err(); err != nil {
+				return true, err
+			}
+			if cursor >= want.End {
+				return true, finish(nil)
+			}
+			suffix := storage.Interval{Start: cursor, End: want.End}
+			ranges, err := e.repo.Coverage(ctx, d, suffix)
+			if err != nil {
+				return true, err
+			}
+			missing, err := storage.RefreshRanges(suffix, ranges, e.now(), maxAge)
+			if err != nil {
+				return true, err
+			}
+			if len(missing) == 0 {
+				return true, finish(nil)
 			}
 			if result.Pages == e.cfg.MaxPages {
-				return finish(ErrPageBudget)
+				return true, finish(ErrPageBudget)
 			}
+			gap := missing[0]
 			page, err := e.source.FetchPage(ctx, d, gap, e.cfg.PageSize)
 			if err != nil {
-				return result, err
+				return true, err
 			}
 			if err = validatePage(page, key, gap, e.cfg.PageSize); err != nil {
-				return result, err
+				return true, err
 			}
 			if err = ctx.Err(); err != nil {
-				return result, err
+				return true, err
 			}
 			if _, err = e.repo.PutHistory(ctx, d, page.Bars, page.Coverage); err != nil {
-				return result, err
+				return true, err
 			}
 			result.Pages++
-			gap.Start = page.Coverage.End
+			cursor = page.Coverage.End
+			return false, nil
+		}()
+		if done {
+			return result, err
 		}
 	}
-	return finish(nil)
 }
 
 func validatePage(p Page, key string, gap storage.Interval, limit int) error {

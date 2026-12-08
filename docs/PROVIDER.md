@@ -26,3 +26,6 @@ The user-run 2026-12-08 test for 2026-12-01 returned HK 16:00 and CN 14:57/14:58
 
 ## 持久化历史请求预算（schema v3）
 持久化 live 模式使用 SQLite ledger；在调用 DateSource 前事务预约一次本地 source call，只有 commit 成功才允许回源。失败、取消竞争或进程崩溃后不退还已预约次数。账本不可用、时钟早于上次预约、同 scope 的窗口变更均拒绝回源（无内存降级）。已有 in-memory guard 仍用于离线 fixture。按 owner 固定 scope 隔离，标的 canonical alias 合并，跨周期共用。每 scope 的窗口在首次预约后固定，1ms..24h 的整毫秒；请求数和标的 cap 可调整，降低请求 cap 时须等待足够旧预约过期。标的 cap 为该数据库 scope 的累计新增标的上限，不会按月或重启自动清零；已有标的可继续使用。旧版本历史调用不可追溯，迁移不回填。非持久化旧开发路由不受此账本约束；不要用它绕过预算。不是官方账户额度，也不统计 SDK 内部 RPC；生产前仍须核实真实权限、月度额度与上游限流。当前无额度重置 API、跨机器共享或自动续期。
+
+## 历史分页优先级调度（当前实现）
+Engine 的单 Fill 独占通道替换为单页调度。每次持有 page lane 时重新规划剩余半开区间、预约额度（如需）、取一页并原子提交，然后释放；终态覆盖查询也在同一 lane 中进行。每个 Fill 保留单调 cursor，避免在同一次尝试重复回源 unknown 页；剩余区间根据已提交 verified 或符合显式 maxAge 的 receipt 重新规划。分为 interactive（默认）和 prefetch，类内 FIFO；prefetch 等待时最多连续授予四个 interactive 调度轮次后授予一个 prefetch 轮次；授予轮次包括纯缓存规划或终态查询，不等同上游请求数。MaxPending 限制全部在途 Fill，prefetch 最多占 MaxPending-1；MaxPending=1 禁用 prefetch，已启用 live 的 16 个槽中至少保留一个不被 prefetch 占用。交互请求仍可能因自身并发饱和被拒绝。取消的排队请求移除；若取消与获准竞争则释放 lane，不启动已取消的页面。页预算、已提交进度、receipt、覆盖状态及持久化预算语义不变。没有新 goroutine worker、无后台预加载、无自动重试。当前页面不抢占；不保证按墙钟时间的延迟上界，也不调度 QuoteContext 内部或 realtime RPC。重叠已验证/有效 receipt 区间可跳过，不是共享错误的真正 singleflight，严格 unknown 仍可重复下载；优先级不保留额外供应商额度。后续需全局实时/恢复调度、独立额度策略、压力基准、真正请求合并。

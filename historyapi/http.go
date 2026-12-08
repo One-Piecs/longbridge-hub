@@ -23,6 +23,9 @@ type Reader interface {
 type Filler interface {
 	Fill(context.Context, storage.Dataset, storage.Interval) (historysync.Result, error)
 }
+type priorityFiller interface {
+	FillWithPriority(context.Context, storage.Dataset, storage.Interval, time.Duration, historysync.Priority) (historysync.Result, error)
+}
 type recentFiller interface {
 	FillWithMaxAge(context.Context, storage.Dataset, storage.Interval, time.Duration) (historysync.Result, error)
 }
@@ -39,6 +42,7 @@ type request struct {
 	From          int64  `json:"from"`
 	To            int64  `json:"to"`
 	MaxAgeSeconds int64  `json:"max_age_seconds,omitempty"`
+	Priority      string `json:"priority,omitempty"`
 }
 
 const maxSpan = int64(31 * 24 * time.Hour / time.Millisecond)
@@ -88,7 +92,7 @@ func New(reader Reader, filler Filler, c Config) (http.Handler, error) {
 		if q.Has("limit") {
 			limit, e3 = strconv.Atoi(q.Get("limit"))
 		}
-		d, i, e := (request{q.Get("symbol"), q.Get("period"), q.Get("session"), q.Get("adjustment"), from, to, 0}).dataset(c)
+		d, i, e := (request{q.Get("symbol"), q.Get("period"), q.Get("session"), q.Get("adjustment"), from, to, 0, ""}).dataset(c)
 		if e1 != nil || e2 != nil || e3 != nil || e != nil || limit < 1 || limit > 1000 {
 			fail(w, 400, "invalid_request")
 			return
@@ -125,14 +129,21 @@ func New(reader Reader, filler Filler, c Config) (http.Handler, error) {
 			return
 		}
 		d, i, e := q.dataset(c)
-		if e != nil || q.MaxAgeSeconds < 0 || q.MaxAgeSeconds > 86400 {
+		if e != nil || q.MaxAgeSeconds < 0 || q.MaxAgeSeconds > 86400 || (q.Priority != "" && q.Priority != string(historysync.PriorityInteractive) && q.Priority != string(historysync.PriorityPrefetch)) {
 			fail(w, 400, "invalid_request")
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
 		var result historysync.Result
-		if q.MaxAgeSeconds > 0 {
+		if q.Priority != "" {
+			f, ok := filler.(priorityFiller)
+			if !ok {
+				fail(w, 501, "priority_unsupported")
+				return
+			}
+			result, e = f.FillWithPriority(ctx, d, i, time.Duration(q.MaxAgeSeconds)*time.Second, historysync.Priority(q.Priority))
+		} else if q.MaxAgeSeconds > 0 {
 			f, ok := filler.(recentFiller)
 			if !ok {
 				fail(w, 501, "refresh_policy_unsupported")

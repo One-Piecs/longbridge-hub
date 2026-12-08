@@ -254,7 +254,7 @@ func TestCancellationWhileQueued(t *testing.T) {
 	if err := <-first; err != nil {
 		t.Fatal(err)
 	}
-	if len(e.admission) != 0 || len(e.lane) != 0 || r.writes != 1 {
+	if len(e.admission) != 0 || !e.lane.idle() || r.writes != 1 {
 		t.Fatal("admission leak or unexpected write")
 	}
 }

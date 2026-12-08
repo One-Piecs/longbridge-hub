@@ -29,3 +29,6 @@ GET /v3/history 仍绝不回源，新增 coverage_ranges（与请求相交的原
 
 ## 持久化预算行为（schema v3）
 原有启动环境变量和 API 保持不变；LB_HUB_HISTORY_WINDOW 须为 1ms..24h 整毫秒。持久化 live 的同 data/scope 重启不重置本地请求及标的预算。429 rate_limited/Retry-After、429 symbol_budget_exhausted 保持原语义。账本错误、时钟回拨、已记录窗口不匹配当前通过 502 sync_failed 返回，不暴露内部错误。近期缓存复用不预约预算；GET 始终零回源。旧版本历史用量未知，v3 从第一次实际预约开始记录；不能以此推断官方剩余额度。禁止通过删除账本、切换 scope 或非持久化模式绕过限制。
+
+## 历史同步优先级
+POST /v3/sync 新增可选字段 `"priority":"interactive"` 或 `"priority":"prefetch"`；省略/空字符串为原默认 interactive；不支持的值 400 invalid_request。无 priorityFiller 的注入实现对显式优先级返回 501 priority_unsupported。可同时使用 max_age_seconds，原有 response schema、30s deadline、429 busy、分页及预算语义不变。持久化 live 的 Engine 已接线，无需新环境变量和数据库迁移；offline sync 仍禁用，GET 仍只读缓存。prefetch 仍是同步 HTTP 请求、只在显式客户端请求时运行，不创建后台任务。调度粒度是一页加事务或无回源的规划轮次；已发出的请求不取消抢占，优先级不意味着真实 SDK 实时 RPC 保证。
