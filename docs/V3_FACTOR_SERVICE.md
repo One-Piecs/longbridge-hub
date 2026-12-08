@@ -38,3 +38,7 @@ Factor registration/export and GET /v3/factors now accept 1w and 1M. Raw regular
 ### Shanghai and Shenzhen stock cache contract
 
 The existing canonical `600519.SH` and `000001.SZ` identities are covered by separate synthetic SQLite/HTTP minute fixtures. No provider endpoints, entitlement rules, calendar claims, index eligibility or factor acquisition are added. Raw bars and registered factors must match symbol, period, scope, basis and regular session exactly.
+
+### Conditional US extended-session minute cache
+
+GET /v3/factors accepts session=regular (default) or session=all for US 1m only. Factor registration/export and projection use the exact session identity; the existing snapshot and revisions routes already bind the session in the cursor. Export with -session all. The synthetic fixture uses separate regular/all records in the same SQLite store. Provider date-source and sync remain regular-only; no automatic extended-hours acquisition or overnight coverage guarantee is added. An owner must supply independently authorized raw observations and a corresponding factor record.

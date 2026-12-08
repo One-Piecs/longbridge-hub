@@ -90,7 +90,7 @@ func normalize(f FactorSet) (FactorSet, string, error) {
 		return FactorSet{}, "", err
 	}
 	f.Raw.Symbol, _ = hub.Normalize(f.Raw.Symbol)
-	if f.Raw.Source != "longbridge" || f.Raw.Basis != "date-v1" || f.Raw.Adjustment != "none" || f.Raw.Session != "regular" || (f.Raw.Period != "1m" && f.Raw.Period != "1d" && f.Raw.Period != "1w" && f.Raw.Period != "1M") {
+	if f.Raw.Source != "longbridge" || f.Raw.Basis != "date-v1" || f.Raw.Adjustment != "none" || (f.Raw.Session != "regular" && !(f.Raw.Session == "all" && f.Raw.Period == "1m" && strings.HasSuffix(f.Raw.Symbol, ".US"))) || (f.Raw.Period != "1m" && f.Raw.Period != "1d" && f.Raw.Period != "1w" && f.Raw.Period != "1M") {
 		return FactorSet{}, "", hub.ErrUnsupported
 	}
 	if f.Interval.Start < 0 || f.Interval.End <= f.Interval.Start || f.KnownAt < f.Interval.End || f.Source == "" || len(f.Source) > 64 || f.Evidence == "" || len(f.Evidence) > 1024 || len(f.Bands) < 1 || len(f.Bands) > MaxBands {

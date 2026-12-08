@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/One-Piecs/longbridge-hub/v3/adjustment"
@@ -27,12 +28,16 @@ func factorHandler(c Config,reader FactorReader,source string)http.HandlerFunc{
 		q,e:=url.ParseQuery(r.URL.RawQuery)
 		if e!=nil{fail(w,400,"invalid_request");return}
 		for k,v:=range q{
-			if (k!="symbol"&&k!="basis"&&k!="period")||len(v)!=1||v[0]==""{fail(w,400,"invalid_request");return}
+			if (k!="symbol"&&k!="basis"&&k!="period"&&k!="session")||len(v)!=1||v[0]==""{fail(w,400,"invalid_request");return}
 		}
 		period:=q.Get("period")
 		if period==""{period="1m"}
 		if period!="1m"&&period!="1d"&&period!="1w"&&period!="1M"{fail(w,400,"invalid_request");return}
-		d:=storage.Dataset{Symbol:q.Get("symbol"),Period:period,Session:"regular",Adjustment:"none",Source:c.Source,Scope:c.Scope,Basis:c.Basis}
+		session:=q.Get("session")
+		if session==""{session="regular"}
+		symbol,e:=hub.Normalize(q.Get("symbol"))
+		if e!=nil||(session!="regular"&&!(session=="all"&&period=="1m"&&strings.HasSuffix(symbol,".US"))){fail(w,400,"invalid_request");return}
+		d:=storage.Dataset{Symbol:symbol,Period:period,Session:session,Adjustment:"none",Source:c.Source,Scope:c.Scope,Basis:c.Basis}
 		if _,e=d.Key();e!=nil||len(q.Get("basis"))>128{fail(w,400,"invalid_request");return}
 		d.Symbol,_=hub.Normalize(d.Symbol)
 		if reader==nil{fail(w,501,"factors_disabled");return}

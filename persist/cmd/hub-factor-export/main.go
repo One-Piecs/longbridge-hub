@@ -12,6 +12,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/One-Piecs/longbridge-hub/v3/owner"
@@ -29,9 +30,11 @@ func run(args []string,out,stderr io.Writer)error{
 	source:=fs.String("factor-source","","explicit factor source")
 	basis:=fs.String("basis","","optional exact forward factor basis")
 	period:=fs.String("period","1m","raw period (1m, 1d, 1w or 1M)")
+	session:=fs.String("session","regular","raw session (regular, or all for US 1m)")
 	if err:=fs.Parse(args);err!=nil{return err}
 	if fs.NArg()!=0||!*permit||*dir==""||*symbol==""||*scope==""||*source==""||(*period!="1m"&&*period!="1d"&&*period!="1w"&&*period!="1M"){return fmt.Errorf("require -data, -symbol, -scope, -factor-source and -permit-export")}
-	d:=storage.Dataset{Symbol:*symbol,Period:*period,Session:"regular",Adjustment:"none",Source:"longbridge",Scope:*scope,Basis:"date-v1"}
+	if *session!="regular"&&!(*session=="all"&&*period=="1m"&&strings.HasSuffix(*symbol,".US")){return fmt.Errorf("unsupported factor session")}
+	d:=storage.Dataset{Symbol:*symbol,Period:*period,Session:*session,Adjustment:"none",Source:"longbridge",Scope:*scope,Basis:"date-v1"}
 	if _,err:=d.Key();err!=nil{return err}
 	path:=filepath.Join(*dir,"factors.db")
 	st,err:=os.Lstat(path)
