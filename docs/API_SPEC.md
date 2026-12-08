@@ -11,3 +11,10 @@ WS 上行 subscribe/unsubscribe/resume/ping；下行 ack/snapshot/event/gap/resy
 事件 envelope（目标）：schema_version, db_id, event_id, commit_id, source_epoch, source_seq, event_at, received_at, dataset, type, payload。基础 storage 只支持 bar.observed/bar.revised，新增 bar.confirmed、data.gap、data.restored、permission.changed 等须接入权威确认后发布。
 
 错误：invalid_request 400、unauthorized 401、forbidden 403、quota_exceeded/capacity_exceeded 429、unsupported 501、upstream_unavailable 502、storage_unavailable 503、resync_required 409。精确状态映射以版本化契约为准；当前 handler 为 MVP 子集。
+
+
+## 历史缓存服务（Phase 5）
+`historyapi.New(reader, filler, config)` 提供两个经过 Bearer 认证的接口。Source、Scope、Basis 由所有者启动时固定，拒绝客户端覆盖。所有时间为 UTC Unix 毫秒；单次区间最大 31×24 小时。
+- GET /v3/history?symbol=AAPL.US&period=1m&session=regular&adjustment=none&from=...&to=...&limit=1000：只读本地数据，绝不回源。返回 dataset、mode=cache_only、bars（Observation）、unverified_ranges、coverage_complete、可选 next_from。覆盖状态与返回行是否分页是不同概念；next_from 是下一根尚未返回的开盘时间，下次作为 from，非固定快照游标。`Store.View` 在同一 Store 写锁保护下读取最新 bars 与当前覆盖；必须保持单一数据库所有者；不声称跨页一致、实时新鲜或历史覆盖快照。
+- POST /v3/sync：JSON {symbol,period,session,adjustment,from,to}，显式同步，30 秒 context deadline，最多 4096 字节。仅在配置 Filler 时可用；离线返回 501 sync_disabled。返回已持久化页数 pages、unverified_ranges（错误时可能 null 表示未知）、coverage_complete、可选 error。页预算耗尽为 200 + page_budget_exhausted（部分完成，无后台任务）；限流 429 rate_limited + Retry-After；标的预算耗尽 429 symbol_budget_exhausted；队列满 429 busy；取消/超时 504；其他同步错误 502，不暴露内部错误文本。GET 不会隐式触发 POST。
+- `persist/cmd/hub-cache` 离线命令读取已有 <data>/market.db，获取同一 owner.lock，监听 127.0.0.1:44131，要求至少 16 字符的 LB_HUB_TOKEN。该命令不启动 SDK、不调用 OAuth，也不创建缺失的 market.db；SQLite 仍按既有 persist.Open 执行 schema/WAL 初始化，并非文件系统只读模式。应先停止同目录 live owner。示例（已有匹配 dataset 的数据库）：(cd persist && go run ./cmd/hub-cache -data /path/to/data -source longbridge -scope local-scope -basis date-v1)。默认 live server 尚未挂载该 handler；仅合成源的 HTTP→Guard→Engine→SQLite→重启测试已编写，真实驱动 CI 待验。不要将未知 coverage 当作完成或自动重试依据。尚无 pinned snapshot cursor、自动回源、持久化额度账本。
