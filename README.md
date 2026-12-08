@@ -107,3 +107,7 @@ New clients must check `sync_scope_guard` in `/v3/capabilities` and send `X-Hub-
 ### Read-only sync planning
 
 Authenticated GET `/v3/sync-plan` accepts symbol, period, session, adjustment, from, to and max_age_seconds. Regular raw 1m/1d only, maximum 31 days, no future endpoint. It reads local coverage evidence (not market rows), returns unverified_ranges separately from refresh_pending_ranges, and never changes storage or calls a provider. Recently acquired unknown evidence remains unverified while being excluded from a refresh plan under the chosen age policy. Plans are advisory samples, not quota reservations or trading-calendar gap proofs. The sync engine still replans independently before acquisition.
+
+### Development and release runner policy
+
+V3 development push and PR verification uses Linux and Windows native runners; SDK compile remains Linux. Native macOS is release-only: dispatch the V3 development CI workflow on the exact prospective release ref with `release_validation=true` and require the native macOS release validation job plus the ordinary required jobs to pass before publishing. This release preflight runs core, persist and live module vet/tests/race checks and native executable builds. Future release automation must depend on that same-source validation; this development branch does not yet contain a general publisher. Existing alpha.1 release workflow/tag and Darwin/arm64 release packaging are unchanged. Do not dispatch release validation during normal development.
