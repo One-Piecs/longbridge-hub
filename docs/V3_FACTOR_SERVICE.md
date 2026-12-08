@@ -30,3 +30,7 @@ The factor endpoint accepts an optional `period=1m|1d` (default 1m). The registr
 ### Longer native daily cache snapshots
 
 Only GET /v3/snapshot with period=1d, session=regular and adjustment=none accepts up to 730 elapsed days. All other history routes, including POST /v3/sync, retain the 31-day bound. Each page is pinned to the same existing storage cursor; no provider I/O or calendar coverage claim. A synthetic multi-page contract inserts a revision between pages and verifies that the pinned response remains unchanged.
+
+### Conditional native weekly/monthly cache projection
+
+Factor registration/export and GET /v3/factors now accept 1w and 1M. Raw regular snapshots allow the same 730-day cache-only bound as daily. Whole native bars require owner-supplied explicit CloseAt, received no earlier than that boundary, no overlapping bars and containment in one exact factor band. Missing or crossing boundaries reject the whole projection; the owner must supply a correctly adjusted native period or another proven source, never apply one arbitrary factor across a corporate action. The provider date-source and sync workflow are unchanged; they do not establish these boundaries. The contract fixture uses synthetic explicit bounds, not trading-calendar proof. No automatically acquired weekly/monthly data is enabled.

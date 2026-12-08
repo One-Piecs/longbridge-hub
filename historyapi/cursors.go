@@ -125,7 +125,7 @@ func cursorHandler(reader Reader, c Config, snapshot bool) http.HandlerFunc {
 			}
 		}
 		span := maxSpan
-		if snapshot && q.Get("period") == "1d" && q.Get("session") == "regular" && q.Get("adjustment") == "none" {
+		if snapshot && (q.Get("period") == "1d" || q.Get("period") == "1w" || q.Get("period") == "1M") && q.Get("session") == "regular" && q.Get("adjustment") == "none" {
 			span = maxDailySnapshotSpan
 		}
 		d, i, err := (request{Symbol: q.Get("symbol"), Period: q.Get("period"), Session: q.Get("session"), Adjustment: q.Get("adjustment"), From: from, To: to}).datasetWithSpan(c, span)

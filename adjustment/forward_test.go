@@ -88,3 +88,29 @@ func TestForwardRejectsHindsightAndIncompleteFactors(t *testing.T) {
 		t.Fatal(v, err)
 	}
 }
+
+func TestLongPeriodFactorNeedsWholeBarBoundary(t *testing.T){
+	for _,period:=range []string{"1w","1M"}{
+		t.Run(period,func(t *testing.T){
+			f,rows:=fixture()
+			f.Raw.Period=period
+			now:=time.UnixMilli(f.KnownAt)
+			if v,e:=ProjectForward(f,f.Raw,f.Interval,rows,now);e!=nil||len(v.Bars)!=1||v.Bars[0].Bar.High!="6"{t.Fatal(v,e)}
+			for _,kind:=range []string{"missing","cross","unclosed","overlap"}{
+				f,rows=fixture()
+				f.Raw.Period=period
+				switch kind{
+				case "missing":rows[0].Bar.CloseAt=nil;rows[0].Bar.Confirmed=nil
+				case "cross":*rows[0].Bar.CloseAt=120001
+				case "unclosed":rows[0].ReceivedAt=119999;rows[0].Bar.Confirmed=nil
+				case "overlap":
+					o:=rows[0]
+					o.Bar.OpenAt++
+					o.Revision=2
+					rows=append(rows,o)
+				}
+				if _,e:=ProjectForward(f,f.Raw,f.Interval,rows,now);!errors.Is(e,hub.ErrUnsupported){t.Fatal(kind,e)}
+			}
+		})
+	}
+}

@@ -28,9 +28,9 @@ func run(args []string,out,stderr io.Writer)error{
 	scope:=fs.String("scope","","explicit data scope")
 	source:=fs.String("factor-source","","explicit factor source")
 	basis:=fs.String("basis","","optional exact forward factor basis")
-	period:=fs.String("period","1m","raw period (1m or 1d)")
+	period:=fs.String("period","1m","raw period (1m, 1d, 1w or 1M)")
 	if err:=fs.Parse(args);err!=nil{return err}
-	if fs.NArg()!=0||!*permit||*dir==""||*symbol==""||*scope==""||*source==""||(*period!="1m"&&*period!="1d"){return fmt.Errorf("require -data, -symbol, -scope, -factor-source and -permit-export")}
+	if fs.NArg()!=0||!*permit||*dir==""||*symbol==""||*scope==""||*source==""||(*period!="1m"&&*period!="1d"&&*period!="1w"&&*period!="1M"){return fmt.Errorf("require -data, -symbol, -scope, -factor-source and -permit-export")}
 	d:=storage.Dataset{Symbol:*symbol,Period:*period,Session:"regular",Adjustment:"none",Source:"longbridge",Scope:*scope,Basis:"date-v1"}
 	if _,err:=d.Key();err!=nil{return err}
 	path:=filepath.Join(*dir,"factors.db")
