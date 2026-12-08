@@ -187,7 +187,7 @@ func run() error {
 		}
 		defer store.Close()
 		defer history.Close()
-		handler = combineHandlers(handler, history)
+		handler = withCandleQuality(combineHandlers(handler, history),token,store)
 		factorsMounted = history.factors != nil
 		if len(mc.Targets)>0 {
 			refresh,e=historysync.NewMinuteRunnerWithRepair(mc,history.coalescer,store)

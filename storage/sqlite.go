@@ -43,7 +43,7 @@ type Store struct {
 	views      *viewLRU
 	closed     bool
 	databaseID string
-}
+	quality CandleQuality
 
 func Open(db *sql.DB) (*Store, error) {
 	if db == nil {
@@ -188,6 +188,7 @@ func (s *Store) put(ctx context.Context, d Dataset, in []Observation, coverage *
 		return 0, e
 	}
 	var commit int64
+	var qualityDelta CandleQuality
 	for _, o := range in {
 		var previous string
 		var rev int64
@@ -200,7 +201,11 @@ func (s *Store) put(ctx context.Context, d Dataset, in []Observation, coverage *
 			}
 			a, _ := json.Marshal(o.Bar)
 			b, _ := json.Marshal(old.Bar)
-			if string(a) == string(b) || o.ReceivedAt < old.ReceivedAt {
+			if string(a) == string(b) {
+				continue
+			}
+			if o.ReceivedAt < old.ReceivedAt {
+				s.quality.StaleRejected++
 				continue
 			}
 			// Receipt ordering is not finality authority. Unknown or provisional
@@ -208,11 +213,15 @@ func (s *Store) put(ctx context.Context, d Dataset, in []Observation, coverage *
 			// Reject the entire page, including any coverage change.
 			if old.Bar.Confirmed != nil && *old.Bar.Confirmed &&
 				(o.Bar.Confirmed == nil || !*o.Bar.Confirmed) {
+				s.quality.FinalityDowngradeRejected++
 				return 0, ErrFinalityDowngrade
 			}
 			if o.ReceivedAt == old.ReceivedAt {
 				return 0, errors.New("conflicting observations at same receipt time")
 			}
+			qualityDelta.Revisions++
+			if o.Bar.Confirmed!=nil&&*o.Bar.Confirmed{qualityDelta.ConfirmedRevisions++}
+			if candleShrank(old,o){qualityDelta.OHLCVRegression++}
 			typ = "bar.revised"
 		} else if !errors.Is(e, sql.ErrNoRows) {
 			return 0, e
@@ -258,6 +267,9 @@ func (s *Store) put(ctx context.Context, d Dataset, in []Observation, coverage *
 	if e != nil {
 		return 0, e
 	}
+	s.quality.Revisions+=qualityDelta.Revisions
+	s.quality.ConfirmedRevisions+=qualityDelta.ConfirmedRevisions
+	s.quality.OHLCVRegression+=qualityDelta.OHLCVRegression
 	return commit, nil
 }
 

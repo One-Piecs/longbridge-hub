@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/One-Piecs/longbridge-hub/v3/calendar"
+	"github.com/One-Piecs/longbridge-hub/v3/hub"
 	"github.com/One-Piecs/longbridge-hub/v3/storage"
 )
 
@@ -61,6 +62,7 @@ func missingMinuteLabels(ctx context.Context,s MinuteGapStore,d storage.Dataset,
 // tasks of the same diagnostic reason. Never acknowledge or delete a task.
 func RepairMinuteGapsOnce(ctx context.Context,s MinuteGapStore,r *RepairRunner,t MinuteRefreshTarget,now time.Time,allowAttempt bool)(MinuteGapResult,error){
 	var out MinuteGapResult
+	if s==nil||(allowAttempt&&r==nil){return out,hub.ErrInvalid}
 	if _,_,e:=MinuteRefreshPlan(t.Dataset,t.Calendar,now);e!=nil{return out,e}
 	for _,i:=range completedWindows(t.Calendar,now){
 		if e:=ctx.Err();e!=nil{return out,e}
