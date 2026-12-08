@@ -25,9 +25,11 @@ var migration3 string
 // by the caller. Configure per-connection foreign_keys and busy_timeout in DSN.
 // Ownership transfers to Store only on success. Single process owner required.
 type Store struct {
-	db  *sql.DB
-	mu  sync.Mutex
-	now func() time.Time
+	db     *sql.DB
+	mu     sync.Mutex
+	now    func() time.Time
+	views  *viewLRU
+	closed bool
 }
 
 func Open(db *sql.DB) (*Store, error) {
@@ -69,9 +71,18 @@ func Open(db *sql.DB) (*Store, error) {
 	if e = tx.Commit(); e != nil {
 		return nil, e
 	}
-	return &Store{db: db, now: time.Now}, nil
+	return &Store{db: db, now: time.Now, views: newViewLRU(defaultViewEntries, defaultViewBytes)}, nil
 }
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
+	s.closed = true
+	s.views = newViewLRU(defaultViewEntries, defaultViewBytes)
+	return s.db.Close()
+}
 
 // Put atomically writes current bars, immutable versions and event outbox.
 // commit IDs are a precise snapshot cursor; wall-clock times are diagnostic.
@@ -191,7 +202,14 @@ func (s *Store) put(ctx context.Context, d Dataset, in []Observation, coverage *
 			return 0, e
 		}
 	}
-	if e = tx.Commit(); e != nil {
+	// Invalidate only this identity, including coverage-only commits. A failed
+	// commit may be ambiguous, so discard cached views on any commit attempt
+	// that could have changed data. Earlier rolled-back writes do not evict.
+	e = tx.Commit()
+	if commit != 0 || coverage != nil {
+		s.views.invalidate(key)
+	}
+	if e != nil {
 		return 0, e
 	}
 	return commit, nil

@@ -35,3 +35,7 @@ POST /v3/sync 新增可选字段 `"priority":"interactive"` 或 `"priority":"pre
 
 ## Singleflight 与额度诊断
 Persistent live 的 POST /v3/sync 可合并完全相同的并发请求，返回新增可选 joined=true（加入已有 flight 时）。pages 表示共享执行提交的页数，可能在多个响应中相同，不可累计推断请求预算；coverage 和 refresh 语义不变。GET /v3/quota（Bearer、无 query 参数）返回 mode=local_safety_budget、scope、as_of、window_ms、requests_limit、requests_used、requests_remaining、symbols_limit、symbols_used、new_symbols_remaining、retry_after_ms、可选 last_at、sync 对象（active_flights、waiters、started_total、joined_total）。时间戳/时长为 ms。requests_used 只计尚未过期的预约，而不是表总行数；retry_after_ms 只表示请求窗口，不代表新增标的许可，符号 cap 降低时剩余新标的数为零。空账本按当前配置显示零使用，不创建记录；查询不预约、不清理、不回源。窗口不匹配、时钟回拨、存储错误返回 503 quota_unavailable。offline 不具备当前 owner 配置，返回 501 quota_disabled。sync stats 是本进程快照，与 DB 预算采样不构成跨组件原子快照；重启归零。当前未提供真实上游 RPC 次数、队列等待时延或官方额度查询。无需 schema 升级。
+
+
+## L1 cache diagnostics
+GET /v3/cache（Bearer，无 query 参数）在 persistent live 与 offline cache CLI 返回 Store 进程内 LRU 的 entries、accounted_bytes、max_entries、max_bytes、hits、misses、evictions、invalidated、bypassed；计数重启归零，scope 为该 Store 全局聚合，不返回其他 dataset 身份或行情。无 cache 诊断能力的注入 reader 返回 501 cache_diagnostics_disabled。无回源、无额度预约。GET /v3/history 响应保持兼容；mode 仍为 cache_only，L1 命中不声明新鲜度或覆盖完整。未改变其他路由。

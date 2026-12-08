@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"database/sql"
 
 	"github.com/One-Piecs/longbridge-hub/v3/hub"
 )
@@ -23,8 +24,22 @@ func (s *Store) View(ctx context.Context, d Dataset, want Interval, limit int) (
 	if !want.valid() || limit < 1 || limit > 1000 {
 		return v, hub.ErrInvalid
 	}
+	key, err := d.Key()
+	if err != nil {
+		return v, err
+	}
+	k := viewKey{key, want, limit}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return v, sql.ErrConnDone
+	}
+	if err := ctx.Err(); err != nil {
+		return v, err
+	}
+	if cached, ok := s.views.get(k); ok {
+		return cached, nil
+	}
 	rows, err := s.Read(ctx, d, want.Start, want.End, 0, limit+1)
 	if err != nil {
 		return v, err
@@ -43,5 +58,6 @@ func (s *Store) View(ctx context.Context, d Dataset, want Interval, limit int) (
 		v.NextFrom = &next
 		v.Bars = rows[:limit]
 	}
+	s.views.add(k, v)
 	return v, nil
 }

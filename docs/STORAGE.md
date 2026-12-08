@@ -28,3 +28,7 @@ PutHistory 仅对 unknown、非空且整个查询页已经结束、每条 receiv
 
 ## Schema v3: 本地历史预算账本
 migration_3.sql 新增 history_budget（scope/window_ms/last_at）、history_budget_symbols（累计规范化标的）、history_budget_attempts（窗口内预约）。v1/v2 自动事务迁移到 v3；不修改原行情、receipt 或 outbox。每次允许预约时清除已过期预约；拒绝时事务回滚，旧预约可暂留到下一次成功预约。每 scope 请求记录按配置上限有界，标的记录按历史最大配置有界；不宣称跨 scope 全局上界。窗口固定防止扩大窗口后旧记录被误判；回拨时 fail closed。交易数据和账本是不同事务，额度先提交是刻意的保守策略。旧版本拒绝 v3，升级前停机备份。
+
+
+## L1 当前视图缓存
+Store.Open 默认启用每 Store 一个有界 LRU（128 条目、16 MiB accounted_bytes）。键为完整 canonical Dataset identity、请求半开区间及 limit；值为 immutable JSON payload，命中后解码成独立对象，包括指针字段，保持 nil/empty 与原 API 语义。缓存读、缺失装载、事务提交及失效都在同一个 Store mutex 下，避免并发 miss 击穿及提交后陈旧视图。同一 dataset 有变动的 bar commit 或 coverage-only commit 会失效该 dataset 全部视图；由于 Coverage 返回相交原始证据且区间分裂可影响邻接查询，采用保守 dataset 粒度而非伪称精确区间失效。普通无变化 Put 不失效；提交结果不确定时也保守失效；提交前回滚不失效。不同 dataset 独立。Close 清空缓存，禁止关闭后命中。单 Store owner，不支持绕过 Store 的直接 SQLite 写入；磁盘缓存始终权威。GET /v3/history 在 live 和 offline 都使用此路径，历史 commit 读取/事件、Coverage planner、quota 不使用该 LRU。容量统计为 payload slice capacity+identity 长度，不是全进程堆/RSS 上限；map/list 固定条目开销、请求对象、编码暂存、未缓存大响应另计。无自动回源、无 TTL 确认、无额外持久化，schema 仍为 v3。超预算单条结果正常返回但不缓存。热点读取仍串行化于 Store.mu，未声称并行吞吐提升。
