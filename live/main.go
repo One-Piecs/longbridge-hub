@@ -128,6 +128,14 @@ func run() error {
 		return fmt.Errorf("cannot acquire owner lock: %w", e)
 	}
 	defer lock.Release()
+	// Reserve the fixed loopback port before OAuth or any provider session.
+	// A second local live instance with a different data directory must
+	// fail here, rather than briefly creating another upstream owner.
+	listener, e := net.Listen("tcp4", "127.0.0.1:44131")
+	if e != nil {
+		return fmt.Errorf("cannot reserve V3 loopback port: %w", e)
+	}
+	defer listener.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	o := oauth.New(id).OnOpenURL(func(u string) { fmt.Println("Authorize:", u) })
@@ -191,7 +199,7 @@ func run() error {
 			_ = srv.Close()
 		}
 	}()
-	e = srv.ListenAndServe()
+	e = srv.Serve(listener)
 	stop()
 	<-done
 	if e == http.ErrServerClosed {
