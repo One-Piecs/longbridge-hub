@@ -82,6 +82,10 @@ func NewWithFactors(reader Reader, filler Filler,c Config,quota QuotaReader,fact
 		return nil, hub.ErrInvalid
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health",func(w http.ResponseWriter,r *http.Request){
+		send(w,200,map[string]string{"status":"running"})
+	})
+	mux.HandleFunc("GET /v3/capabilities",capabilityHandler(c,filler!=nil,factors!=nil,quota!=nil))
 	mux.HandleFunc("GET /v3/factors",factorHandler(c,factors,factorSource))
 	mux.HandleFunc("GET /v3/compat/v2/history", compatHistory(reader, c))
 	mux.HandleFunc("GET /v3/snapshot", cursorHandler(reader, c, true))
@@ -260,7 +264,7 @@ func NewWithFactors(reader Reader, filler Filler,c Config,quota QuotaReader,fact
 		}{d, result.Pages, result.Missing, result.Complete && e == nil, code, result.RefreshPending, result.Joined})
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+c.Token)) != 1 {
+		if r.URL.Path!="/health" && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+c.Token)) != 1 {
 			fail(w, 401, "unauthorized")
 			return
 		}

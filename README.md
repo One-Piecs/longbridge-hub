@@ -95,3 +95,7 @@ go run .
 ```
 
 预算值仅为本地示例，不代表官方额度。成功连接后会创建 $LB_HUB_DATA/market.db；不会自动下载历史。用 POST /v3/sync 显式写入，再用 GET /v3/history 查询；详见 docs/API_SPEC.md。未启用持久化时仍走旧开发模式。当前首次启动与 SDK+SQLite 集成测试待 CI，真实落地待联调。
+
+## V3 deployment capability check
+
+Both cache-only and persistent live history handlers expose authenticated GET /v3/capabilities. It reports configured history routes, factor service and explicit sync availability, range limits and unknown provider status. It never reads market rows, invokes the SDK, or exposes the token/scope. GET /health is unauthenticated process liveness only, including hub-cache. A successful capability check does not establish that a factor exists or that a chart has data. Use a pinned factor/snapshot projection for dataset readiness; do not automatically call /v3/sync on a missing cache. The live server without persistence does not expose the history capability route.
