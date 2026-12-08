@@ -29,7 +29,10 @@ func TestCapabilitiesNoProviderOrStorageIO(t *testing.T){
 	w:=call("/v3/capabilities",cfg.Token)
 	var v Capabilities
 	if e=json.Unmarshal(w.Body.Bytes(),&v);e!=nil||w.Code!=200||v.Protocol!=3||v.Mode!="cache_only"||!v.Snapshot||v.Factors||v.ExplicitSync||v.LocalQuota||v.ProviderStatus!="unknown"||v.NativeMaxDays!=730{t.Fatal(v,e,w.Code)}
-	if strings.Contains(w.Body.String(),cfg.Token)||strings.Contains(w.Body.String(),"scope"){t.Fatal("private configuration leaked")}
+	var fields map[string]json.RawMessage
+	if e=json.Unmarshal(w.Body.Bytes(),&fields);e!=nil{t.Fatal(e)}
+	if strings.Contains(w.Body.String(),cfg.Token)||strings.Contains(w.Body.String(),cfg.Scope)||fields["scope"]!=nil||fields["token"]!=nil{t.Fatal("private configuration leaked")}
+	if !v.SyncScopeGuard{t.Fatal("scope guard capability missing")}
 	w=httptest.NewRecorder()
 	capabilityHandler(cfg,true,true,true)(w,httptest.NewRequest("GET","/v3/capabilities",nil))
 	if e=json.Unmarshal(w.Body.Bytes(),&v);e!=nil||v.Mode!="explicit_sync"||!v.Factors||!v.ExplicitSync||!v.LocalQuota{t.Fatal(v,e)}
