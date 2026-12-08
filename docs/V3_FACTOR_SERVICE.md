@@ -34,3 +34,7 @@ Only GET /v3/snapshot with period=1d, session=regular and adjustment=none accept
 ### Conditional native weekly/monthly cache projection
 
 Factor registration/export and GET /v3/factors now accept 1w and 1M. Raw regular snapshots allow the same 730-day cache-only bound as daily. Whole native bars require owner-supplied explicit CloseAt, received no earlier than that boundary, no overlapping bars and containment in one exact factor band. Missing or crossing boundaries reject the whole projection; the owner must supply a correctly adjusted native period or another proven source, never apply one arbitrary factor across a corporate action. The provider date-source and sync workflow are unchanged; they do not establish these boundaries. The contract fixture uses synthetic explicit bounds, not trading-calendar proof. No automatically acquired weekly/monthly data is enabled.
+
+### Shanghai and Shenzhen stock cache contract
+
+The existing canonical `600519.SH` and `000001.SZ` identities are covered by separate synthetic SQLite/HTTP minute fixtures. No provider endpoints, entitlement rules, calendar claims, index eligibility or factor acquisition are added. Raw bars and registered factors must match symbol, period, scope, basis and regular session exactly.
