@@ -22,6 +22,7 @@ const historyBasis = "date-v1"
 type persistenceConfig struct {
 	enabled bool
 	factorSource string
+	factorAdminToken string
 	api     historyapi.Config
 	guard   historysync.GuardConfig
 }
@@ -30,6 +31,9 @@ type persistenceConfig struct {
 // budgets, not claimed provider entitlements. No implicit live persistence.
 func readPersistenceConfig(getenv func(string) string, token string) (persistenceConfig, error) {
 	var c persistenceConfig
+	admin, err := readFactorAdminConfig(getenv,token)
+	if err!=nil{return c,err}
+	if admin!=""&&getenv("LB_HUB_PERSIST")!="1"{return c,fmt.Errorf("factor import requires persistent history")}
 	switch getenv("LB_HUB_PERSIST") {
 	case "", "0":
 		return c, nil
@@ -51,6 +55,8 @@ func readPersistenceConfig(getenv func(string) string, token string) (persistenc
 		return c, fmt.Errorf("set positive LB_HUB_HISTORY_REQUESTS, LB_HUB_HISTORY_SYMBOLS and LB_HUB_HISTORY_WINDOW (whole milliseconds, 1ms..24h) within local guard limits")
 	}
 	c.factorSource=getenv("LB_HUB_FACTOR_SOURCE")
+	if admin!=""&&c.factorSource==""{return c,fmt.Errorf("factor import requires configured factor source")}
+	c.factorAdminToken=admin
 	if len(c.factorSource)>64{return c,fmt.Errorf("LB_HUB_FACTOR_SOURCE exceeds 64 bytes")}
 	c.enabled = true
 	c.api = historyapi.Config{Token: token, Source: "longbridge", Scope: scope, Basis: historyBasis}
@@ -93,7 +99,15 @@ func openPersistentHistory(dir string, c persistenceConfig, src historysync.Sour
 	var factors historyapi.FactorReader
 	if c.factorSource!=""{
 		ctx,cancel:=context.WithTimeout(context.Background(),10*time.Second)
-		registry,err=persist.OpenExistingFactorRegistryReadOnly(ctx,filepath.Join(dir,"factors.db"))
+		path:=filepath.Join(dir,"factors.db")
+		registry,err=persist.OpenExistingFactorRegistryReadOnly(ctx,path)
+		if err==nil&&c.factorAdminToken!=""{
+			// Require an existing valid registry before reopening for writes.
+			// The caller retains the same owner lock throughout.
+			err=registry.Close()
+			registry=nil
+			if err==nil{registry,err=persist.OpenFactorRegistry(ctx,path,1024)}
+		}
 		cancel()
 		if err!=nil{flights.Close();s.Close();return nil,nil,err}
 		factors=registry
@@ -107,6 +121,10 @@ func openPersistentHistory(dir string, c persistenceConfig, src historysync.Sour
 		s.Close()
 		return nil, nil, err
 	}
+	if c.factorAdminToken!=""{
+		h,err=historyapi.WithFactorImport(h,c.api,c.factorSource,c.factorAdminToken,registry)
+		if err!=nil{registry.Close();flights.Close();s.Close();return nil,nil,err}
+	}
 	return s, &persistentHistory{Handler: h, coalescer: flights,factors:registry}, nil
 }
 
@@ -116,6 +134,7 @@ func combineHandlers(realtime, history http.Handler) http.Handler {
 	mux.Handle("/v3/history", history)
 	mux.Handle("/v3/capabilities", history)
 	mux.Handle("/v3/factors",history)
+	mux.Handle("/v3/admin/factors/import",history)
 	mux.Handle("/v3/sync", history)
 	mux.Handle("/v3/sync-plan", history)
 	mux.Handle("/v3/quota", history)

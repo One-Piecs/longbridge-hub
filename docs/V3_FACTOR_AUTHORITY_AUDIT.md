@@ -31,3 +31,7 @@ CI. The fixture is synthetic and contains no live market data. The consumer
 must pin the producing commit and validate the actual bytes, rather than
 regenerate expected responses locally. The test is also run by existing
 persist CI without exporting anything by default.
+
+## Online registration (explicit owner administration)
+
+Live persistent Hub may optionally reopen an already initialized factor registry for writes under its existing exclusive owner lock. Set LB_HUB_FACTOR_IMPORT_ALLOWED=1, LB_HUB_FACTOR_ADMIN_TOKEN (distinct 32..256 printable non-space bytes), and the existing LB_HUB_FACTOR_SOURCE. POST /v3/admin/factors/import uses only the separate admin bearer, X-Factor-Import-Permit: 1, X-Factor-Input-SHA256 (exact source bytes), application/json FactorSet. Scope/source/basis and factor source are fixed by owner config. The handler rejects duplicate keys, invalid digest, unsupported identities and conflicting versions; registration uses the existing append-only transaction and idempotent canonical basis. No provider request. The normal reader token cannot import, and the admin token does not grant ordinary reads. hub-cache remains offline/read-only for factors. The initial registry still requires offline trusted import. This is an owner submission mechanism, not proof of factor authority or a factor acquisition service. Never copy the admin token into OpenBar configuration or expose the loopback listener externally. If the response is lost after commit, an explicit identical resubmission returns the same record; no automatic retry.

@@ -111,3 +111,7 @@ Authenticated GET `/v3/sync-plan` accepts symbol, period, session, adjustment, f
 ### Development and release runner policy
 
 V3 development push and PR verification uses Linux and Windows native runners; SDK compile remains Linux. Native macOS is release-only: dispatch the V3 development CI workflow on the exact prospective release ref with `release_validation=true` and require the native macOS release validation job plus the ordinary required jobs to pass before publishing. This release preflight runs core, persist and live module vet/tests/race checks and native executable builds. Future release automation must depend on that same-source validation; this development branch does not yet contain a general publisher. Existing alpha.1 release workflow/tag and Darwin/arm64 release packaging are unchanged. Do not dispatch release validation during normal development.
+
+### Online factor registration
+
+See [factor authority audit and online registration](docs/V3_FACTOR_AUTHORITY_AUDIT.md). Live persistent Hub supports optional, separately authenticated owner submission of trusted FactorSet bytes while retaining the single owner lock. Default factor access remains read-only; the cache-only server does not enable registration. No SDK requests or inferred factor data are involved.
