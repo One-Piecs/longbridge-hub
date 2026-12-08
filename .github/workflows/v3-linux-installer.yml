@@ -67,8 +67,9 @@ jobs:
       - name: Build independent V3 candidates
         run: bash deploy/v3/build-candidates.sh "$RUNNER_TEMP/v3-candidates"
       - name: Verify candidate manifest
-        working-directory: ${{ runner.temp }}/v3-candidates
-        run: sha256sum -c SHA256SUMS
+        run: |
+          cd "$RUNNER_TEMP/v3-candidates"
+          sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
           name: longbridge-hub-v3-alpha-candidates
