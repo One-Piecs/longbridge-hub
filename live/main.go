@@ -194,7 +194,7 @@ func run() error {
 		h.Publish(hub.Quote{Symbol: v.Symbol, Last: price(v.LastDone), EventAt: v.Timestamp * 1000, Source: "longbridge", Quality: "unknown", Session: session(v.TradeSession), SourceSequence: v.Sequence})
 	})
 	srv := &http.Server{
-		Addr: "127.0.0.1:44131", Handler: handler,
+		Addr: "127.0.0.1:44131", Handler: withCapabilities(handler, token, pc.enabled),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
 		IdleTimeout: 60 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx },
