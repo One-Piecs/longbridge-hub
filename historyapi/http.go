@@ -70,6 +70,7 @@ func NewWithQuota(reader Reader, filler Filler, c Config, quota QuotaReader) (ht
 		return nil, hub.ErrInvalid
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v3/audit", auditHandler(reader, c, time.Now))
 	mux.HandleFunc("GET /v3/cache", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" {
 			fail(w, 400, "invalid_request")
