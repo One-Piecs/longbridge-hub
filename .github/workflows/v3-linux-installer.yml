@@ -31,6 +31,9 @@ jobs:
           bash -n deploy/v3/linux/test-backup.sh
           bash -n deploy/v3/build-candidates.sh
           bash deploy/v3/linux/test-backup.sh
+          bash -n deploy/v3/linux/stage-upgrade.sh
+          bash -n deploy/v3/linux/test-stage.sh
+          bash deploy/v3/linux/test-stage.sh
   candidates:
     runs-on: ubuntu-latest
     timeout-minutes: 30
