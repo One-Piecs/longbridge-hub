@@ -87,6 +87,7 @@ func NewWithFactors(reader Reader, filler Filler,c Config,quota QuotaReader,fact
 	})
 	mux.HandleFunc("GET /v3/capabilities",capabilityHandler(c,filler!=nil,factors!=nil,quota!=nil))
 	mux.HandleFunc("GET /v3/factors",factorHandler(c,factors,factorSource))
+	mux.HandleFunc("GET /v3/sync-plan",syncPlanHandler(reader,c,time.Now))
 	mux.HandleFunc("GET /v3/compat/v2/history", compatHistory(reader, c))
 	mux.HandleFunc("GET /v3/snapshot", cursorHandler(reader, c, true))
 	mux.HandleFunc("GET /v3/revisions", cursorHandler(reader, c, false))

@@ -117,6 +117,7 @@ func combineHandlers(realtime, history http.Handler) http.Handler {
 	mux.Handle("/v3/capabilities", history)
 	mux.Handle("/v3/factors",history)
 	mux.Handle("/v3/sync", history)
+	mux.Handle("/v3/sync-plan", history)
 	mux.Handle("/v3/quota", history)
 	mux.Handle("/v3/cache", history)
 	mux.Handle("/v3/audit", history)

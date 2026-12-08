@@ -103,3 +103,7 @@ Both cache-only and persistent live history handlers expose authenticated GET /v
 ### Scope-guarded explicit sync
 
 New clients must check `sync_scope_guard` in `/v3/capabilities` and send `X-Hub-Expected-Scope` with the exact owner-configured opaque scope on POST `/v3/sync`. A supplied mismatch or duplicate header is rejected with 409 before filler admission. Omission remains supported for older explicit callers. This is a local identity precondition, not an authorization token. The synthetic wire contract exercises partial page-budget responses, 429 Retry-After and scope rejection without provider calls. Existing request and symbol budgets remain unchanged.
+
+### Read-only sync planning
+
+Authenticated GET `/v3/sync-plan` accepts symbol, period, session, adjustment, from, to and max_age_seconds. Regular raw 1m/1d only, maximum 31 days, no future endpoint. It reads local coverage evidence (not market rows), returns unverified_ranges separately from refresh_pending_ranges, and never changes storage or calls a provider. Recently acquired unknown evidence remains unverified while being excluded from a refresh plan under the chosen age policy. Plans are advisory samples, not quota reservations or trading-calendar gap proofs. The sync engine still replans independently before acquisition.
