@@ -1,0 +1,75 @@
+name: Publish Hub V3 alpha.1
+on:
+  push:
+    branches: [release/v3.0.0-alpha.1]
+permissions:
+  contents: write
+concurrency:
+  group: hub-v3-alpha1-release
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.repository == 'One-Piecs/longbridge-hub' && github.ref == 'refs/heads/release/v3.0.0-alpha.1'
+    runs-on: ubuntu-latest
+    env:
+      TAG: v3.0.0-alpha.1
+      BASE: 4edf7754a960dd3a9ce13ab0cfce4938e574afc5
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache: false
+      - name: Verify release source and unused tag
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          if test -n "$(git ls-remote --tags origin "refs/tags/$TAG")"; then
+            echo "::error::Tag already exists; refusing to replace it"
+            exit 1
+          fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release already exists"
+            exit 1
+          fi
+      - name: Offline module gates
+        run: |
+          set -euo pipefail
+          for mod in . persist live; do
+            (cd "$mod" && go mod tidy -diff && go vet ./... && go test -race -count=1 ./...)
+          done
+      - name: Cross-build Hub executables and archive
+        run: |
+          set -euo pipefail
+          export CGO_ENABLED=0
+          mkdir -p "$RUNNER_TEMP/hub-release"
+          for target in linux/amd64 windows/amd64 darwin/arm64; do
+            export GOOS="${target%/*}" GOARCH="${target#*/}"
+            name="longbridge-hub-${TAG}-${GOOS}-${GOARCH}"
+            stage="$RUNNER_TEMP/$name"
+            mkdir -p "$stage"
+            ext=""
+            if [ "$GOOS" = windows ]; then ext=.exe; fi
+            for cmd in hub-cache hub-factor-export hub-factor-import hub-maintain hub-research-export hub-research-plan; do
+              (cd persist && go build -trimpath -o "$stage/$cmd$ext" "./cmd/$cmd")
+            done
+            (cd live && go build -trimpath -o "$stage/hub-live$ext" .)
+            cp LICENSE "$stage/"
+            cp docs/V3_ALPHA_RELEASE.md "$stage/README.md"
+            printf 'tag=%s\nsource=%s\nvalidated_base=%s\n' "$TAG" "$GITHUB_SHA" "$BASE" > "$stage/BUILD.txt"
+            if [ "$GOOS" = windows ]; then
+              (cd "$RUNNER_TEMP" && zip -qr "hub-release/$name.zip" "$name")
+            else
+              tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/hub-release/$name.tar.gz" "$name"
+            fi
+          done
+          (cd "$RUNNER_TEMP/hub-release" && sha256sum *.zip *.tar.gz > SHA256SUMS)
+      - name: Publish prerelease only
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" "$RUNNER_TEMP"/hub-release/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Longbridge Hub $TAG" --notes-file docs/V3_ALPHA_RELEASE.md --prerelease --latest=false --draft
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url,isDraft,isPrerelease,assets
