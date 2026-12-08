@@ -58,6 +58,23 @@ func NewHandoff(d storage.Dataset,c *calendar.Calendar,epoch uint64,cfg StreamCo
 // admission for the whole epoch; no hidden retry or history writes.
 func(h *Handoff)Apply(epoch uint64,t Trade,now time.Time)error{
 	h.mu.Lock();defer h.mu.Unlock()
+	return h.applyLocked(epoch,t,now)
+}
+
+// applyBatch holds publication admission across the entire batch. Partial
+// mutation on failure is quarantined by revocation, never published.
+func(h *Handoff)applyBatch(epoch uint64,trades []Trade,now time.Time)error{
+	h.mu.Lock();defer h.mu.Unlock()
+	if epoch!=h.stream.epoch{return ErrEpoch}
+	if h.revoked{return ErrHandoff}
+	if e:=h.stream.Advance(now);e!=nil{h.revoked=true;return e}
+	for _,t:=range trades{
+		if e:=h.applyLocked(epoch,t,now);e!=nil{h.revoked=true;return e}
+	}
+	return nil
+}
+
+func(h *Handoff)applyLocked(epoch uint64,t Trade,now time.Time)error{
 	if epoch!=h.stream.epoch{return ErrEpoch}
 	if h.revoked{return ErrHandoff}
 	if t.EventAt<=0||t.ReceivedAt<t.EventAt||t.ReceivedAt>now.UnixMilli(){
