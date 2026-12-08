@@ -26,3 +26,6 @@ LB_HUB_PERSIST=1 且 LB_HUB_PERSIST_ALLOWED=1（所有者确认保留许可）�
 
 ## 可选近期获取复用（schema v2）
 GET /v3/history 仍绝不回源，新增 coverage_ranges（与请求相交的原始证据区间，可能超出请求边界），各区间可带 fetched_at（UTC ms，未知省略）。POST /v3/sync JSON 新增可选 max_age_seconds 整数 0..86400；默认 0 保留原严格行为，非零允许复用近期非空、已结束但仍 unknown 的获取证据。明确 gap、无 receipt、过期和未来时间不复用；verified 仍按原策略跳过。返回 refresh_pending_ranges：仅执行非零策略并成功计算时为数组，空数组表示当前无待刷新区间，不等于完整；null 表示未评估。unverified_ranges 及 coverage_complete 仍独立按 verified 计算。pages=0 可能是复用近期记录，不表示历史完整；未启用此能力的 Filler 返回 501 refresh_policy_unsupported。例：同一完整日请求增加 "max_age_seconds":600，第一次取得非空页，十分钟内再次请求可为 pages=0、refresh_pending_ranges=[]、coverage_complete=false。v1 既有记录的 fetched_at 默认为 0，首次需显式获取后才有复用资格。GET 无变化、离线 POST 仍拒绝；无自动下载和后台任务。
+
+## 持久化预算行为（schema v3）
+原有启动环境变量和 API 保持不变；LB_HUB_HISTORY_WINDOW 须为 1ms..24h 整毫秒。持久化 live 的同 data/scope 重启不重置本地请求及标的预算。429 rate_limited/Retry-After、429 symbol_budget_exhausted 保持原语义。账本错误、时钟回拨、已记录窗口不匹配当前通过 502 sync_failed 返回，不暴露内部错误。近期缓存复用不预约预算；GET 始终零回源。旧版本历史用量未知，v3 从第一次实际预约开始记录；不能以此推断官方剩余额度。禁止通过删除账本、切换 scope 或非持久化模式绕过限制。

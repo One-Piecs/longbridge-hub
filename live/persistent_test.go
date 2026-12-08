@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/One-Piecs/longbridge-hub/v3/historysync"
 	"github.com/One-Piecs/longbridge-hub/v3/hub"
@@ -20,7 +21,7 @@ func persistenceEnv() map[string]string {
 	return map[string]string{
 		"LB_HUB_PERSIST": "1", "LB_HUB_PERSIST_ALLOWED": "1",
 		"LB_HUB_DATA_SCOPE": "synthetic-test", "LB_HUB_HISTORY_REQUESTS": "1",
-		"LB_HUB_HISTORY_SYMBOLS": "1", "LB_HUB_HISTORY_WINDOW": "30s",
+		"LB_HUB_HISTORY_SYMBOLS": "1", "LB_HUB_HISTORY_WINDOW": "24h",
 	}
 }
 
@@ -72,7 +73,7 @@ func TestPersistentHistoryBootstrapAndGuardedRoutes(t *testing.T) {
 		return historysync.Page{
 			Dataset: d,
 			Coverage: storage.CoverageRange{Interval: i, Status: storage.CoverageUnknown, Evidence: "synthetic test"},
-			Bars: []storage.Observation{{Bar: hub.Bar{OpenAt: 10, Open: "10", High: "12", Low: "9", Close: "11", Volume: 1}, ReceivedAt: 100}},
+			Bars: []storage.Observation{{Bar: hub.Bar{OpenAt: 10, Open: "10", High: "12", Low: "9", Close: "11", Volume: 1}, ReceivedAt: time.Now().UnixMilli()}},
 		}, nil
 	})
 	s, history, err := openPersistentHistory(dir, c, src)
@@ -134,5 +135,12 @@ func TestPersistentHistoryBootstrapAndGuardedRoutes(t *testing.T) {
 	h = combineHandlers(fallback, history2)
 	if v := read(call("GET", get, "", token)); len(v.Bars) != 1 || v.Bars[0].Revision != 1 || calls != 1 {
 		t.Fatalf("%+v calls=%d", v, calls)
+	}
+	recent := strings.TrimSuffix(post, "}") + `,"max_age_seconds":86400}`
+	if w := call("POST", "/v3/sync", recent, token); w.Code != 200 || calls != 1 {
+		t.Fatalf("cache reuse after reopen: %d %s calls=%d", w.Code, w.Body, calls)
+	}
+	if w := call("POST", "/v3/sync", post, token); w.Code != 429 || calls != 1 {
+		t.Fatalf("budget after reopen: %d %s calls=%d", w.Code, w.Body, calls)
 	}
 }

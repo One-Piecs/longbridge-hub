@@ -42,6 +42,7 @@ type GuardedSource struct {
 	last    time.Time
 	calls   []time.Time
 	symbols map[string]struct{}
+	ledger  BudgetLedger
 }
 
 func NewGuardedSource(source Source, cfg GuardConfig) (*GuardedSource, error) {
@@ -49,6 +50,24 @@ func NewGuardedSource(source Source, cfg GuardConfig) (*GuardedSource, error) {
 		return nil, hub.ErrInvalid
 	}
 	return &GuardedSource{source: source, cfg: cfg, now: time.Now, calls: make([]time.Time, 0, cfg.MaxRequests), symbols: make(map[string]struct{})}, nil
+}
+
+// BudgetLedger atomically reserves local admission before the provider is called.
+type BudgetLedger interface {
+	AdmitHistory(context.Context, storage.HistoryBudget, string, time.Time) (storage.BudgetAdmission, error)
+}
+
+// NewPersistentGuardedSource never falls back to memory on ledger failure.
+func NewPersistentGuardedSource(source Source, cfg GuardConfig, ledger BudgetLedger) (*GuardedSource, error) {
+	if ledger == nil || (storage.HistoryBudget(cfg)).Validate() != nil {
+		return nil, hub.ErrInvalid
+	}
+	g, err := NewGuardedSource(source, cfg)
+	if err != nil {
+		return nil, err
+	}
+	g.ledger = ledger
+	return g, nil
 }
 
 func (g *GuardedSource) FetchPage(ctx context.Context, d storage.Dataset, want storage.Interval, limit int) (Page, error) {
@@ -77,6 +96,22 @@ func (g *GuardedSource) admit(ctx context.Context, symbol string) error {
 		return err
 	}
 	now := g.now()
+	if g.ledger != nil {
+		decision, err := g.ledger.AdmitHistory(ctx, storage.HistoryBudget(g.cfg), symbol, now)
+		if err != nil {
+			return err
+		}
+		if decision.Allowed {
+			return nil
+		}
+		if decision.SymbolExhausted {
+			return ErrSymbolBudget
+		}
+		if decision.RetryAfter > 0 {
+			return &RateLimitError{RetryAfter: decision.RetryAfter}
+		}
+		return errors.New("invalid history budget admission")
+	}
 	// Keep elapsed-time accounting conservative if a test/injected clock moves
 	// backwards. Real time.Now values also carry monotonic clock readings.
 	if now.Before(g.last) {

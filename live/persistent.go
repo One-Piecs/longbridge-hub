@@ -42,8 +42,8 @@ func readPersistenceConfig(getenv func(string) string, token string) (persistenc
 	requests, e1 := strconv.Atoi(getenv("LB_HUB_HISTORY_REQUESTS"))
 	symbols, e2 := strconv.Atoi(getenv("LB_HUB_HISTORY_SYMBOLS"))
 	window, e3 := time.ParseDuration(getenv("LB_HUB_HISTORY_WINDOW"))
-	if e1 != nil || e2 != nil || e3 != nil || requests < 1 || requests > 10000 || symbols < 1 || symbols > 100000 || window <= 0 {
-		return c, fmt.Errorf("set positive LB_HUB_HISTORY_REQUESTS, LB_HUB_HISTORY_SYMBOLS and LB_HUB_HISTORY_WINDOW within local guard limits")
+	if e1 != nil || e2 != nil || e3 != nil || requests < 1 || requests > 10000 || symbols < 1 || symbols > 100000 || window < time.Millisecond || window > 24*time.Hour || window%time.Millisecond != 0 {
+		return c, fmt.Errorf("set positive LB_HUB_HISTORY_REQUESTS, LB_HUB_HISTORY_SYMBOLS and LB_HUB_HISTORY_WINDOW (whole milliseconds, 1ms..24h) within local guard limits")
 	}
 	c.enabled = true
 	c.api = historyapi.Config{Token: token, Source: "longbridge", Scope: scope, Basis: historyBasis}
@@ -54,12 +54,13 @@ func readPersistenceConfig(getenv func(string) string, token string) (persistenc
 // Caller must hold the owner lock for dir for the lifetime of the returned
 // store. Startup performs no source fetch. Close only after HTTP shuts down.
 func openPersistentHistory(dir string, c persistenceConfig, src historysync.Source) (*storage.Store, http.Handler, error) {
-	guard, err := historysync.NewGuardedSource(src, c.guard)
+	s, err := persist.Open(filepath.Join(dir, "market.db"))
 	if err != nil {
 		return nil, nil, err
 	}
-	s, err := persist.Open(filepath.Join(dir, "market.db"))
+	guard, err := historysync.NewPersistentGuardedSource(src, c.guard, s)
 	if err != nil {
+		s.Close()
 		return nil, nil, err
 	}
 	engine, err := historysync.New(s, guard, historysync.Config{PageSize: 1000, MaxPages: 32, MaxPending: 16})
