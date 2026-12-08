@@ -44,6 +44,7 @@ type Store struct {
 	closed     bool
 	databaseID string
 	quality CandleQuality
+}
 
 func Open(db *sql.DB) (*Store, error) {
 	if db == nil {
