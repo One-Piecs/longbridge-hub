@@ -20,14 +20,57 @@ Run from the V3 checkout:
 bash deploy/v3/linux/install.sh
 ```
 
-First-install only: any existing V3 destination, including data directory or
-dangling symlink, is rejected. This is intentional. Operators with existing
-manual V3 data must not delete it just to run the installer. Explicit adoption,
-migration, upgrades, backup and rollback automation are separate work.
+By default any existing V3 destination, including data directory or dangling
+symlink, is rejected. Operators with existing manual V3 data must not delete it
+just to run the installer. Explicit data-directory adoption is described below.
+Existing installed binaries, units and configuration are still never overwritten.
 Custom XDG_CONFIG_HOME is unsupported. Use the standard home layout.
 If a filesystem error interrupts installation, inspect the partial V3 paths;
 do not blindly delete or rerun. The installer assumes a trusted private home
 directory, not concurrent hostile filesystem mutations.
+
+## Adopt an existing manual V3 data directory
+
+Only the fixed ~/.longbridge-hub-v3 path is supported. Stop all owners of the
+account and verify that the data belongs to the intended V3 instance and that
+retention is permitted. Data directory must be owned by the service user,
+mode 0700, non-symlink; market.db must be existing, nonempty, regular, mode
+0600, singly linked. The same checks apply to existing WAL/SHM/owner.lock.
+Do not blindly change permissions or move databases to satisfy the checks.
+
+```sh
+bash deploy/v3/linux/install.sh --adopt-existing-data
+```
+
+The installer holds the same Linux flock as the V3 runtime while installing.
+It neither opens the SQLite database nor modifies its market/WAL contents,
+and does not reuse your old config/token; a missing owner.lock may be created.
+It does not validate schema or data provenance. Persistence remains disabled
+until you explicitly configure it. Existing app/config/unit paths are rejected.
+Verify scope, schema, backup, permissions and account before starting.
+
+## Backup before adoption, migration or upgrade
+
+For an existing local market.db, stop the owner and any other database
+writers; confirm backup retention is permitted. Choose a new private local
+destination under a trusted directory (never a shared/public directory).
+
+```sh
+bash deploy/v3/linux/backup-market.sh --permit-backup "$HOME/v3-market-backup-001"
+```
+
+Requires Python 3 with sqlite3 and flock. Holds the same owner lock; uses
+SQLite Backup API with a read-only source, including committed WAL content.
+Checks recognizable schema shape and user_version 1..6, verifies backup
+integrity, records SHA-256, bytes and schema version in MANIFEST.json.
+A missing manifest means the backup did not complete successfully; do not
+use partial files. This is market.db only, not factors, research archives,
+credentials or a coordinated multi-database backup. SQLite may access
+or create SHM sidecars; no logical source mutation or schema migration.
+No restore or automatic downgrade is implemented. After a verified restore,
+use the documented offline hub-maintain identity rotation before consumers
+reconnect; invalidate old client cursors. Do not restore over an active DB.
+Schema compatibility and full recovery drills are still pending.
 
 ## Before starting
 
@@ -94,7 +137,8 @@ bash -n deploy/v3/linux/test-install.sh
 bash deploy/v3/linux/test-install.sh
 ```
 
-The test uses a private temporary HOME, fake Go build and fake systemctl;
+Run also `bash deploy/v3/linux/test-backup.sh` for a real SQLite fixture with WAL.
+The installer test uses a private temporary HOME, fake Go build and fake systemctl;
 it checks isolation, file permissions, existing-data refusal and the local
 guard. It does not certify a real binary, systemd, OAuth or upstream owner.
 Real Linux amd64/arm64, macOS and Windows installation/upgrade/recovery
