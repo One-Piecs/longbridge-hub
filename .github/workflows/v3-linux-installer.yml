@@ -10,7 +10,7 @@ on:
       - 'storage/**'
       - 'owner/**'
   push:
-    branches: [v3, 'feat/v3-isolated-deployment']
+    branches: [v3, 'feat/v3-isolated-deployment', 'feat/v3-unified-deployment']
     paths:
       - 'deploy/v3/**'
       - '.github/workflows/v3-linux-installer.yml'

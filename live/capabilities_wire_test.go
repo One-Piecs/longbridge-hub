@@ -15,8 +15,8 @@ func TestOpenBarCapabilitiesWireContract(t *testing.T) {
 	if out == "" { t.Skip("explicit transcript output not requested") }
 	responses := make(map[string]json.RawMessage)
 	for _, tc := range []struct{name string; persistent bool}{{"live",false},{"persistent",true}} {
-		h := withCapabilities(http.NotFoundHandler(),"synthetic-token-123",tc.persistent)
-		r := httptest.NewRequest("GET","/v3/capabilities",nil)
+		h := withCapabilities(http.NotFoundHandler(),"synthetic-token-123",tc.persistent, false)
+		r := httptest.NewRequest("GET","/v3/deployment-capabilities",nil)
 		r.Header.Set("Authorization","Bearer synthetic-token-123")
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w,r)

@@ -95,3 +95,23 @@ go run .
 ```
 
 预算值仅为本地示例，不代表官方额度。成功连接后会创建 $LB_HUB_DATA/market.db；不会自动下载历史。用 POST /v3/sync 显式写入，再用 GET /v3/history 查询；详见 docs/API_SPEC.md。未启用持久化时仍走旧开发模式。当前首次启动与 SDK+SQLite 集成测试待 CI，真实落地待联调。
+
+## V3 deployment capability check
+
+Both cache-only and persistent live history handlers expose authenticated GET /v3/capabilities. It reports configured history routes, factor service and explicit sync availability, range limits and unknown provider status. It never reads market rows, invokes the SDK, or exposes the token/scope. GET /health is unauthenticated process liveness only, including hub-cache. A successful capability check does not establish that a factor exists or that a chart has data. Use a pinned factor/snapshot projection for dataset readiness; do not automatically call /v3/sync on a missing cache. The live server without persistence does not expose the history capability route.
+
+### Scope-guarded explicit sync
+
+New clients must check `sync_scope_guard` in `/v3/capabilities` and send `X-Hub-Expected-Scope` with the exact owner-configured opaque scope on POST `/v3/sync`. A supplied mismatch or duplicate header is rejected with 409 before filler admission. Omission remains supported for older explicit callers. This is a local identity precondition, not an authorization token. The synthetic wire contract exercises partial page-budget responses, 429 Retry-After and scope rejection without provider calls. Existing request and symbol budgets remain unchanged.
+
+### Read-only sync planning
+
+Authenticated GET `/v3/sync-plan` accepts symbol, period, session, adjustment, from, to and max_age_seconds. Regular raw 1m/1d only, maximum 31 days, no future endpoint. It reads local coverage evidence (not market rows), returns unverified_ranges separately from refresh_pending_ranges, and never changes storage or calls a provider. Recently acquired unknown evidence remains unverified while being excluded from a refresh plan under the chosen age policy. Plans are advisory samples, not quota reservations or trading-calendar gap proofs. The sync engine still replans independently before acquisition.
+
+### Development and release runner policy
+
+V3 development push and PR verification uses Linux and Windows native runners; SDK compile remains Linux. Native macOS is release-only: dispatch the V3 development CI workflow on the exact prospective release ref with `release_validation=true` and require the native macOS release validation job plus the ordinary required jobs to pass before publishing. This release preflight runs core, persist and live module vet/tests/race checks and native executable builds. Future release automation must depend on that same-source validation; this development branch does not yet contain a general publisher. Existing alpha.1 release workflow/tag and Darwin/arm64 release packaging are unchanged. Do not dispatch release validation during normal development.
+
+### Online factor registration
+
+See [factor authority audit and online registration](docs/V3_FACTOR_AUTHORITY_AUDIT.md). Live persistent Hub supports optional, separately authenticated owner submission of trusted FactorSet bytes while retaining the single owner lock. Default factor access remains read-only; the cache-only server does not enable registration. No SDK requests or inferred factor data are involved.

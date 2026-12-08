@@ -90,7 +90,7 @@ func normalize(f FactorSet) (FactorSet, string, error) {
 		return FactorSet{}, "", err
 	}
 	f.Raw.Symbol, _ = hub.Normalize(f.Raw.Symbol)
-	if f.Raw.Source != "longbridge" || f.Raw.Basis != "date-v1" || f.Raw.Adjustment != "none" || f.Raw.Session != "regular" || (f.Raw.Period != "1m" && f.Raw.Period != "1d") {
+	if f.Raw.Source != "longbridge" || f.Raw.Basis != "date-v1" || f.Raw.Adjustment != "none" || (f.Raw.Session != "regular" && !(f.Raw.Session == "all" && f.Raw.Period == "1m" && strings.HasSuffix(f.Raw.Symbol, ".US"))) || (f.Raw.Period != "1m" && f.Raw.Period != "1d" && f.Raw.Period != "1w" && f.Raw.Period != "1M") {
 		return FactorSet{}, "", hub.ErrUnsupported
 	}
 	if f.Interval.Start < 0 || f.Interval.End <= f.Interval.Start || f.KnownAt < f.Interval.End || f.Source == "" || len(f.Source) > 64 || f.Evidence == "" || len(f.Evidence) > 1024 || len(f.Bands) < 1 || len(f.Bands) > MaxBands {
@@ -147,7 +147,8 @@ func ProjectForward(f FactorSet, raw storage.Dataset, want storage.Interval, row
 	}
 	v := View{Dataset: d, Factors: f, Interval: want, AsOf: ms, Bars: make([]ProjectedBar, 0, len(rows))}
 	j := 0
-	var prev int64
+	var prev, prevClose int64
+	long := raw.Period == "1w" || raw.Period == "1M"
 	for _, o := range rows {
 		at := o.Bar.OpenAt
 		if o.Validate() != nil || o.Revision <= 0 || o.CommitID <= 0 || at <= prev || at < want.Start || at >= want.End || o.ReceivedAt < at || o.ReceivedAt > ms {
@@ -157,6 +158,15 @@ func ProjectForward(f FactorSet, raw storage.Dataset, want storage.Interval, row
 			j++
 		}
 		band := f.Bands[j]
+		// For a native long-period bar the owner must supply its actual
+		// closing boundary. Unknown, overlapping, still-open or crossing
+		// factor-band bars cannot be projected with a scalar multiplier.
+		if long {
+			if o.Bar.CloseAt == nil || *o.Bar.CloseAt > o.ReceivedAt || at < prevClose {
+				return View{}, hub.ErrUnsupported
+			}
+			prevClose = *o.Bar.CloseAt
+		}
 		if o.Bar.CloseAt != nil && *o.Bar.CloseAt > band.Interval.End {
 			return View{}, hub.ErrUnsupported
 		}

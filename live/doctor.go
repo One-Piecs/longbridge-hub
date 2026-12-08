@@ -33,6 +33,9 @@ func doctor(getenv func(string) string, out io.Writer) error {
 	if len(token) < 16 || strings.TrimSpace(id) == "" {
 		return fmt.Errorf("require LB_HUB_TOKEN of at least 16 characters and LB_CLIENT_ID")
 	}
+	if _, err := readQuotePolicy(getenv); err != nil {
+		return err
+	}
 	pc, err := readPersistenceConfig(getenv, token)
 	if err != nil {
 		return err

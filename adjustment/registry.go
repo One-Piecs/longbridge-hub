@@ -186,37 +186,37 @@ func (r *Registry) Register(ctx context.Context, f FactorSet) (Record, error) {
 // fail rather than fall back to an older factor version. Same-ms ties use ID.
 // basis, if nonempty, pins an exact historical version instead.
 func (r *Registry) Select(ctx context.Context, d storage.Dataset, source, basis string, want storage.Interval, asOf time.Time) (Record, error) {
-	key, err := d.Key()
-	if err != nil {
-		return Record{}, err
-	}
-	ms := asOf.UnixMilli()
-	if source == "" || len(source) > 64 || len(basis) > 128 || want.Start < 0 || want.End <= want.Start || ms <= 0 {
+	if want.Start < 0 || want.End <= want.Start {
 		return Record{}, hub.ErrInvalid
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if ms > r.now().UnixMilli() {
-		return Record{}, hub.ErrInvalid
-	}
-	q := "SELECT " + recordColumns + " FROM factor_versions WHERE dataset=? AND source=? AND registered_at<=?"
-	args := []any{key, source, ms}
-	if basis != "" {
-		q += " AND basis=?"
-		args = append(args, basis)
-	}
-	q += " ORDER BY registered_at DESC,id DESC LIMIT 1"
-	rec, err := readRecord(r.db.QueryRowContext(ctx, q, args...))
-	if errors.Is(err, sql.ErrNoRows) {
-		return Record{}, ErrFactorUnavailable
-	}
+	rec, err := r.SelectRecord(ctx,d,source,basis,asOf)
 	if err != nil {
 		return Record{}, err
 	}
 	if want.Start < rec.Factors.Interval.Start || want.End > rec.Factors.Interval.End {
 		return Record{}, ErrFactorUnavailable
 	}
-	return rec, nil
+	return rec,nil
+}
+
+// SelectRecord selects the latest locally registered factor record (or an
+// exact pinned basis) for one explicit dataset and source. It makes no claim
+// about coverage of a requested market interval or factor authority.
+func (r *Registry) SelectRecord(ctx context.Context,d storage.Dataset,source,basis string,asOf time.Time)(Record,error){
+	key,err:=d.Key()
+	if err!=nil{return Record{},err}
+	ms:=asOf.UnixMilli()
+	if source==""||len(source)>64||len(basis)>128||ms<=0{return Record{},hub.ErrInvalid}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if ms>r.now().UnixMilli(){return Record{},hub.ErrInvalid}
+	q:="SELECT "+recordColumns+" FROM factor_versions WHERE dataset=? AND source=? AND registered_at<=?"
+	args:=[]any{key,source,ms}
+	if basis!=""{q+=" AND basis=?";args=append(args,basis)}
+	q+=" ORDER BY registered_at DESC,id DESC LIMIT 1"
+	rec,err:=readRecord(r.db.QueryRowContext(ctx,q,args...))
+	if errors.Is(err,sql.ErrNoRows){return Record{},ErrFactorUnavailable}
+	return rec,err
 }
 
 // Project applies a registered record without pretending the factor was locally

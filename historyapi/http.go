@@ -47,13 +47,20 @@ type request struct {
 
 const maxSpan = int64(31 * 24 * time.Hour / time.Millisecond)
 
+// Daily snapshots are cache-only; no expanded provider sync or legacy reads.
+const maxDailySnapshotSpan = int64(730 * 24 * time.Hour / time.Millisecond)
+
 func (q request) dataset(c Config) (storage.Dataset, storage.Interval, error) {
+	return q.datasetWithSpan(c, maxSpan)
+}
+
+func (q request) datasetWithSpan(c Config, span int64) (storage.Dataset, storage.Interval, error) {
 	d := storage.Dataset{Symbol: q.Symbol, Period: q.Period, Session: q.Session, Adjustment: q.Adjustment, Source: c.Source, Scope: c.Scope, Basis: c.Basis}
 	if _, err := d.Key(); err != nil {
 		return d, storage.Interval{}, err
 	}
 	d.Symbol, _ = hub.Normalize(d.Symbol)
-	if q.From < 0 || q.To <= q.From || q.To-q.From > maxSpan {
+	if q.From < 0 || q.To <= q.From || q.To-q.From > span {
 		return d, storage.Interval{}, hub.ErrInvalid
 	}
 	return d, storage.Interval{Start: q.From, End: q.To}, nil
@@ -66,10 +73,21 @@ func New(reader Reader, filler Filler, c Config) (http.Handler, error) {
 }
 
 func NewWithQuota(reader Reader, filler Filler, c Config, quota QuotaReader) (http.Handler, error) {
+	return NewWithFactors(reader,filler,c,quota,nil,"")
+}
+
+func NewWithFactors(reader Reader, filler Filler,c Config,quota QuotaReader,factors FactorReader,factorSource string)(http.Handler,error){
+	if (factors==nil)!=(factorSource=="") || len(factorSource)>64 || (factors!=nil&&(c.Source!="longbridge"||c.Basis!="date-v1")){return nil,hub.ErrInvalid}
 	if reader == nil || len(c.Token) < 16 || c.Source == "" || len(c.Source) > 64 || c.Scope == "" || len(c.Scope) > 128 || c.Basis == "" || len(c.Basis) > 128 {
 		return nil, hub.ErrInvalid
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health",func(w http.ResponseWriter,r *http.Request){
+		send(w,200,map[string]string{"status":"running"})
+	})
+	mux.HandleFunc("GET /v3/capabilities",capabilityHandler(c,filler!=nil,factors!=nil,quota!=nil))
+	mux.HandleFunc("GET /v3/factors",factorHandler(c,factors,factorSource))
+	mux.HandleFunc("GET /v3/sync-plan",syncPlanHandler(reader,c,time.Now))
 	mux.HandleFunc("GET /v3/compat/v2/history", compatHistory(reader, c))
 	mux.HandleFunc("GET /v3/snapshot", cursorHandler(reader, c, true))
 	mux.HandleFunc("GET /v3/revisions", cursorHandler(reader, c, false))
@@ -169,6 +187,11 @@ func NewWithQuota(reader Reader, filler Filler, c Config, quota QuotaReader) (ht
 			fail(w, 400, "invalid_request")
 			return
 		}
+		// Optional for legacy callers; new clients require this precondition
+		// before any filler admission or provider request.
+		if scopes:=r.Header.Values("X-Hub-Expected-Scope");len(scopes)>0 {
+			if len(scopes)!=1||scopes[0]!=c.Scope{fail(w,409,"scope_mismatch");return}
+		}
 		if filler == nil {
 			fail(w, 501, "sync_disabled")
 			return
@@ -247,7 +270,7 @@ func NewWithQuota(reader Reader, filler Filler, c Config, quota QuotaReader) (ht
 		}{d, result.Pages, result.Missing, result.Complete && e == nil, code, result.RefreshPending, result.Joined})
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+c.Token)) != 1 {
+		if r.URL.Path!="/health" && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+c.Token)) != 1 {
 			fail(w, 401, "unauthorized")
 			return
 		}

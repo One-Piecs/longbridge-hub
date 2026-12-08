@@ -14,6 +14,9 @@ var managedKeys = []string{
 	"LB_CLIENT_ID", "LB_HUB_TOKEN", "LB_HUB_DATA", "LB_HUB_PERSIST",
 	"LB_HUB_PERSIST_ALLOWED", "LB_HUB_DATA_SCOPE", "LB_HUB_HISTORY_REQUESTS",
 	"LB_HUB_HISTORY_SYMBOLS", "LB_HUB_HISTORY_WINDOW",
+	"LB_HUB_FACTOR_SOURCE", "LB_HUB_FACTOR_IMPORT_ALLOWED", "LB_HUB_FACTOR_ADMIN_TOKEN",
+	"LB_HUB_QUOTE_SYMBOLS", "LB_HUB_QUOTE_REQUESTS", "LB_HUB_QUOTE_CONCURRENT",
+	"LB_HUB_EVENT_STARTS", "LB_HUB_EVENT_CONCURRENT", "LB_HUB_QUOTE_WINDOW", "LB_HUB_EVENT_LIFETIME",
 }
 
 // The managed file is deliberately not a shell or general dotenv file.
@@ -55,6 +58,9 @@ func readManagedConfig(r io.Reader) (map[string]string, error) {
 	}
 	if len(values["LB_HUB_TOKEN"]) < 16 || values["LB_CLIENT_ID"] == "" {
 		return nil, fmt.Errorf("require managed token and client ID")
+	}
+	if _, err := readQuotePolicy(func(k string) string { return values[k] }); err != nil {
+		return nil, err
 	}
 	if _, err := readPersistenceConfig(func(k string) string { return values[k] }, values["LB_HUB_TOKEN"]); err != nil {
 		return nil, err

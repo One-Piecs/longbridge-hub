@@ -121,6 +121,10 @@ func run() error {
 	if token == "" || id == "" {
 		return fmt.Errorf("set LB_HUB_TOKEN and LB_CLIENT_ID")
 	}
+	qp, e := readQuotePolicy(os.Getenv)
+	if e != nil {
+		return e
+	}
 	pc, e := readPersistenceConfig(os.Getenv, token)
 	if e != nil {
 		return e
@@ -163,7 +167,11 @@ func run() error {
 	p := &provider{q}
 	h := hub.New(p, 480, 64)
 	defer h.Close()
-	var handler http.Handler = hub.Handler(h, token)
+	handler, e := hub.HandlerWithQuotePolicy(h, token, qp)
+	if e != nil {
+		return e
+	}
+	factorsMounted := false
 	if pc.enabled {
 		source, e := p.historyPageSource(pc.api.Scope, pc.api.Basis)
 		if e != nil {
@@ -176,6 +184,7 @@ func run() error {
 		defer store.Close()
 		defer history.Close()
 		handler = combineHandlers(handler, history)
+		factorsMounted = history.factors != nil
 		log.Printf("persistent history enabled: %s", filepath.Join(dir, "market.db"))
 	}
 	supervised := make(chan struct{})
@@ -194,7 +203,7 @@ func run() error {
 		h.Publish(hub.Quote{Symbol: v.Symbol, Last: price(v.LastDone), EventAt: v.Timestamp * 1000, Source: "longbridge", Quality: "unknown", Session: session(v.TradeSession), SourceSequence: v.Sequence})
 	})
 	srv := &http.Server{
-		Addr: "127.0.0.1:44131", Handler: withCapabilities(handler, token, pc.enabled),
+		Addr: "127.0.0.1:44131", Handler: withCapabilities(handler, token, pc.enabled, factorsMounted),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
 		IdleTimeout: 60 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx },
