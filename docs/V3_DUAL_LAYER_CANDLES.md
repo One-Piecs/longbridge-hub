@@ -88,3 +88,5 @@ Authenticated GET /v3/provisional-minute/events?symbol=... streams the existing 
 ## Raw rolling snapshot cross-repository fixture
 
 TestOpenBarRawRollWireContract writes 1024 synthetic confirmed minute rows in a temporary SQLite database and records the real authenticated history HTTP handler responses, including four seed pages, a consumed outside-window event, an overlapping confirmed correction, a two-row tail pin, an independently selected full snapshot at the same commit, and a revision page containing a later commit. It emits response payload bytes and elapsed handler nanoseconds for a sparse-update case; measurements are local fixture observations, not production latency or a standalone SQLite benchmark. No provider or coverage claim. HUB_SYNTHETIC_RAW_ROLL_OUT exports synthetic transcript for OpenBar equivalence tests.
+
+The raw rollover fixture also prunes the old outbox prefix with the real owner maintenance API, records a fresh tail followed by a real HTTP 409 for the expired prior cursor, and exports a full recovery snapshot. This exercises actual SQLite retention, not a mocked status. No automatic retention or production writes are introduced.

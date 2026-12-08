@@ -22,11 +22,12 @@ type rawRollResponse struct {
 	Path string `json:"path"`
 	Body string `json:"body"`
 	HandlerNS int64 `json:"handler_ns"`
+	Status int `json:"status"`
 }
 type rawRollTranscript struct {
 	Dataset storage.Dataset `json:"dataset"`
 	Prior,Next storage.Interval
-	Seed,Preconsume,Tail,Drain,Full,After []rawRollResponse
+	Seed,Preconsume,Tail,Drain,Full,After,ExpiredTail,ExpiredDrain,Recovery []rawRollResponse
 }
 
 func TestOpenBarRawRollWireContract(t *testing.T) {
@@ -59,7 +60,7 @@ func TestOpenBarRawRollWireContract(t *testing.T) {
 	if e!=nil{t.Fatal(e)}
 	tr:=rawRollTranscript{Dataset:d,Prior:old,Next:want}
 	query:=func()url.Values{return url.Values{"symbol":{d.Symbol},"period":{d.Period},"session":{d.Session},"adjustment":{"none"},"limit":{"256"}}}
-	call:=func(path string,q url.Values,group *[]rawRollResponse)[]byte{
+	callStatus:=func(path string,q url.Values,group *[]rawRollResponse,status int)[]byte{
 		t.Helper()
 		uri:=path+"?"+q.Encode()
 		r:=httptest.NewRequest(http.MethodGet,uri,nil)
@@ -68,10 +69,11 @@ func TestOpenBarRawRollWireContract(t *testing.T) {
 		start:=time.Now()
 		h.ServeHTTP(w,r)
 		elapsed:=time.Since(start).Nanoseconds()
-		if w.Code!=200{t.Fatalf("%s: %d %s",uri,w.Code,w.Body.String())}
-		*group=append(*group,rawRollResponse{Path:uri,Body:w.Body.String(),HandlerNS:elapsed})
+		if w.Code!=status{t.Fatalf("%s: %d %s",uri,w.Code,w.Body.String())}
+		*group=append(*group,rawRollResponse{Path:uri,Body:w.Body.String(),HandlerNS:elapsed,Status:w.Code})
 		return w.Body.Bytes()
 	}
+	call:=func(path string,q url.Values,group *[]rawRollResponse)[]byte{return callStatus(path,q,group,200)}
 	load:=func(i storage.Interval,pin string,group *[]rawRollResponse)(string,string,int){
 		t.Helper()
 		q:=query();q.Set("from",strconv.FormatInt(i.Start,10));q.Set("to",strconv.FormatInt(i.End,10))
@@ -118,6 +120,15 @@ func TestOpenBarRawRollWireContract(t *testing.T) {
 	if n!=3||after==target{t.Fatal(n)}
 	latest,n:=poll(target,&tr.After)
 	if latest!=after||n!=1{t.Fatal(latest,n)}
+	// Owner maintenance invalidates the pre-tail cursor but preserves bars.
+	pruned,e:=s.PruneEvents(ctx,d,1,2000)
+	if e!=nil||pruned.Deleted==0{t.Fatal(pruned,e)}
+	_,recoveryCursor,n:=load(storage.Interval{Start:old.End,End:want.End},"",&tr.ExpiredTail)
+	if recoveryCursor!=latest||n!=2{t.Fatal("expired tail",n)}
+	q:=query();q.Set("cursor",consumed)
+	callStatus("/v3/revisions",q,&tr.ExpiredDrain,409)
+	_,recoveryCursor,n=load(want,"",&tr.Recovery)
+	if recoveryCursor!=latest||n!=count{t.Fatal("recovery",n)}
 	stats:=func(group []rawRollResponse)(int,int,int64){
 		bytes:=0;ns:=int64(0)
 		for _,v:=range group{bytes+=len(v.Body);ns+=v.HandlerNS}
