@@ -54,7 +54,9 @@ jobs:
           go-version: '1.24.x'
           cache: false
       - name: Restore offline market backup with real Go maintenance
-        run: bash deploy/v3/linux/test-restore.sh
+        run: |
+          bash deploy/v3/linux/test-restore.sh
+          bash deploy/v3/linux/test-paired-backup.sh
       - name: Offline live doctor and port guard
         working-directory: live
         run: go test -race -count=1 -run '^(TestDoctorOffline|TestLivePortConflictBeforeProvider|TestManagedConfig|TestCapabilities)$' .

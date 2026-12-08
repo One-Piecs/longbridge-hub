@@ -62,6 +62,13 @@ no_sidecars() {
   done
 }
 no_sidecars || fail 'SQLite sidecars present; require clean offline state'
+no_factors() {
+  local p
+  for p in "$data/factors.db" "$data/factors.db-wal" "$data/factors.db-shm" "$data/factors.db-journal"; do
+    [[ ! -e "$p" && ! -L "$p" ]] || return 1
+  done
+}
+no_factors || fail 'factor-aware binary switch not yet supported; use paired offline backup'
 dbhash=
 if [[ -e "$db" || -L "$db" ]]; then
   private_file "$db" 600 || fail 'invalid private market.db'
@@ -78,6 +85,7 @@ exec 9>>"$data/owner.lock"
 flock -n 9 || fail 'V3 owner lock held'
 stopped || fail 'service state changed'
 no_sidecars || fail 'database sidecars appeared'
+no_factors || fail 'factor registry appeared; switch refused'
 if [[ -n "$dbhash" ]]; then
   private_file "$db" 600 && [[ $(hash "$db") == "$dbhash" ]] || fail 'database changed since backup'
   python3 - "$db" "$backup" <<'PY'

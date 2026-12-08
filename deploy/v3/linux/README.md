@@ -269,3 +269,14 @@ it checks isolation, file permissions, existing-data refusal and the local
 guard. It does not certify a real binary, systemd, OAuth or upstream owner.
 Real Linux amd64/arm64, macOS and Windows installation/upgrade/recovery
 acceptance is still pending. No release promotion or default-feed change.
+
+## Paired offline backup and restore (unified development branch)
+
+Stop all writers, confirm retention rights, and use a trusted private local directory. Both databases must be present with exact market V6 and factor V1 schemas and no SQLite sidecars. This is a deliberately quiescent-only path, not live backup. Never remove sidecars to force admission.
+
+```sh
+python3 deploy/v3/linux/paired-backup.py backup --permit-backup "$HOME/v3-paired-001"
+python3 deploy/v3/linux/paired-backup.py restore --permit-restore "$HOME/v3-paired-001" "$HOME/v3-restored-001"
+```
+
+Both snapshots are taken under one cooperating owner lock. Format 2 records both file sizes, schemas and SHA-256; a successful restore preserves the backed-up factor bytes and rotates the market identity (clients must resync). Only new offline destinations are allowed. Missing completion markers mean failure; leave incomplete destinations for inspection. The caller must trust the backup provenance and keep all other writers stopped. SQLite integrity and schema checks do not validate economic factor authority or every factor record. Credentials, research state, cross-host ownership, active cutover and power-loss recovery are outside this gate. The old market-only backup and binary switch explicitly refuse factor registries; automatic factor-aware switching remains unsupported.
