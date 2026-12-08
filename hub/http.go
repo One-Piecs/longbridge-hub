@@ -56,16 +56,23 @@ func guardedHandler(h *Hub,token string,g *quoteGate)http.Handler{
 			respond(w, nil, ErrUnsupported)
 			return
 		}
+		if len(r.URL.RawQuery)>1024{respond(w,nil,ErrInvalid);return}
 		q,e:=url.ParseQuery(r.URL.RawQuery)
-		if e!=nil||len(q)!=1||len(q["symbol"])!=1{respond(w,nil,ErrInvalid);return}
-		symbol,e:=Normalize(q.Get("symbol"))
-		if e!=nil{respond(w,nil,e);return}
+		if e!=nil||len(q)!=1||r.Header.Get("Last-Event-ID")!=""{respond(w,nil,ErrInvalid);return}
+		var symbols []string
+		if len(q["symbol"])==1{
+			s,e:=Normalize(q.Get("symbol"));if e!=nil{respond(w,nil,e);return}
+			symbols=[]string{s}
+		}else{
+			symbols,e=quoteRequest(r,min(g.policy.MaxSymbols,MaxStreamSymbols))
+			if e!=nil{respond(w,nil,e);return}
+		}
 		if r.Context().Err()!=nil{return}
-		if !g.take(true){respond(w,nil,ErrCapacity);return}
+		if !g.takeUnits(true,len(symbols)){respond(w,nil,ErrCapacity);return}
 		defer g.release(true)
 		ctx,cancel:=context.WithTimeout(r.Context(),g.policy.StreamLifetime)
 		defer cancel()
-		ch, stop, e := h.Subscribe(ctx,symbol)
+		ch, stop, e := h.SubscribeMany(ctx,symbols)
 		if e != nil {
 			respond(w, nil, e)
 			return

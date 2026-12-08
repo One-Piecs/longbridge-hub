@@ -41,14 +41,15 @@ func pruneQuoteTimes(v []time.Time,now time.Time,w time.Duration)[]time.Time{
 	for n<len(v)&&now.Sub(v[n])>=w{n++}
 	return v[n:]
 }
-func(g *quoteGate) take(stream bool)bool{
+func(g *quoteGate) take(stream bool)bool{return g.takeUnits(stream,1)}
+func(g *quoteGate) takeUnits(stream bool,units int)bool{
 	g.mu.Lock();defer g.mu.Unlock()
 	times,active,limit,concurrent:=&g.pulls,&g.activePulls,g.policy.PullsPerWindow,g.policy.ConcurrentPulls
 	if stream{times,active,limit,concurrent=&g.starts,&g.activeStreams,g.policy.StreamStartsPerWindow,g.policy.ConcurrentStreams}
 	now:=g.now()
 	*times=pruneQuoteTimes(*times,now,g.policy.Window)
-	if len(*times)>=limit||*active>=concurrent{return false}
-	*times=append(*times,now);*active++
+	if units<1||units>limit-len(*times)||*active>=concurrent{return false}
+	for i:=0;i<units;i++{*times=append(*times,now)};*active++
 	return true
 }
 func(g *quoteGate) release(stream bool){
@@ -63,7 +64,7 @@ func(g *quoteGate) view()map[string]any{
 	return map[string]any{"mode":"local_process_quote_budget","window_ms":g.policy.Window.Milliseconds(),
 		"max_symbols_per_pull":g.policy.MaxSymbols,"pull_limit":g.policy.PullsPerWindow,
 		"pulls_used":len(g.pulls),"active_pulls":g.activePulls,"concurrent_pull_limit":g.policy.ConcurrentPulls,
-		"stream_start_limit":g.policy.StreamStartsPerWindow,"stream_starts_used":len(g.starts),
+		"stream_start_limit":g.policy.StreamStartsPerWindow,"max_symbols_per_stream":min(g.policy.MaxSymbols,MaxStreamSymbols),"stream_starts_used":len(g.starts),
 		"active_streams":g.activeStreams,"concurrent_stream_limit":g.policy.ConcurrentStreams,
 		"stream_lifetime_ms":g.policy.StreamLifetime.Milliseconds()}
 }

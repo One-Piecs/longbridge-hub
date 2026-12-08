@@ -10,7 +10,7 @@ import (
 )
 
 type listener struct {
-	symbol string
+	symbols map[string]bool
 	ch     chan Event
 }
 type Hub struct {
@@ -74,78 +74,98 @@ func (h *Hub) History(ctx context.Context, q Query) (Series, error) {
 	}
 	return h.p.History(ctx, q)
 }
-func (h *Hub) Subscribe(ctx context.Context, s string) (<-chan Event, func(), error) {
-	s, e := Normalize(s)
-	if e != nil {
-		return nil, nil, e
+const MaxStreamSymbols = 4
+
+func (h *Hub) Subscribe(ctx context.Context,s string)(<-chan Event,func(),error){
+	return h.SubscribeMany(ctx,[]string{s})
+}
+
+// One listener and ordered queue, with an independent reference per symbol.
+// Check capacity for the entire set before making any upstream call.
+func(h *Hub) SubscribeMany(ctx context.Context,symbols []string)(<-chan Event,func(),error){
+	if len(symbols)<1||len(symbols)>MaxStreamSymbols{return nil,nil,ErrInvalid}
+	ss:=make([]string,0,len(symbols))
+	set:=map[string]bool{}
+	for _,s:=range symbols{
+		n,e:=Normalize(s);if e!=nil||set[n]{return nil,nil,ErrInvalid}
+		ss=append(ss,n);set[n]=true
 	}
-	h.ops.Lock()
-	defer h.ops.Unlock()
+	h.ops.Lock();defer h.ops.Unlock()
+	if e:=ctx.Err();e!=nil{return nil,nil,e}
 	h.mu.Lock()
-	if h.closed || h.uncertain {
-		h.mu.Unlock()
-		return nil, nil, ErrClosed
+	if h.closed||h.uncertain{h.mu.Unlock();return nil,nil,ErrClosed}
+	var first []string
+	cached:=0
+	for _,s:=range ss{
+		if !h.upstream[s]{first=append(first,s)}
+		if _,ok:=h.latest[s];ok{cached++}
 	}
-	first := !h.upstream[s]
-	if first && len(h.upstream) >= h.limit {
-		h.mu.Unlock()
-		return nil, nil, ErrCapacity
-	}
+	if len(h.upstream)+len(first)>h.limit||cached>h.queue{h.mu.Unlock();return nil,nil,ErrCapacity}
 	h.next++
-	id := h.next
-	ch := make(chan Event, h.queue)
-	h.clients[id] = listener{s, ch}
-	h.refs[s]++
-	if first {
-		h.upstream[s] = true
-	}
-	if q, ok := h.latest[s]; ok {
-		h.seq++
-		ch <- Event{"quote", h.seq, q}
+	id:=h.next
+	ch:=make(chan Event,h.queue)
+	h.clients[id]=listener{set,ch}
+	for _,s:=range ss{
+		h.refs[s]++
+		if q,ok:=h.latest[s];ok{h.seq++;ch<-Event{"quote",h.seq,q}}
 	}
 	h.mu.Unlock()
-	if first {
-		if e = h.p.Subscribe(ctx, s); e != nil {
-			h.mu.Lock()
-			h.uncertain = true
-			h.removeLocked(id)
-			h.mu.Unlock()
-			return nil, nil, e
-		}
+	fail:=func(e error)(<-chan Event,func(),error){
+		h.mu.Lock()
+		h.removeLocked(id)
+		// Attempted upstream operations may have succeeded. Reconcile
+		// retains existing clients and drops only unreferenced symbols.
+		h.uncertain=true
+		h.mu.Unlock()
+		return nil,nil,e
 	}
+	for _,s:=range first{
+		if e:=ctx.Err();e!=nil{return fail(e)}
+		h.mu.Lock()
+		_,alive:=h.clients[id]
+		if alive{h.upstream[s]=true}
+		h.mu.Unlock()
+		if !alive{return fail(ErrCapacity)}
+		if e:=h.p.Subscribe(ctx,s);e!=nil{return fail(e)}
+	}
+	h.mu.Lock()
+	_,alive:=h.clients[id]
+	h.mu.Unlock()
+	if !alive{return fail(ErrCapacity)}
+	if e:=ctx.Err();e!=nil{return fail(e)}
 	var once sync.Once
-	stop := func() { once.Do(func() { h.unsubscribe(id, s) }) }
-	return ch, stop, nil
+	stop:=func(){once.Do(func(){h.unsubscribe(id,ss)})}
+	return ch,stop,nil
 }
-func (h *Hub) removeLocked(id uint64) {
-	if l, ok := h.clients[id]; ok {
-		delete(h.clients, id)
-		h.refs[l.symbol]--
-		if h.refs[l.symbol] == 0 {
-			delete(h.refs, l.symbol)
+func(h *Hub) removeLocked(id uint64){
+	if l,ok:=h.clients[id];ok{
+		delete(h.clients,id)
+		for s:=range l.symbols{
+			h.refs[s]--
+			if h.refs[s]==0{delete(h.refs,s)}
 		}
 		close(l.ch)
 	}
 }
-func (h *Hub) unsubscribe(id uint64, s string) {
-	h.ops.Lock()
-	defer h.ops.Unlock()
+func(h *Hub) unsubscribe(id uint64,ss []string){
+	h.ops.Lock();defer h.ops.Unlock()
 	h.mu.Lock()
 	h.removeLocked(id)
-	last := !h.closed && h.refs[s] == 0 && h.upstream[s]
+	var drop []string
+	for _,s:=range ss{
+		if !h.closed&&h.refs[s]==0&&h.upstream[s]{drop=append(drop,s)}
+	}
 	h.mu.Unlock()
-	if last {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		e := h.p.Unsubscribe(ctx, s)
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		if e == nil {
-			delete(h.upstream, s)
-			delete(h.latest, s)
-		} else {
-			h.uncertain = true
+	sort.Strings(drop)
+	ctx,cancel:=context.WithTimeout(context.Background(),5*time.Second);defer cancel()
+	for _,s:=range drop{
+		if e:=ctx.Err();e!=nil{
+			h.mu.Lock();h.uncertain=true;h.mu.Unlock();return
 		}
+		e:=h.p.Unsubscribe(ctx,s)
+		h.mu.Lock()
+		if e==nil{delete(h.upstream,s);delete(h.latest,s)}else{h.uncertain=true}
+		h.mu.Unlock()
 	}
 }
 
@@ -170,20 +190,24 @@ func (h *Hub) Publish(q Quote) {
 	h.latest[s] = q
 	h.seq++
 	ev := Event{"quote", h.seq, q}
-	var slow []uint64
+	slow:=map[string]bool
 	for id, l := range h.clients {
-		if l.symbol == s {
+		if l.symbols[s] {
 			select {
 			case l.ch <- ev:
 			default:
-				slow = append(slow, id)
+				for sym:=range l.symbols{slow[sym]=true}
 				h.removeLocked(id)
+				// Discard buffered data on overflow, rather than drain a revoked queue.
+				for range l.ch{}
 			}
 		}
 	}
 	h.mu.Unlock()
 	if len(slow) > 0 {
-		go h.unsubscribe(slow[0], s)
+		ss:=make([]string,0,len(slow))
+		for sym:=range slow{ss=append(ss,sym)}
+		go h.unsubscribe(0,ss)
 	}
 }
 func (h *Hub) Status() map[string]any {
