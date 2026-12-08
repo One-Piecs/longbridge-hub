@@ -57,11 +57,18 @@ func (s *Store) cursorCommit(ctx context.Context, key string, c EventCursor) (in
 	if c.DatabaseID != base.DatabaseID || c.DatasetHash != base.DatasetHash || c.EventID < 0 {
 		return 0, ErrCursor
 	}
+	floor, err := s.retentionFloor(ctx, key)
+	if err != nil {
+		return 0, err
+	}
+	if floor > 0 && c.EventID <= floor {
+		return 0, ErrCursorExpired
+	}
 	if c.EventID == 0 {
 		return 0, nil
 	}
 	var commit int64
-	err := s.db.QueryRowContext(ctx, `SELECT o.commit_id FROM event_outbox o JOIN datasets d ON d.id=o.dataset_id WHERE d.identity=? AND o.id=?`, key, c.EventID).Scan(&commit)
+	err = s.db.QueryRowContext(ctx, `SELECT o.commit_id FROM event_outbox o JOIN datasets d ON d.id=o.dataset_id WHERE d.identity=? AND o.id=?`, key, c.EventID).Scan(&commit)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrCursor
 	}
@@ -70,7 +77,7 @@ func (s *Store) cursorCommit(ctx context.Context, key string, c EventCursor) (in
 
 // ReadSnapshot obtains the first cursor and page under the same owner mutex,
 // or reads at a previously pinned cursor. It never uses Read's commit=0
-// latest convention for an empty snapshot. Versions and events must be retained.
+// latest convention for an empty snapshot. Versions and the pin event must be retained.
 func (s *Store) ReadSnapshot(ctx context.Context, d Dataset, want Interval, limit int, pin *SnapshotCursor) (SnapshotPage, error) {
 	var out SnapshotPage
 	key, err := d.Key()
@@ -133,7 +140,7 @@ func (s *Store) ReadSnapshot(ctx context.Context, d Dataset, want Interval, limi
 
 // ReadEvents resumes strictly after the supplied dataset cursor. A nil cursor
 // starts at zero. Only delivered events advance the returned cursor; consumers
-// persist it after processing. No retention, polling or streaming is implicit.
+// persist it after processing. A pruned prefix requires resnapshot; no silent fast-forward.
 func (s *Store) ReadEvents(ctx context.Context, d Dataset, after *EventCursor, limit int) (EventPage, error) {
 	var out EventPage
 	key, err := d.Key()
@@ -153,10 +160,10 @@ func (s *Store) ReadEvents(ctx context.Context, d Dataset, after *EventCursor, l
 	}
 	out.Cursor = s.cursorBase(key)
 	if after != nil {
-		if _, err = s.cursorCommit(ctx, key, *after); err != nil {
-			return EventPage{}, err
-		}
 		out.Cursor = *after
+	}
+	if _, err = s.cursorCommit(ctx, key, out.Cursor); err != nil {
+		return EventPage{}, err
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT o.id,o.event_type,o.payload FROM event_outbox o JOIN datasets d ON d.id=o.dataset_id WHERE d.identity=? AND o.id>? ORDER BY o.id LIMIT ?`, key, out.Cursor.EventID, limit+1)
 	if err != nil {

@@ -27,6 +27,9 @@ var migration4 string
 //go:embed migration_5.sql
 var migration5 string
 
+//go:embed migration_6.sql
+var migration6 string
+
 // Open receives a database/sql handle with the pure-Go SQLite driver registered
 // by the caller. Configure per-connection foreign_keys and busy_timeout in DSN.
 // Ownership transfers to Store only on success. Single process owner required.
@@ -54,7 +57,7 @@ func Open(db *sql.DB) (*Store, error) {
 	if e := db.QueryRow("PRAGMA user_version").Scan(&version); e != nil {
 		return nil, e
 	}
-	if version < 0 || version > 5 {
+	if version < 0 || version > 6 {
 		return nil, errors.New("unsupported schema version")
 	}
 	tx, e := db.Begin()
@@ -82,6 +85,11 @@ func Open(db *sql.DB) (*Store, error) {
 	}
 	if version < 5 {
 		if _, e = tx.Exec(migration5); e != nil {
+			return nil, e
+		}
+	}
+	if version < 6 {
+		if _, e = tx.Exec(migration6); e != nil {
 			return nil, e
 		}
 	}
@@ -281,6 +289,16 @@ func (s *Store) Read(ctx context.Context, d Dataset, from, to, commit int64, lim
 func (s *Store) Events(ctx context.Context, after int64, limit int) ([]Event, error) {
 	if after < 0 || limit < 1 || limit > 1000 {
 		return nil, hub.ErrInvalid
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var floor int64
+	if e := s.db.QueryRowContext(ctx, "SELECT COALESCE(MAX(pruned_through),0) FROM outbox_retention").Scan(&floor); e != nil {
+		return nil, e
+	}
+	// A global legacy cursor cannot safely resume across any deleted prefix.
+	if floor > 0 && after <= floor {
+		return nil, ErrCursorExpired
 	}
 	rows, e := s.db.QueryContext(ctx, "SELECT o.id,d.identity,o.event_type,o.payload FROM event_outbox o JOIN datasets d ON d.id=o.dataset_id WHERE o.id>? ORDER BY o.id LIMIT ?", after, limit)
 	if e != nil {

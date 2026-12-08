@@ -51,7 +51,7 @@ func TestHistoryBudgetSurvivesReopen(t *testing.T) {
 	rawQuery(t, path, "SELECT COUNT(*) FROM history_budget_attempts", &attempts)
 	rawQuery(t, path, "SELECT COUNT(*) FROM history_budget_symbols", &symbols)
 	rawQuery(t, path, "PRAGMA user_version", &version)
-	if attempts != 1 || symbols != 1 || version != 5 {
+	if attempts != 1 || symbols != 1 || version != 6 {
 		t.Fatal(attempts, symbols, version)
 	}
 }

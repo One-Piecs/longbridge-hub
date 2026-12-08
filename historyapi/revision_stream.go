@@ -85,7 +85,9 @@ func revisionStreamHandler(reader Reader, c Config, poll, lifetime time.Duration
 		}
 		v, page, err := read()
 		if err != nil {
-			if errors.Is(err, storage.ErrCursor) {
+			if errors.Is(err, storage.ErrCursorExpired) {
+				fail(w, 409, "resync_required")
+			} else if errors.Is(err, storage.ErrCursor) {
 				fail(w, 409, "cursor_unavailable")
 			} else {
 				fail(w, 503, "cursor_read_failed")
@@ -161,7 +163,9 @@ func revisionStreamHandler(reader Reader, c Config, poll, lifetime time.Duration
 			v, page, err = read()
 			if err != nil {
 				code := "cursor_read_failed"
-				if errors.Is(err, storage.ErrCursor) {
+				if errors.Is(err, storage.ErrCursorExpired) {
+					code = "resync_required"
+				} else if errors.Is(err, storage.ErrCursor) {
 					code = "cursor_unavailable"
 				}
 				_ = frame("error", map[string]string{"error": code})

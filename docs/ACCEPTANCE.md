@@ -11,7 +11,7 @@
 | 4 | P0 | US/HK/CN 日历、DST/半日/午休/夜盘、权限和复权版本 | SOURCE（`calendar` 包：2026 年供应商快照，午休、DST、节假日、半日、越界均有测试，美股/港股/A股；半日收盘时间、夜盘交易日归属、2027 年及以后覆盖、复权版本、权限、A股 14:57-15:00 集合竞价未做） |
 | 5 | P0 | L1、Coverage、Singleflight、优先调度、历史分页/额度/增量 | SOURCE（23c2dd6 三平台/SDK CI 7/7 通过；新增显式版本的只读 audit HTTP 与内置 2026 快照，核心 race×20/vet 通过；最新 CI 待验；官方额度、实时全局调度、完整覆盖权威证据未完成） |
 | 6 | P0 | 逐笔聚合、权威确认、缺口修复与修订通知 | SOURCE（Schema v4 repair queue/runner/read-only diagnostics CI 7/7 通过；真实逐笔接线、自动修复调度、权威确认与持久化通知仍未完成） |
-| 7 | P0 | DB UUID、精确 snapshot cursor、outbox retention、WS resume、V2 兼容 | SOURCE（5bfa56f snapshot/revisions HTTP CI 7/7 通过；新增有界 revision SSE 与断点重放、共享校验，核心 race×20/vet 通过；真实 SQLite 重启续传已加入 CI，最新 CI 待验；保留策略、恢复/分叉 identity rotation、WS、V2 兼容未完成） |
+| 7 | P0 | DB UUID、精确 snapshot cursor、outbox retention、WS resume、V2 兼容 | SOURCE（22f7dbe durable revision SSE CI 7/7 通过；schema v6 显式有界 outbox prefix 清理、持久 floor 与 resync_required；核心 race×20/vet、SQL v5→v6 迁移通过，真实驱动 CI 待验；自动保留策略、恢复 identity rotation、WS、V2 兼容未完成） |
 | 8 | P0 | 外置/内嵌 Go Core 统一、OpenBar Chan/Wave/Pine 因果性、数据修正与离线 | TODO |
 | 9 | P0 | 故障注入、保留预算、备份/恢复、ACL、跨平台实机、许可 | TODO |
 | 10 | P1 | 监控、预加载、自选扫描、管理 Dashboard | TODO |

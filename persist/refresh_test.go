@@ -73,7 +73,7 @@ func TestRefreshMigrationPreservesV1AndDoesNotInventReceipt(t *testing.T) {
 	}
 	var version int
 	rawQuery(t, p, "PRAGMA user_version", &version)
-	if version != 5 {
+	if version != 6 {
 		t.Fatal(version)
 	}
 }

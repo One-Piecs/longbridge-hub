@@ -152,7 +152,9 @@ func cursorHandler(reader Reader, c Config, snapshot bool) http.HandlerFunc {
 			return
 		}
 		failed := func(err error) {
-			if errors.Is(err, storage.ErrCursor) {
+			if errors.Is(err, storage.ErrCursorExpired) {
+				fail(w, 409, "resync_required")
+			} else if errors.Is(err, storage.ErrCursor) {
 				fail(w, 409, "cursor_unavailable")
 			} else {
 				fail(w, 503, "cursor_read_failed")
