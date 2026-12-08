@@ -2,6 +2,8 @@ package realtime
 
 import (
 	"errors"
+	"math"
+	"math/big"
 	"sort"
 	"strings"
 	"sync"
@@ -46,8 +48,9 @@ type StreamSnapshot struct {
 }
 
 type minuteState struct {
-	trades []Trade
-	update MinuteUpdate
+	trades      []Trade
+	update      MinuteUpdate
+	first, last Trade
 }
 
 // Stream owns bounded provisional state for a single dataset and epoch. It
@@ -189,7 +192,8 @@ func (s *Stream) Apply(epoch uint64, t Trade, asOf time.Time) (*MinuteUpdate, er
 	}
 	at := t.EventAt / 60000 * 60000
 	in := MinuteInput{Dataset: s.dataset, Epoch: epoch, OpenAt: at, Trades: []Trade{t}}
-	if _, err := AggregateMinute(in, s.calendar, asOf); err != nil {
+	o, err := AggregateMinute(in, s.calendar, asOf)
+	if err != nil {
 		s.noteGap("invalid_trade")
 		return nil, err
 	}
@@ -214,20 +218,37 @@ func (s *Stream) Apply(epoch uint64, t Trade, asOf time.Time) (*MinuteUpdate, er
 		s.noteGap("trade_budget")
 		return nil, ErrTradeBudget
 	}
-	// Use the pure aggregation contract as the correctness baseline. No mutable
-	// slice or pointer from state is returned to the caller.
+	// AggregateMinute validates the single trade. Extend the previous summary
+	// without rescanning retained trades; no mutation until overflow is checked.
 	revision := uint64(1)
+	first, last := t, t
 	if m != nil {
-		in.Trades = append(append([]Trade(nil), m.trades...), t)
+		old := m.update.Observation
+		if old.Bar.Volume > math.MaxInt64-t.Size {
+			s.noteGap("aggregation_failed")
+			return nil, hub.ErrInvalid
+		}
 		revision = m.update.LocalRevision + 1
-	}
-	o, err := AggregateMinute(in, s.calendar, asOf)
-	if err != nil {
-		s.noteGap("aggregation_failed")
-		return nil, err
+		first, last = m.first, m.last
+		if tradeEarlier(t, first) {
+			first = t
+		}
+		if tradeEarlier(last, t) {
+			last = t
+		}
+		o.Bar.Open, o.Bar.Close = first.Price, last.Price
+		o.Bar.High = chooseExtreme(old.Bar.High, t.Price, true)
+		o.Bar.Low = chooseExtreme(old.Bar.Low, t.Price, false)
+		o.Bar.Volume += old.Bar.Volume
+		o.ReceivedAt = max(old.ReceivedAt, t.ReceivedAt)
 	}
 	u := MinuteUpdate{Epoch: epoch, Observation: *o, LocalRevision: revision, KnownAt: s.asOf, Late: s.asOf >= at+60000}
-	s.minutes[at] = &minuteState{trades: in.Trades, update: u}
+	if m == nil {
+		m = &minuteState{}
+		s.minutes[at] = m
+	}
+	m.trades = append(m.trades, t)
+	m.update, m.first, m.last = u, first, last
 	s.ids[t.ID] = t
 	s.sequences[t.Sequence] = t.ID
 	out := cloneUpdate(u)
@@ -245,4 +266,19 @@ func (s *Stream) Snapshot() StreamSnapshot {
 	}
 	sort.Slice(v.Minutes, func(i, j int) bool { return v.Minutes[i].Observation.Bar.OpenAt < v.Minutes[j].Observation.Bar.OpenAt })
 	return v
+}
+
+// Inputs were validated before reaching the accumulator. Equal numeric extrema
+// keep the same deterministic text tie-break as the batch implementation.
+func chooseExtreme(old, incoming string, high bool) string {
+	a, _ := new(big.Rat).SetString(old)
+	b, _ := new(big.Rat).SetString(incoming)
+	cmp := b.Cmp(a)
+	if (high && cmp > 0) || (!high && cmp < 0) || (cmp == 0 && incoming < old) {
+		return incoming
+	}
+	return old
+}
+func tradeEarlier(a, b Trade) bool {
+	return a.EventAt < b.EventAt || (a.EventAt == b.EventAt && a.Sequence < b.Sequence)
 }

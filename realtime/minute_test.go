@@ -12,7 +12,7 @@ import (
 	"github.com/One-Piecs/longbridge-hub/v3/storage"
 )
 
-func minuteFixture(t *testing.T) (MinuteInput, *calendar.Calendar, time.Time) {
+func minuteFixture(t testing.TB) (MinuteInput, *calendar.Calendar, time.Time) {
 	t.Helper()
 	c, e := calendar.BundledDiagnostic("AAPL.US", "longbridge-openapi-go-v0.31.0@2026-12-08")
 	if e != nil {
