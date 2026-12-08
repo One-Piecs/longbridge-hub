@@ -110,3 +110,41 @@ func TestCalendarEvidenceDailyDateOnly(t *testing.T) {
 		t.Fatalf("%+v %v", r, err)
 	}
 }
+
+// Reconstruct only the label pattern reported by the user, with synthetic OHLCV.
+// Labels at session ends are diagnostic classifications, not auction proofs.
+func TestCalendarEvidenceObservedLabelPattern(t *testing.T) {
+	for _, tc := range []struct {
+		market                    calendar.Market
+		zone, symbol              string
+		periods                   []calendar.PeriodSpec
+		missing, extra            []string
+		observed, boundary, other int
+	}{
+		{calendar.HK, "Asia/Hong_Kong", "700.HK", []calendar.PeriodSpec{regular("09:30", "12:00"), regular("13:00", "16:00")}, nil, []string{"16:00"}, 331, 1, 0},
+		{calendar.CN, "Asia/Shanghai", "600519.SH", []calendar.PeriodSpec{regular("09:30", "11:30"), regular("13:00", "14:57")}, []string{"11:00", "14:30"}, []string{"14:57", "14:58", "14:59", "15:00"}, 239, 1, 3},
+	} {
+		t.Run(tc.symbol, func(t *testing.T) {
+			c := evidenceCalendar(t, tc.market, tc.zone, tc.periods)
+			p := evidencePage(t, c, tc.symbol, tc.zone, "2026-12-01")
+			missing := map[int64]bool{}
+			for _, label := range tc.missing {
+				missing[dateAt(t, tc.zone, "2026-12-01 "+label).UnixMilli()] = true
+			}
+			bars := p.Bars[:0]
+			for _, b := range p.Bars {
+				if !missing[b.Bar.OpenAt] {
+					bars = append(bars, b)
+				}
+			}
+			p.Bars = bars
+			for _, label := range tc.extra {
+				p.Bars = append(p.Bars, dateBar(dateAt(t, tc.zone, "2026-12-01 "+label)))
+			}
+			r, err := AssessCalendar(p, c, evidenceNow)
+			if err != nil || r.Status != "mismatch" || r.Observed != tc.observed || len(r.MissingStarts) != len(tc.missing) || len(r.UnexpectedStarts) != len(tc.extra) || len(r.SessionEndStarts) != tc.boundary || len(r.OtherUnexpectedStarts) != tc.other || p.Coverage.Status != storage.CoverageUnknown {
+				t.Fatalf("%+v %v", r, err)
+			}
+		})
+	}
+}

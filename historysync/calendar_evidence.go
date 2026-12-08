@@ -13,15 +13,17 @@ import (
 // regular-session grid. A match is diagnostic evidence, NOT verified coverage:
 // provider label conventions, auctions, halts and no-trade minutes are separate.
 type CalendarReport struct {
-	DatasetKey       string  `json:"dataset_key"`
-	CalendarVersion  string  `json:"calendar_version"`
-	Date             string  `json:"date"`
-	Status           string  `json:"status"` // unknown, match, mismatch
-	Reason           string  `json:"reason"`
-	Expected         int     `json:"expected"`
-	Observed         int     `json:"observed"`
-	MissingStarts    []int64 `json:"missing_starts"` // UTC ms, minute grid only
-	UnexpectedStarts []int64 `json:"unexpected_starts"`
+	DatasetKey            string  `json:"dataset_key"`
+	CalendarVersion       string  `json:"calendar_version"`
+	Date                  string  `json:"date"`
+	Status                string  `json:"status"` // unknown, match, mismatch
+	Reason                string  `json:"reason"`
+	Expected              int     `json:"expected"`
+	Observed              int     `json:"observed"`
+	MissingStarts         []int64 `json:"missing_starts"` // UTC ms, minute grid only
+	UnexpectedStarts      []int64 `json:"unexpected_starts"`
+	SessionEndStarts      []int64 `json:"session_end_starts"` // unexpected labels exactly at a regular-session end
+	OtherUnexpectedStarts []int64 `json:"other_unexpected_starts"`
 }
 
 // AssessCalendar does not mutate the page, synthesize bars or change Coverage.
@@ -81,7 +83,9 @@ func AssessCalendar(p Page, c *calendar.Calendar, asOf time.Time) (CalendarRepor
 		actual[b.Bar.OpenAt] = true
 	}
 	expected := make(map[int64]bool)
+	ends := make(map[int64]bool, len(d.Windows))
 	for _, w := range d.Windows {
+		ends[w.End.UnixMilli()] = true
 		for at := w.Start; at.Before(w.End); at = at.Add(time.Minute) {
 			ms := at.UnixMilli()
 			expected[ms] = true
@@ -94,6 +98,11 @@ func AssessCalendar(p Page, c *calendar.Calendar, asOf time.Time) (CalendarRepor
 	for _, b := range p.Bars {
 		if !expected[b.Bar.OpenAt] {
 			r.UnexpectedStarts = append(r.UnexpectedStarts, b.Bar.OpenAt)
+			if ends[b.Bar.OpenAt] {
+				r.SessionEndStarts = append(r.SessionEndStarts, b.Bar.OpenAt)
+			} else {
+				r.OtherUnexpectedStarts = append(r.OtherUnexpectedStarts, b.Bar.OpenAt)
+			}
 		}
 	}
 	if len(r.MissingStarts) == 0 && len(r.UnexpectedStarts) == 0 {

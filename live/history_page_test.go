@@ -95,6 +95,7 @@ func TestLiveHistoryDatePage(t *testing.T) {
 			if period == "1m" {
 				t.Logf("%s local minute labels (first 12): missing=%v unexpected=%v",
 					tc.symbol, minuteLabels(report.MissingStarts, loc), minuteLabels(report.UnexpectedStarts, loc))
+				t.Logf("%s session-end labels=%v other extra labels=%v", tc.symbol, minuteLabels(report.SessionEndStarts, loc), minuteLabels(report.OtherUnexpectedStarts, loc))
 			}
 		}
 	}
