@@ -1,0 +1,27 @@
+name: V3 Linux installer offline
+on:
+  pull_request:
+    branches: [v3]
+    paths:
+      - 'deploy/v3/linux/**'
+      - '.github/workflows/v3-linux-installer.yml'
+      - 'live/go.mod'
+  push:
+    branches: [v3, 'feat/v3-isolated-deployment']
+    paths:
+      - 'deploy/v3/linux/**'
+      - '.github/workflows/v3-linux-installer.yml'
+      - 'live/go.mod'
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Syntax and isolated installation tests
+        run: |
+          bash -n deploy/v3/linux/install.sh
+          bash -n deploy/v3/linux/test-install.sh
+          bash deploy/v3/linux/test-install.sh
