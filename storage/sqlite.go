@@ -21,6 +21,9 @@ var migration2 string
 //go:embed migration_3.sql
 var migration3 string
 
+//go:embed migration_4.sql
+var migration4 string
+
 // Open receives a database/sql handle with the pure-Go SQLite driver registered
 // by the caller. Configure per-connection foreign_keys and busy_timeout in DSN.
 // Ownership transfers to Store only on success. Single process owner required.
@@ -47,7 +50,7 @@ func Open(db *sql.DB) (*Store, error) {
 	if e := db.QueryRow("PRAGMA user_version").Scan(&version); e != nil {
 		return nil, e
 	}
-	if version < 0 || version > 3 {
+	if version < 0 || version > 4 {
 		return nil, errors.New("unsupported schema version")
 	}
 	tx, e := db.Begin()
@@ -67,6 +70,15 @@ func Open(db *sql.DB) (*Store, error) {
 		if _, e = tx.Exec(migration3); e != nil {
 			return nil, e
 		}
+	}
+	if version < 4 {
+		if _, e = tx.Exec(migration4); e != nil {
+			return nil, e
+		}
+	}
+	// Opening under the exclusive owner lock recovers abandoned claims.
+	if _, e = tx.Exec("UPDATE repair_tasks SET status='interrupted' WHERE status='running'"); e != nil {
+		return nil, e
 	}
 	if e = tx.Commit(); e != nil {
 		return nil, e
