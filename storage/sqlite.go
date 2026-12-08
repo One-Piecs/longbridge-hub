@@ -24,15 +24,19 @@ var migration3 string
 //go:embed migration_4.sql
 var migration4 string
 
+//go:embed migration_5.sql
+var migration5 string
+
 // Open receives a database/sql handle with the pure-Go SQLite driver registered
 // by the caller. Configure per-connection foreign_keys and busy_timeout in DSN.
 // Ownership transfers to Store only on success. Single process owner required.
 type Store struct {
-	db     *sql.DB
-	mu     sync.Mutex
-	now    func() time.Time
-	views  *viewLRU
-	closed bool
+	db         *sql.DB
+	mu         sync.Mutex
+	now        func() time.Time
+	views      *viewLRU
+	closed     bool
+	databaseID string
 }
 
 func Open(db *sql.DB) (*Store, error) {
@@ -50,7 +54,7 @@ func Open(db *sql.DB) (*Store, error) {
 	if e := db.QueryRow("PRAGMA user_version").Scan(&version); e != nil {
 		return nil, e
 	}
-	if version < 0 || version > 4 {
+	if version < 0 || version > 5 {
 		return nil, errors.New("unsupported schema version")
 	}
 	tx, e := db.Begin()
@@ -76,6 +80,18 @@ func Open(db *sql.DB) (*Store, error) {
 			return nil, e
 		}
 	}
+	if version < 5 {
+		if _, e = tx.Exec(migration5); e != nil {
+			return nil, e
+		}
+	}
+	var databaseID string
+	if e = tx.QueryRow("SELECT database_id FROM store_identity WHERE singleton=1").Scan(&databaseID); e != nil {
+		return nil, e
+	}
+	if !validDatabaseID(databaseID) {
+		return nil, errors.New("invalid database identity")
+	}
 	// Opening under the exclusive owner lock recovers abandoned claims.
 	if _, e = tx.Exec("UPDATE repair_tasks SET status='interrupted' WHERE status='running'"); e != nil {
 		return nil, e
@@ -83,7 +99,7 @@ func Open(db *sql.DB) (*Store, error) {
 	if e = tx.Commit(); e != nil {
 		return nil, e
 	}
-	return &Store{db: db, now: time.Now, views: newViewLRU(defaultViewEntries, defaultViewBytes)}, nil
+	return &Store{db: db, now: time.Now, views: newViewLRU(defaultViewEntries, defaultViewBytes), databaseID: databaseID}, nil
 }
 func (s *Store) Close() error {
 	s.mu.Lock()

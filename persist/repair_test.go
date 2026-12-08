@@ -198,7 +198,7 @@ func TestRepairV3MigrationAndQueueBound(t *testing.T) {
 	var version, count int
 	rawQuery(t, p, "PRAGMA user_version", &version)
 	rawQuery(t, p, "SELECT COUNT(*) FROM history_budget", &count)
-	if version != 4 || count != 1 {
+	if version != 5 || count != 1 {
 		t.Fatal(version, count)
 	}
 	if e = s.Close(); e != nil {
