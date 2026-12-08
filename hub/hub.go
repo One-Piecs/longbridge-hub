@@ -2,6 +2,9 @@ package hub
 
 import (
 	"context"
+	"errors"
+	"math/rand/v2"
+	"sort"
 	"sync"
 	"time"
 )
@@ -20,6 +23,7 @@ type Hub struct {
 	upstream     map[string]bool
 	latest       map[string]Quote
 	next, seq    uint64
+	epoch        uint64 // incremented after each successful reconcile
 	closed       bool
 	uncertain    bool
 }
@@ -191,7 +195,7 @@ func (h *Hub) Status() map[string]any {
 	} else if h.uncertain {
 		status = "reconcile_required"
 	}
-	return map[string]any{"status": status, "clients": len(h.clients), "desired_symbols": len(h.refs), "upstream_symbols": len(h.upstream), "limit": h.limit}
+	return map[string]any{"status": status, "clients": len(h.clients), "desired_symbols": len(h.refs), "upstream_symbols": len(h.upstream), "limit": h.limit, "epoch": h.epoch}
 }
 func (h *Hub) Close() error {
 	h.ops.Lock()
@@ -207,4 +211,87 @@ func (h *Hub) Close() error {
 	}
 	h.mu.Unlock()
 	return h.p.Close()
+}
+
+// Reconcile converges the upstream subscription set to the desired set after an
+// ambiguous provider failure. Provider.Subscribe must be idempotent for symbols
+// that are already subscribed. On any error the hub stays reconcile_required and
+// the call can be repeated. Success starts a new epoch.
+func (h *Hub) Reconcile(ctx context.Context) error {
+	h.ops.Lock()
+	defer h.ops.Unlock()
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return ErrClosed
+	}
+	if !h.uncertain {
+		h.mu.Unlock()
+		return nil
+	}
+	var want, drop []string
+	for s := range h.refs {
+		want = append(want, s)
+	}
+	for s := range h.upstream {
+		if h.refs[s] == 0 {
+			drop = append(drop, s)
+		}
+	}
+	h.mu.Unlock()
+	sort.Strings(want)
+	sort.Strings(drop)
+	for _, s := range want {
+		if e := h.p.Subscribe(ctx, s); e != nil {
+			return e
+		}
+		h.mu.Lock()
+		h.upstream[s] = true
+		h.mu.Unlock()
+	}
+	for _, s := range drop {
+		if e := h.p.Unsubscribe(ctx, s); e != nil {
+			return e
+		}
+		h.mu.Lock()
+		delete(h.upstream, s)
+		delete(h.latest, s)
+		h.mu.Unlock()
+	}
+	h.mu.Lock()
+	h.uncertain = false
+	h.epoch++
+	h.mu.Unlock()
+	return nil
+}
+
+// Supervise retries Reconcile with exponential backoff and jitter until ctx ends
+// or the hub closes. It does nothing while the hub is healthy.
+func (h *Hub) Supervise(ctx context.Context, min, max time.Duration) {
+	delay := min
+	for {
+		t := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
+		switch e := h.Reconcile(ctx); {
+		case e == nil:
+			delay = min
+		case errors.Is(e, ErrClosed):
+			return
+		default:
+			delay = min2(delay*2, max)
+			delay += time.Duration(rand.Int64N(int64(delay)/4 + 1))
+		}
+	}
+}
+
+func min2(a, b time.Duration) time.Duration {
+	if a < b {
+		return a
+	}
+	return b
 }

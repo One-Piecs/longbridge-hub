@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/One-Piecs/longbridge-hub/v3/hub"
+	"github.com/One-Piecs/longbridge-hub/v3/owner"
 	"github.com/longbridge/openapi-go/config"
 	"github.com/longbridge/openapi-go/oauth"
 	"github.com/longbridge/openapi-go/quote"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 )
@@ -45,6 +47,7 @@ func (p *provider) Unsubscribe(c context.Context, s string) error {
 	return p.q.Unsubscribe(c, false, []string{s}, []quote.SubType{quote.SubTypeQuote})
 }
 func (p *provider) Close() error { return p.q.Close() }
+
 // quoteFrom converts a pulled quote. SecurityQuote carries no trade session,
 // so Session stays "unknown" instead of being guessed.
 func quoteFrom(q *quote.SecurityQuote, receivedAt int64) hub.Quote {
@@ -89,6 +92,19 @@ func main() {
 	if token == "" || id == "" {
 		log.Fatal("set LB_HUB_TOKEN and LB_CLIENT_ID")
 	}
+	dir := os.Getenv("LB_HUB_DATA")
+	if dir == "" {
+		base, e := os.UserConfigDir()
+		if e != nil {
+			log.Fatal("no data directory: set LB_HUB_DATA")
+		}
+		dir = filepath.Join(base, "longbridge-hub-v3")
+	}
+	lock, e := owner.Acquire(dir)
+	if e != nil {
+		log.Fatalf("another owner process holds %s: %v", dir, e)
+	}
+	defer lock.Release()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	o := oauth.New(id).OnOpenURL(func(u string) { fmt.Println("Authorize:", u) })
@@ -105,6 +121,7 @@ func main() {
 	}
 	p := &provider{q}
 	h := hub.New(p, 480, 64)
+	go h.Supervise(ctx, time.Second, 30*time.Second)
 	q.OnQuote(func(v *quote.PushQuote) {
 		if v == nil {
 			return

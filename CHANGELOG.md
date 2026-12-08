@@ -8,3 +8,5 @@
 - live: opt-in real smoke (US/HK/CN quote and daily bars) passed once. It exposed a hard-coded session=regular on pulled quotes, now "unknown".
 - Tooling: `scripts/verify.sh` and `make verify` run the whole offline baseline. CI and Makefile use `go mod tidy -diff` so they no longer rewrite `go.mod`, and live tests run with `-race`.
 - Committed `persist/go.sum` and `live/go.sum`. Removed the stale `SHA256SUMS` and ignored the `live/live` build output.
+- Phase 3 (partial): `owner` package takes an OS advisory lock per data directory (flock, LockFileEx), tested across processes including crash release. `live` refuses to start when another owner holds the directory (`LB_HUB_DATA`). `Hub.Reconcile` and `Hub.Supervise` converge upstream subscriptions to the desired set after an ambiguous failure and start a new epoch; reported in `/v3/status`.
+- Fixed: `go.mod` of root now requires golang.org/x/sys (Windows lock); tidy check caught the stale live/persist go.sum.

@@ -7,7 +7,7 @@
 | 0 | P0 | Clean-room Core、规范化、基础引用计数、有限队列、HTTP/SSE、根模块 Go test/race/vet | DONE（基础） |
 | 1 | P0 | SQLite schema、版本及 outbox、持久化读取、真实 Go 驱动、原子回滚/重启 | DONE（基础，本地 macOS arm64 真实 modernc 驱动；CI 三平台、崩溃点注入、磁盘满未验） |
 | 2 | P0 | SDK v0.31.0 编译、OAuth、真实 quote/history、权限 profile | SOURCE（SDK 已编译；2026-12-08 一次真实 OAuth 首次授权及 US/HK/CN quote + 日K 只读冒烟通过；token 刷新、权限 profile、推送订阅未验） |
-| 3 | P0 | Owner lock、epoch、重连、Desired/Actual、多频道、订阅恢复 | TODO |
+| 3 | P0 | Owner lock、epoch、重连、Desired/Actual、多频道、订阅恢复 | SOURCE（Owner 进程锁：本机跨进程互斥与崩溃释放已测，Windows/Linux 仅交叉编译；Hub Reconcile/Supervise 离线 fake 已测；未做真实断线重连、ACK 对账、多频道、容量压力）|
 | 4 | P0 | US/HK/CN 日历、DST/半日/午休/夜盘、权限和复权版本 | TODO |
 | 5 | P0 | L1、Coverage、Singleflight、优先调度、历史分页/额度/增量 | TODO |
 | 6 | P0 | 逐笔聚合、权威确认、缺口修复与修订通知 | TODO |
