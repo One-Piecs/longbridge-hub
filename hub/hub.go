@@ -190,7 +190,7 @@ func (h *Hub) Publish(q Quote) {
 	h.latest[s] = q
 	h.seq++
 	ev := Event{"quote", h.seq, q}
-	slow:=map[string]bool
+	slow:=map[string]bool{}
 	for id, l := range h.clients {
 		if l.symbols[s] {
 			select {
