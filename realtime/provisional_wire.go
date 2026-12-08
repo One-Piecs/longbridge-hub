@@ -56,16 +56,21 @@ func NewProvisionalHandler(b *BatchHandoff,streamID,token string,clock func()tim
 		if r.Method!="GET"{w.Header().Set("Allow","GET");w.WriteHeader(405);return}
 		q,e:=url.ParseQuery(r.URL.RawQuery)
 		if e!=nil||len(q)!=1||len(q["symbol"])!=1||q.Get("symbol")!=b.symbol{w.WriteHeader(400);return}
-		v:=b.Snapshot(clock())
-		h,s:=v.Handoff,v.Handoff.Provisional
-		out:=ProvisionalEnvelope{Contract:ProvisionalContract,StreamID:streamID,Epoch:strconv.FormatUint(s.Epoch,10),Reference:h.Reference,Dataset:s.Dataset,Status:"waiting",AsOf:s.AsOf,Boundary:h.Boundary,RetainedFrom:s.RetainedFrom,Candles:[]ProvisionalCandle{}}
-		if v.Revoked||s.RepairRequired{out.Status="revoked"}else if h.SeedReady{
-			out.Status="active"
-			for _,u:=range s.Minutes{
-				o:=u.Observation
-				out.Candles=append(out.Candles,ProvisionalCandle{OpenAt:o.Bar.OpenAt,Open:o.Bar.Open,High:o.Bar.High,Low:o.Bar.Low,Close:o.Bar.Close,Volume:strconv.FormatInt(o.Bar.Volume,10),ReceivedAt:o.ReceivedAt,KnownAt:u.KnownAt,LocalRevision:strconv.FormatUint(u.LocalRevision,10)})
-			}
-		}
+		out:=provisionalEnvelope(b,streamID,clock())
 		_ = json.NewEncoder(w).Encode(out)
 	}),nil
+}
+
+func provisionalEnvelope(b *BatchHandoff,streamID string,now time.Time)ProvisionalEnvelope{
+	v:=b.Snapshot(now)
+	h,s:=v.Handoff,v.Handoff.Provisional
+	out:=ProvisionalEnvelope{Contract:ProvisionalContract,StreamID:streamID,Epoch:strconv.FormatUint(s.Epoch,10),Reference:h.Reference,Dataset:s.Dataset,Status:"waiting",AsOf:s.AsOf,Boundary:h.Boundary,RetainedFrom:s.RetainedFrom,Candles:[]ProvisionalCandle{}}
+	if v.Revoked||s.RepairRequired{out.Status="revoked"}else if h.SeedReady{
+		out.Status="active"
+		for _,u:=range s.Minutes{
+			o:=u.Observation
+			out.Candles=append(out.Candles,ProvisionalCandle{OpenAt:o.Bar.OpenAt,Open:o.Bar.Open,High:o.Bar.High,Low:o.Bar.Low,Close:o.Bar.Close,Volume:strconv.FormatInt(o.Bar.Volume,10),ReceivedAt:o.ReceivedAt,KnownAt:u.KnownAt,LocalRevision:strconv.FormatUint(u.LocalRevision,10)})
+		}
+	}
+	return out
 }
