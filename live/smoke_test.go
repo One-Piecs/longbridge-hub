@@ -2,12 +2,16 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/One-Piecs/longbridge-hub/v3/calendar"
 	"github.com/One-Piecs/longbridge-hub/v3/hub"
+	"github.com/longbridge/openapi-go"
 	"github.com/longbridge/openapi-go/config"
 	"github.com/longbridge/openapi-go/oauth"
 	"github.com/longbridge/openapi-go/quote"
@@ -115,6 +119,41 @@ func TestLiveSmoke(t *testing.T) {
 		for _, b := range series.Bars {
 			if b.CloseAt != nil || b.Confirmed != nil {
 				t.Errorf("history %s: bar claims close/confirmation without calendar evidence", s)
+			}
+		}
+	}
+}
+
+// TestLiveCalendarSnapshot fetches provider calendars for 2026. With
+// LB_HUB_CALENDAR_OUT=<dir> it also writes the snapshots there as fixtures.
+func TestLiveCalendarSnapshot(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	p := liveProvider(t, ctx)
+	defer p.Close()
+	from := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	to := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
+	for _, m := range []struct {
+		m    openapi.Market
+		zone string
+	}{{openapi.MarketUS, "America/New_York"}, {openapi.MarketHK, "Asia/Hong_Kong"}, {openapi.MarketCN, "Asia/Shanghai"}} {
+		snap, e := calendarSnapshot(ctx, p.q, m.m, m.zone, from, to)
+		if e != nil {
+			t.Fatalf("%s: %v", m.m, e)
+		}
+		if _, e = calendar.New(snap); e != nil {
+			t.Fatalf("%s: invalid snapshot: %v", m.m, e)
+		}
+		t.Logf("%s trade_days=%d half_days=%d periods=%+v", m.m, len(snap.TradeDays), len(snap.HalfDays), snap.Periods)
+		for _, d := range snap.TradeDays {
+			if wd, _ := time.Parse("2006-01-02", d); wd.Weekday() == time.Saturday || wd.Weekday() == time.Sunday {
+				t.Errorf("%s: weekend trade day %s", m.m, d)
+			}
+		}
+		if dir := os.Getenv("LB_HUB_CALENDAR_OUT"); dir != "" {
+			b, _ := json.MarshalIndent(snap, "", "  ")
+			if e = os.WriteFile(filepath.Join(dir, string(m.m)+"-2026.json"), append(b, '\n'), 0o644); e != nil {
+				t.Fatal(e)
 			}
 		}
 	}

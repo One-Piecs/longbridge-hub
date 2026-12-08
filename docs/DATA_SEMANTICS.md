@@ -14,3 +14,6 @@ forming -> closed-time -> authoritative-confirmed -> revised；修正不覆盖�
 
 ## Point-in-time
 本地 DB 内 commit ID 锁定查询快照；0 表示 latest。首次下载历史不代表过去可见信息。生产补充 database UUID、snapshot manifest、commit monotonic sequence 和有效期，保留被回测引用的数据版本；时点查询与重建回放显式区分。禁止以今日复权数据冒充历史时点原始行情。
+
+## 日历快照实现（calendar 包，2026-12-08 实测）
+快照来自供应商 TradingDays/TradingSession（US、HK、CN 三个市场，CN 含沪深），记录版本与覆盖区间，测试夹具在 `calendar/testdata`。观测到的事实：HalfTradeDay 不在 TradeDay 列表里，快照合并两者；供应商 TradingSession 不含美股夜盘；A 股连续竞价结束为 14:57，14:57-15:00 集合竞价不在供应商时段内，因此该段报告为 closed，需要权威来源后再处理。半日市仅知日期不知收盘时间，所有时段内时刻返回 unknown；跨午夜时段的交易日归属未提供，返回 unknown；覆盖区间外返回 ErrOutOfCoverage。生产使用前需交叉核对交易所公告。

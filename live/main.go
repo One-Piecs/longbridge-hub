@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/One-Piecs/longbridge-hub/v3/calendar"
 	"github.com/One-Piecs/longbridge-hub/v3/hub"
 	"github.com/One-Piecs/longbridge-hub/v3/owner"
+	"github.com/longbridge/openapi-go"
 	"github.com/longbridge/openapi-go/config"
 	"github.com/longbridge/openapi-go/oauth"
 	"github.com/longbridge/openapi-go/quote"
@@ -14,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"syscall"
 	"time"
 )
@@ -141,3 +144,60 @@ func main() {
 		log.Fatal("HTTP server failed")
 	}
 }
+
+// calendarSnapshot builds a calendar snapshot from the provider's trading
+// days and sessions. Times are the provider's local HHMM values.
+func calendarSnapshot(ctx context.Context, q *quote.QuoteContext, m openapi.Market, zone string, from, to time.Time) (calendar.Snapshot, error) {
+	snap := calendar.Snapshot{Version: "longbridge-openapi-go-v0.31.0@" + time.Now().UTC().Format("2006-01-02"), Market: calendar.Market(m), Zone: zone, From: from.Format("2006-01-02"), To: to.Format("2006-01-02"), TradeDays: []string{}, HalfDays: []string{}}
+	seen := map[string]bool{}
+	half := map[string]bool{}
+	// Query in windows; the API limits the range of one request.
+	for b := from; !b.After(to); b = b.AddDate(0, 0, 28) {
+		end := b.AddDate(0, 0, 27)
+		if end.After(to) {
+			end = to
+		}
+		days, e := q.TradingDays(ctx, m, &b, &end)
+		if e != nil {
+			return snap, e
+		}
+		for _, d := range days.TradeDay {
+			s := d.Format("2006-01-02") // the SDK parsed the provider date; do not shift its zone
+			if !seen[s] {
+				seen[s] = true
+				snap.TradeDays = append(snap.TradeDays, s)
+			}
+		}
+		for _, d := range days.HalfTradeDay {
+			half[d.Format("2006-01-02")] = true
+		}
+	}
+	// Observed 2026-12-08: the provider lists half days only in HalfTradeDay,
+	// not in TradeDay. A half day is still a trading day.
+	for d := range half {
+		snap.HalfDays = append(snap.HalfDays, d)
+		if !seen[d] {
+			snap.TradeDays = append(snap.TradeDays, d)
+		}
+	}
+	sort.Strings(snap.TradeDays)
+	sort.Strings(snap.HalfDays)
+	ss, e := q.TradingSession(ctx)
+	if e != nil {
+		return snap, e
+	}
+	for _, s := range ss {
+		if s == nil || s.Market != m {
+			continue
+		}
+		for _, p := range s.TradeSession {
+			if p == nil {
+				continue
+			}
+			snap.Periods = append(snap.Periods, calendar.PeriodSpec{Begin: clock(p.BegTime), End: clock(p.EndTime), Session: session(quote.TradeSessionType(p.TradeSession))})
+		}
+	}
+	return snap, nil
+}
+
+func clock(hhmm int32) string { return fmt.Sprintf("%02d:%02d", hhmm/100, hhmm%100) }

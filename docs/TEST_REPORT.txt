@@ -35,3 +35,8 @@ Live subscribe smoke (2026-12-08 09:53 +0800, macOS arm64, go1.27.4, openapi-go 
 $ LB_HUB_LIVE=1 LB_CLIENT_ID=<redacted> go test -count=1 -v -run 'LiveSubscribe|LiveSmoke' ./live
 PASS. 700.HK and 600519.SH: Subscribe twice per symbol returned no error (idempotent, which Hub.Reconcile assumes), first push received for 700.HK within 5s, Unsubscribe/Subscribe/Unsubscribe cycle OK. Quote session now reports "unknown". OAuth token reused from the SDK token store without a new authorization.
 Not verified: reconnect after network loss, subscription capacity near the account limit, push for 600519.SH (market pre-open at run time), ACK ambiguity under injected failure.
+
+Phase 4 calendar (2026-12-08, macOS arm64, go1.27.4; V2 Hub stopped during the fetch, restored after)
+live: TestLiveCalendarSnapshot fetched 2026 US (251 days, half 11-27 and 12-24), HK (247, half 02-16, 12-24, 12-31), CN (242). Provider holidays matched independent expectations (US 07-03, 11-26, 12-25; CN 10-01).
+calendar: DST transitions (2026-03-08, 2026-11-01), lunch breaks, holidays, half days, overnight, out-of-coverage and 10 invalid-snapshot cases pass. Mutation check: evaluating in UTC instead of the market zone makes the tests fail.
+Not verified: other years, half-day close times, overnight ownership, CN closing auction, cross-check with exchange notices.
