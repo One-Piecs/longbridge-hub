@@ -60,3 +60,7 @@ rather than automatically activating new data sources.
    promoting local confirmed to provider finality. Maintain unknown coverage
    until supported by evidence. No default change or release until live
    acceptance and the existing cross-repository gates pass.
+
+## SDK v0.33.0
+
+The live module is now pinned to v0.33.0 (released 2026-12-04). The exact checksums and module verification came from the successful SDK upgrade audit workflow 48116374207. The five inspected Go quote source blobs and the protobuf/protocol dependency versions are unchanged from v0.31.0. Offline candle-sdk-audit still reports no native candle subscription/callback/cmd 105 support in the compiled surface. Calendar snapshot version identifiers retain the SDK version used when originally captured; they are provenance, not current dependency versions. No provider call was made.

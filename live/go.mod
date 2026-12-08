@@ -5,7 +5,7 @@ go 1.24.0
 require (
 	github.com/One-Piecs/longbridge-hub/v3 v3.0.0
 	github.com/One-Piecs/longbridge-hub/v3/persist v0.0.0
-	github.com/longbridge/openapi-go v0.31.0
+	github.com/longbridge/openapi-go v0.33.0
 	github.com/longbridge/openapi-protobufs/gen/go v0.7.0
 	github.com/shopspring/decimal v1.3.1
 )
