@@ -2,11 +2,11 @@ package owner
 
 import (
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 )
@@ -42,9 +42,14 @@ func TestAcquireCreatesPrivateDirAndWritesPID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Release()
+	// Windows locks a byte range rather than using POSIX advisory flock. A
+	// second handle cannot read that range while the owner holds the lock.
+	// PID is diagnostic only; verify it after releasing the isolated lock.
+	if err = l.Release(); err != nil {
+		t.Fatal(err)
+	}
 	b, err := os.ReadFile(filepath.Join(dir, "owner.lock"))
-	if err != nil || !strings.HasPrefix(string(b), strconv.Itoa(os.Getpid())) {
+	if err != nil || string(b) != strconv.Itoa(os.Getpid())+"\n" {
 		t.Fatalf("pid file %q %v", b, err)
 	}
 }
@@ -72,7 +77,7 @@ func TestCrossProcessExclusionAndCrashRecovery(t *testing.T) {
 	}
 	defer cmd.Process.Kill()
 	buf := make([]byte, 5)
-	if _, err = out.Read(buf); err != nil || string(buf) != "held\n" {
+	if _, err = io.ReadFull(out, buf); err != nil || string(buf) != "held\n" {
 		t.Fatalf("helper did not acquire: %q %v", buf, err)
 	}
 	if l, err := Acquire(dir); !errors.Is(err, ErrHeld) {
