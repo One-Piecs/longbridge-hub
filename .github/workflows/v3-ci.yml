@@ -1,7 +1,7 @@
 name: V3 development CI
 on:
   push:
-    branches: [v3]
+    branches: [v3, feat/v3-factor-export]
   pull_request:
     branches: [v3]
   workflow_dispatch:
