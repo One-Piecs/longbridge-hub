@@ -15,7 +15,7 @@ import (
 	"github.com/One-Piecs/longbridge-hub/v3/storage"
 )
 
-var minuteRefreshKeys=[]string{"LB_HUB_MINUTE_REFRESH","LB_HUB_MINUTE_SYMBOLS","LB_HUB_MINUTE_CALENDAR_VERSION","LB_HUB_MINUTE_INTERVAL","LB_HUB_MINUTE_BATCHES"}
+var minuteRefreshKeys=[]string{"LB_HUB_MINUTE_REFRESH","LB_HUB_MINUTE_SYMBOLS","LB_HUB_MINUTE_CALENDAR_VERSION","LB_HUB_MINUTE_INTERVAL","LB_HUB_MINUTE_BATCHES","LB_HUB_MINUTE_REPAIR"}
 
 func readMinuteRefresh(env func(string)string,pc persistenceConfig)(historysync.MinuteRunnerConfig,error){
 	var c historysync.MinuteRunnerConfig
@@ -40,6 +40,11 @@ func readMinuteRefresh(env func(string)string,pc persistenceConfig)(historysync.
 		if e!=nil{return c,fmt.Errorf("minute refresh calendar version unavailable")}
 		seen[s]=true
 		c.Targets=append(c.Targets,historysync.MinuteRefreshTarget{Dataset:storage.Dataset{Symbol:s,Period:"1m",Session:"regular",Adjustment:"none",Source:pc.api.Source,Scope:pc.api.Scope,Basis:pc.api.Basis},Calendar:cal})
+	}
+	switch env("LB_HUB_MINUTE_REPAIR"){
+	case "","0":
+	case "1":c.RepairGaps=true
+	default:return c,fmt.Errorf("invalid minute repair opt-in")
 	}
 	c.Interval,c.MaxBatches=interval,batches
 	return c,nil

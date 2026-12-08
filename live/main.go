@@ -190,7 +190,7 @@ func run() error {
 		handler = combineHandlers(handler, history)
 		factorsMounted = history.factors != nil
 		if len(mc.Targets)>0 {
-			refresh,e=historysync.NewMinuteRunner(mc,history.coalescer)
+			refresh,e=historysync.NewMinuteRunnerWithRepair(mc,history.coalescer,store)
 			if e!=nil{return e}
 			refreshCtx,cancelRefresh:=context.WithCancel(ctx)
 			refreshDone:=make(chan struct{})
