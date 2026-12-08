@@ -1,0 +1,62 @@
+# V3 dual-layer candle model and SDK provenance
+
+Decision: prefer source OHLCV snapshots, not quote-derived candles. The
+current production-oriented V3 development path keeps display quotes and
+persistent date-v1 raw history separate. Quote samples are not trades;
+daily extrema and volume cannot reconstruct intraminute extrema. Do not
+mix quote/trade-derived values into raw history, adjusted candles, indicators,
+replay or trading inputs. Fetched history is the reconciliation reference,
+not a verified completeness/finality certificate.
+
+## Source audit (2026-12-09)
+
+- Go SDK v0.31.0 commit 2bb61e3acb6ab0d155736e0dba38847fa2476646:
+  https://github.com/longbridge/openapi-go/blob/2bb61e3acb6ab0d155736e0dba38847fa2476646/quote/context.go
+  exposes OnQuote, OnTrade and history queries, not SubscribeCandlesticks or
+  OnCandlestick. Its core only registers the four ordinary push types.
+- Pinned Go protobuf gen/go v0.7.0 tree fe384da83d207e7daa2dad31ae14e40a3f91cfa8:
+  https://github.com/longbridge/openapi-protobufs/blob/gen/go/v0.7.0/quote/api.proto
+  defines push 101-104, ordinary QUOTE/DEPTH/BROKERS/TRADE subscription
+  types and no PushCandlestick message or command 105.
+- Official Rust SDK source inspected at 0b7973d365f1c2b8655e9c9903ba14331f610b2b:
+  https://github.com/longbridge/openapi/blob/0b7973d365f1c2b8655e9c9903ba14331f610b2b/rust/src/quote/core.rs#L662-L780
+  seeds local candle state using recent historical candles and subscribes to
+  QUOTE and TRADE. Its merge_candlesticks_by_quote/trades and handle_push
+  methods generate local candle callbacks (including confirmation on append).
+  Thus a convenience SDK callback is not evidence of a provider-native
+  snapshot stream or independently authoritative finality.
+- Official documentation also describes a cmd 105 push:
+  https://open.longbridge.com/docs/api/ws-push-candlestick
+  but the documented push envelope alone does not establish the actual
+  subscription command, live entitlement, delivery, reconnect behavior,
+  or equivalence with historical bars. The older binary command list
+  https://open.longbridge.com/docs/socket/biz_command omits it.
+
+These are scoped source observations, not a claim that no server-side
+candlestick service exists. No network subscription or auth was attempted.
+
+## Executable offline audit
+
+    cd live
+    go run . candle-sdk-audit
+
+This command requires no config, credentials, database, SDK construction,
+or network connection at runtime. It reports actual compiled method and
+protobuf surface. CI pins the expected results; SDK changes require review
+rather than automatically activating new data sources.
+
+## Admission gates
+
+1. Continue bounded same-source minute refresh, correction and gap repair.
+2. Quote stays display-only. A full provisional candle requires separately
+   established provenance, a seed boundary, version/epoch handling and an
+   independent display channel; never overwrite date-v1 history.
+3. Before any native adapter, obtain a supported subscription contract and
+   explicit owner consent, then observe actual push frames and compare
+   complete OHLCV with independent history across minute rollover, late
+   corrections, sessions and reconnect. Do not assume cmd 105 is supported
+   by this client. No second SDK owner or unguarded raw protocol bypass.
+4. Compare provisional snapshots with independently fetched history, without
+   promoting local confirmed to provider finality. Maintain unknown coverage
+   until supported by evidence. No default change or release until live
+   acceptance and the existing cross-repository gates pass.

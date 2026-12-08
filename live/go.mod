@@ -6,6 +6,7 @@ require (
 	github.com/One-Piecs/longbridge-hub/v3 v3.0.0
 	github.com/One-Piecs/longbridge-hub/v3/persist v0.0.0
 	github.com/longbridge/openapi-go v0.31.0
+	github.com/longbridge/openapi-protobufs/gen/go v0.7.0
 	github.com/shopspring/decimal v1.3.1
 )
 
@@ -20,7 +21,6 @@ require (
 	github.com/gorilla/websocket v1.5.0 // indirect
 	github.com/jinzhu/copier v0.3.5 // indirect
 	github.com/joho/godotenv v1.4.0 // indirect
-	github.com/longbridge/openapi-protobufs/gen/go v0.7.0 // indirect
 	github.com/longbridge/openapi-protocol/go v0.5.0 // indirect
 	github.com/mattn/go-isatty v0.0.20 // indirect
 	github.com/ncruces/go-strftime v0.1.9 // indirect
