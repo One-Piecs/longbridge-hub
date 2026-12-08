@@ -70,6 +70,7 @@ func NewWithQuota(reader Reader, filler Filler, c Config, quota QuotaReader) (ht
 		return nil, hub.ErrInvalid
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v3/compat/v2/history", compatHistory(reader, c))
 	mux.HandleFunc("GET /v3/snapshot", cursorHandler(reader, c, true))
 	mux.HandleFunc("GET /v3/revisions", cursorHandler(reader, c, false))
 	mux.HandleFunc("GET /v3/revision-stream", revisionStreamHandler(reader, c, time.Second, 20*time.Second, 8, 16))

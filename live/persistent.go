@@ -94,6 +94,7 @@ func openPersistentHistory(dir string, c persistenceConfig, src historysync.Sour
 
 func combineHandlers(realtime, history http.Handler) http.Handler {
 	mux := http.NewServeMux()
+	mux.Handle("/v3/compat/v2/history", history)
 	mux.Handle("/v3/history", history)
 	mux.Handle("/v3/sync", history)
 	mux.Handle("/v3/quota", history)
