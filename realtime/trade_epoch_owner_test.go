@@ -25,6 +25,9 @@ func TestTradeEpochOwnerRevokesOldHandlersAndRejectsStaleCallbacks(t *testing.T)
 	if _,e=o.Begin(in.Dataset,c,cfg,clock(),1);!errors.Is(e,ErrStreamExists){t.Fatal(e)}
 	id,epoch:=a.Identity()
 	h,s,e:=o.Handlers(a,"synthetic-contract-token",clock);if e!=nil{t.Fatal(e)}
+	if _,_,e=o.Handlers(a,"synthetic-contract-token",clock);!errors.Is(e,ErrStreamExists){t.Fatal("duplicate handler factory",e)}
+	var foreign TradeEpochOwner
+	if e=foreign.Disconnect(a);!errors.Is(e,ErrEpoch){t.Fatal("foreign owner",e)}
 	r:=refFixture(func(context.Context,storage.Dataset,storage.Interval,int)(storage.CacheView,error){return storage.CacheView{},nil})
 	now.Store(at+60001)
 	if e=o.LoadSeed(context.Background(),a,r,clock());e!=nil{t.Fatal(e)}

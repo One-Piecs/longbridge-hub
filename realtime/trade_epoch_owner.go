@@ -35,6 +35,7 @@ type TradeEpoch struct {
 	ctx context.Context
 	cancel context.CancelFunc
 	revoked chan struct{}
+	handlersIssued bool // owner lock; one SSE admission slot per epoch
 }
 func(e *TradeEpoch) Identity()(string,uint64){return e.id,e.epoch}
 
@@ -104,9 +105,11 @@ func(o *TradeEpochOwner) Close(){
 func(o *TradeEpochOwner) Handlers(e *TradeEpoch,token string,clock func()time.Time)(http.Handler,http.Handler,error){
 	o.mu.Lock();defer o.mu.Unlock()
 	if !o.owns(e){return nil,nil,ErrEpoch}
+	if e.handlersIssued{return nil,nil,ErrStreamExists}
 	h,err:=NewProvisionalHandler(e.batch,e.id,token,clock)
 	if err!=nil{return nil,nil,err}
 	s,err:=newOwnedProvisionalSSEHandler(e.batch,e.id,token,clock,time.Second,provisionalSSELifetime,provisionalSSEFrames,e.revoked)
 	if err!=nil{return nil,nil,err}
+	e.handlersIssued=true
 	return h,s,nil
 }
