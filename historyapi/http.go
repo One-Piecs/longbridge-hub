@@ -47,13 +47,20 @@ type request struct {
 
 const maxSpan = int64(31 * 24 * time.Hour / time.Millisecond)
 
+// Daily snapshots are cache-only; no expanded provider sync or legacy reads.
+const maxDailySnapshotSpan = int64(730 * 24 * time.Hour / time.Millisecond)
+
 func (q request) dataset(c Config) (storage.Dataset, storage.Interval, error) {
+	return q.datasetWithSpan(c, maxSpan)
+}
+
+func (q request) datasetWithSpan(c Config, span int64) (storage.Dataset, storage.Interval, error) {
 	d := storage.Dataset{Symbol: q.Symbol, Period: q.Period, Session: q.Session, Adjustment: q.Adjustment, Source: c.Source, Scope: c.Scope, Basis: c.Basis}
 	if _, err := d.Key(); err != nil {
 		return d, storage.Interval{}, err
 	}
 	d.Symbol, _ = hub.Normalize(d.Symbol)
-	if q.From < 0 || q.To <= q.From || q.To-q.From > maxSpan {
+	if q.From < 0 || q.To <= q.From || q.To-q.From > span {
 		return d, storage.Interval{}, hub.ErrInvalid
 	}
 	return d, storage.Interval{Start: q.From, End: q.To}, nil

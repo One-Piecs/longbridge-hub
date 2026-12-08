@@ -26,3 +26,7 @@ historical availability guarantee.
 ### Native daily records
 
 The factor endpoint accepts an optional `period=1m|1d` (default 1m). The registry lookup and response must match the requested raw period exactly; no minute-to-daily substitution or fallback. Register a period-specific factor record with the existing import tool and populate the native daily cache through an explicitly authorized history workflow. The daily snapshot/revision endpoints already accept `period=1d`. No automatic history fill or provider call is introduced by factor reads. The synthetic SQLite/HTTP contract exercises daily revision and exact factor digest separately from minute history.
+
+### Longer native daily cache snapshots
+
+Only GET /v3/snapshot with period=1d, session=regular and adjustment=none accepts up to 730 elapsed days. All other history routes, including POST /v3/sync, retain the 31-day bound. Each page is pinned to the same existing storage cursor; no provider I/O or calendar coverage claim. A synthetic multi-page contract inserts a revision between pages and verifies that the pinned response remains unchanged.

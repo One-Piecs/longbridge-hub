@@ -124,7 +124,11 @@ func cursorHandler(reader Reader, c Config, snapshot bool) http.HandlerFunc {
 				return
 			}
 		}
-		d, i, err := (request{Symbol: q.Get("symbol"), Period: q.Get("period"), Session: q.Get("session"), Adjustment: q.Get("adjustment"), From: from, To: to}).dataset(c)
+		span := maxSpan
+		if snapshot && q.Get("period") == "1d" && q.Get("session") == "regular" && q.Get("adjustment") == "none" {
+			span = maxDailySnapshotSpan
+		}
+		d, i, err := (request{Symbol: q.Get("symbol"), Period: q.Get("period"), Session: q.Get("session"), Adjustment: q.Get("adjustment"), From: from, To: to}).datasetWithSpan(c, span)
 		limit := 1000
 		if err == nil && q.Has("limit") {
 			limit, err = strconv.Atoi(q.Get("limit"))
