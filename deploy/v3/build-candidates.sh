@@ -16,7 +16,7 @@ for target in linux/amd64 linux/arm64 darwin/arm64 windows/amd64; do
   os=${target%/*}; arch=${target#*/}
   name="longbridge-hub-v3-$os-$arch"
   if [[ $os == windows ]]; then name+=.exe; fi
-  (cd "$root/live" && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -mod=readonly -trimpath -o "$out/$name" .)
+  (cd "$root/live" && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -buildvcs=true -mod=readonly -trimpath -o "$out/$name" .)
 done
 printf 'channel=alpha-candidate\ncommit=%s\n' "$commit" > "$out/BUILD-INFO"
 go version >> "$out/BUILD-INFO"
