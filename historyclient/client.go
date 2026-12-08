@@ -255,6 +255,24 @@ func clone(o storage.Observation) storage.Observation {
 // failure returns no replacement. Out-of-range revisions advance the cursor
 // but never extend the requested view. Caller serializes checkpoint adoption.
 func (c *Client) Poll(ctx context.Context, prior Checkpoint) (Checkpoint, bool, error) {
+	if err := prior.Validate(); err != nil {
+		return Checkpoint{}, false, err
+	}
+	if len(prior.Bars) > c.maxBars {
+		return Checkpoint{}, false, ErrLimit
+	}
+	d := prior.Dataset
+	q := query(d)
+	q.Set("cursor", prior.Cursor)
+	var p eventPage
+	if e := c.get(ctx, "/v3/revisions", q, &p); e != nil {
+		return Checkpoint{}, false, e
+	}
+	return c.applyPage(prior, p, pageLimit)
+}
+
+// Shared polling and WebSocket validation and immutable application.
+func (c *Client) applyPage(prior Checkpoint, p eventPage, limit int) (Checkpoint, bool, error) {
 	d, e := normalize(prior.Dataset)
 	if e != nil || d != prior.Dataset || !validRange(prior.Interval) || len(prior.Bars) > c.maxBars {
 		return Checkpoint{}, false, hub.ErrInvalid
@@ -273,14 +291,8 @@ func (c *Client) Poll(ctx context.Context, prior Checkpoint) (Checkpoint, bool, 
 		rows[at] = clone(o)
 		prev = at
 	}
-	q := query(d)
-	q.Set("cursor", prior.Cursor)
-	var p eventPage
-	if e = c.get(ctx, "/v3/revisions", q, &p); e != nil {
-		return Checkpoint{}, false, e
-	}
 	next, e := cursor(d, p.Cursor, false)
-	if e != nil || next.DatabaseID != old.DatabaseID || p.Dataset != d || p.Events == nil || len(p.Events) > pageLimit || (p.More && len(p.Events) != pageLimit) {
+	if e != nil || next.DatabaseID != old.DatabaseID || p.Dataset != d || p.Events == nil || len(p.Events) > limit || (p.More && len(p.Events) != limit) {
 		return Checkpoint{}, false, ErrProtocol
 	}
 	id := old.EventID
