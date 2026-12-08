@@ -6,12 +6,14 @@ on:
       - 'deploy/v3/linux/**'
       - '.github/workflows/v3-linux-installer.yml'
       - 'live/go.mod'
+      - 'deploy/v3/build-candidates.sh'
   push:
     branches: [v3, 'feat/v3-isolated-deployment']
     paths:
       - 'deploy/v3/linux/**'
       - '.github/workflows/v3-linux-installer.yml'
       - 'live/go.mod'
+      - 'deploy/v3/build-candidates.sh'
 permissions:
   contents: read
 jobs:
@@ -25,3 +27,7 @@ jobs:
           bash -n deploy/v3/linux/install.sh
           bash -n deploy/v3/linux/test-install.sh
           bash deploy/v3/linux/test-install.sh
+          bash -n deploy/v3/linux/backup-market.sh
+          bash -n deploy/v3/linux/test-backup.sh
+          bash -n deploy/v3/build-candidates.sh
+          bash deploy/v3/linux/test-backup.sh
