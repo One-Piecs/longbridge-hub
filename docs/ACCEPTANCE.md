@@ -12,7 +12,7 @@
 | 5 | P0 | L1、Coverage、Singleflight、优先调度、历史分页/额度/增量 | SOURCE（23c2dd6 三平台/SDK CI 7/7 通过；新增显式版本的只读 audit HTTP 与内置 2026 快照，核心 race×20/vet 通过；最新 CI 待验；官方额度、实时全局调度、完整覆盖权威证据未完成） |
 | 6 | P0 | 逐笔聚合、权威确认、缺口修复与修订通知 | SOURCE（Schema v4 repair queue/runner/read-only diagnostics CI 7/7 通过；真实逐笔接线、自动修复调度、权威确认与持久化通知仍未完成） |
 | 7 | P0 | DB UUID、精确 snapshot cursor、outbox retention、WS resume、V2 兼容 | SOURCE（WS 服务端/消费端 CI 通过；新增显式 cache-v3 V2-shaped date subset，核心测试通过；完整 CI 待验；非 V2 drop-in，自动 retention、多 Dataset WS 未完成） |
-| 8 | P0 | 外置/内嵌 Go Core 统一、OpenBar Chan/Wave/Pine 因果性、数据修正与离线 | SOURCE（928452d WS consumer CI 通过；新增 display-only US/HK raw 1m projection，核心测试通过；保留 OpenBar 前复权默认，独立复权版本/因果因子、实际 Feed adapter 和分析状态接入未完成） |
+| 8 | P0 | 外置/内嵌 Go Core 统一、OpenBar Chan/Wave/Pine 因果性、数据修正与离线 | SOURCE（928452d WS consumer CI 通过；显式兼容 subset CI 通过；新增精确十进制复权投影、版本与 KnownAt 校验，核心 race×20/vet 通过；真实因子来源、持久化、实际 Feed adapter 和分析状态接入未完成） |
 | 9 | P0 | 故障注入、保留预算、备份/恢复、ACL、跨平台实机、许可 | TODO |
 | 10 | P1 | 监控、预加载、自选扫描、管理 Dashboard | TODO |
 | 11 | P2 | Parquet/DuckDB、其他 provider | TODO |
