@@ -67,10 +67,23 @@ A missing manifest means the backup did not complete successfully; do not
 use partial files. This is market.db only, not factors, research archives,
 credentials or a coordinated multi-database backup. SQLite may access
 or create SHM sidecars; no logical source mutation or schema migration.
-No restore or automatic downgrade is implemented. After a verified restore,
-use the documented offline hub-maintain identity rotation before consumers
-reconnect; invalidate old client cursors. Do not restore over an active DB.
-Schema compatibility and full recovery drills are still pending.
+Restore is supported only to a new offline directory, from an exact schema V6
+backup. Older schema backups are retained but not eligible for this restore
+path; no automatic downgrade or upgrade. Run:
+
+```sh
+bash deploy/v3/linux/restore-market.sh --permit-restore "$HOME/v3-market-backup-001" "$HOME/v3-restored-001"
+```
+
+Checks backup permissions, manifest, byte count, SHA-256, absence of sidecars,
+integrity and identity; copies verified data to a new directory and invokes
+the existing Go hub-maintain rotation operation. The destination has a new
+database identity and RESTORED.json only after successful verification.
+The maintenance open may recover abandoned repair claims. Never reuse old
+client cursors. No live directory replacement or service activation.
+A failed restore may leave an incomplete destination; do not use it.
+The backup and original live database are left untouched. Full recovery
+drills and automatic binary/data activation remain pending.
 
 ## Candidate build and upgrade staging (not activation)
 
@@ -103,6 +116,28 @@ metadata is not authenticity evidence. Activation and binary rollback
 remain blocked on exact schema compatibility, verified pre-upgrade backup
 and a tested recovery path. Restoring an older binary after a forward-only
 database migration is unsafe.
+
+## Offline doctor
+
+The live binary now accepts the exact doctor command and exits before
+OAuth or provider initialization. Supply the intended environment through
+a trusted environment manager (do not source arbitrary env files):
+
+```sh
+"$HOME/.local/lib/longbridge-hub-v3/longbridge-hub-v3" doctor
+```
+
+Doctor validates the same persistence configuration as live, requires
+a token of at least 16 characters, and reports only non-secret fields.
+For persistent mode, a missing database is reported as not_created; an
+existing quiescent database is read without migration, with exact schema V6
+and identity checks. It rejects existing SQLite sidecars conservatively.
+Stop all writers first, or use a verified offline copy. It does not lock
+the owner, verify full schema contents or integrity, check OAuth/account
+permissions, or certify readiness. Windows ACLs and path handling are
+not acceptance-tested. The normal live server now reserves 127.0.0.1:44131
+before OAuth, preventing another same-port local live instance from
+opening an upstream session. This is not distributed account exclusion.
 
 ## Before starting
 
@@ -171,6 +206,9 @@ bash deploy/v3/linux/test-install.sh
 
 Run also `bash deploy/v3/linux/test-backup.sh` for a SQLite fixture with WAL,
 and `bash deploy/v3/linux/test-stage.sh` for checksum and metadata guards.
+`bash deploy/v3/linux/test-restore.sh` uses the actual V6 migrations and Go
+identity maintenance; requires Go dependencies. Live module tests cover
+doctor and the local port conflict before OAuth.
 The installer test uses a private temporary HOME, fake Go build and fake systemctl;
 it checks isolation, file permissions, existing-data refusal and the local
 guard. It does not certify a real binary, systemd, OAuth or upstream owner.
