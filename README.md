@@ -21,12 +21,11 @@ curl -H 'Authorization: Bearer local-demo-token' 'http://127.0.0.1:44131/v3/quot
 curl -N -H 'Authorization: Bearer local-demo-token' 'http://127.0.0.1:44131/v3/events?symbol=AAPL.US'
 ```
 
-## 官方 SDK 适配器（未编译、未联调）
-`live/` 为独立模块，依赖官方 SDK v0.31.0，参考该版本源码编写。需要 Go 1.24+（依赖若要求更高版本则升级）及网络下载依赖；本地环境仅有 Go 1.23，且不能访问 GitHub 或 Go 模块代理。不要将这个适配器当作已经可用于生产的实现。
+## 官方 SDK 适配器（已编译，未联调）
+`live/` 为独立模块，依赖官方 SDK v0.31.0，需要 Go 1.24+。已在 go1.27.4 darwin/arm64 编译、vet 并通过 `-race` 单元测试；OAuth 与真实行情未验证。不要将这个适配器当作已经可用于生产的实现。
 
 ```sh
 cd live
-go mod tidy
 go build .
 LB_CLIENT_ID=your_registered_oauth_client_id LB_HUB_TOKEN=your_random_token go run .
 ```
@@ -45,20 +44,21 @@ LB_CLIENT_ID=your_registered_oauth_client_id LB_HUB_TOKEN=your_random_token go r
 
 ## 当前能力与边界
 
-已实现标的规范化、Provider 接口、订阅引用计数、单 Provider 复用、订阅上限、快照内存缓存（推送）、有限队列、旧时间戳过滤、歧义错误隔离和 HTTP/SSE 鉴权。当前未实现可靠自动重连、订阅对账恢复、权限判断、正式 WebSocket 多频道、长历史分页、历史修订、交易日历、实时报价合成 K 线、盘前盘后及夜盘 K 线、请求微批和限流。已另行提供 SQLite 持久化代码（storage/、persist/），尚未与 live/HTTP 接入整合，真实驱动测试待完成。生产模式需要以上功能及真机测试。
+已实现标的规范化、Provider 接口、订阅引用计数、单 Provider 复用、订阅上限、快照内存缓存（推送）、有限队列、旧时间戳过滤、歧义错误隔离和 HTTP/SSE 鉴权。当前未实现可靠自动重连、订阅对账恢复、权限判断、正式 WebSocket 多频道、长历史分页、历史修订、交易日历、实时报价合成 K 线、盘前盘后及夜盘 K 线、请求微批和限流。已另行提供 SQLite 持久化代码（storage/、persist/），尚未与 live/HTTP 接入整合；真实驱动测试已在本地 macOS arm64 通过（见 docs/TEST_REPORT.txt）。生产模式需要以上功能及真机测试。
 
 参见 `docs/DESIGN.md`。
 
 ## SQLite 持久化开发验证（独立模块）
 
-`storage/` 基础模型与 database/sql Store 已通过根模块编译、单元测试和 race。SQLite schema、提交级快照、版本及事件 outbox；`persist/` 注册 modernc.org/sqlite v1.34.5，需联网下载依赖，当前尚未编译或运行其 Go 集成测试。`coverage_ranges` 预留，不声称覆盖完整。
+`storage/` 基础模型与 database/sql Store、`persist/` 的 modernc.org/sqlite v1.34.5 真实驱动集成测试已通过本地 `go test -race`（macOS arm64）。SQLite schema、提交级快照、版本及事件 outbox。`coverage_ranges` 预留，不声称覆盖完整。
 
 ```sh
 cd persist
-go mod tidy
 go test -race ./...
 go run ./cmd/hub-cache-demo -db ./data/demo.db
 ```
+
+一键基线：`bash scripts/verify.sh`（或 `make verify`）。
 
 此演示只写明确标识的合成数据，不要用现有真实行情 DB。`Read(..., commitID, ...)` 用提交版本锁定历史；`Events(afterID, limit)` 用于持久事件游标。当前不提供真正的时间点完整历史、WS 补发或自动同步。
 
@@ -91,4 +91,4 @@ git commit -m "feat(v3): clean-room market data development baseline"
 git push -u origin v3
 ```
 
-脚本只建立全新的本地 clone 与 v3 工作树，不自动推送、不改 main。CI workflow 在 `.github/workflows/v3-ci.yml`，尚未运行；`persist/` 和 `live/` 的 go.sum 待联网 tidy 后提交。
+脚本只建立全新的本地 clone 与 v3 工作树，不自动推送、不改 main。CI workflow 在 `.github/workflows/v3-ci.yml`，尚未在 GitHub 上运行；`persist/` 和 `live/` 的 go.sum 已提交。

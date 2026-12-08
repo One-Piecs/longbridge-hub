@@ -1,17 +1,21 @@
 # Local verification
-Mon Dec  7 18:33:12 UTC 2026
-go version go1.23.2 linux/amd64
-$ go test -race -count=1 ./...
-?   	github.com/One-Piecs/longbridge-hub/v3/cmd/hub-demo	[no test files]
-ok  	github.com/One-Piecs/longbridge-hub/v3/hub	1.015s
-ok  	github.com/One-Piecs/longbridge-hub/v3/storage	1.012s
-$ go vet ./...
-PASS
-$ go build -o /tmp/longbridge-hub-v3-demo ./cmd/hub-demo
-PASS
-$ python scripts/check-schema.py
-PASS: SQLite schema, WAL, rollback, revision retention, outbox, reopen, integrity_check
-$ bash -n scripts/prepare-v3.sh
-PASS
-NOT RUN: persist Go module integration tests (modernc dependency not downloaded); live SDK compilation and real account tests (network DNS failure, Go 1.23 local); GitHub CI; cross-platform runtime; migration script remote execution.
-GitHub create_tree and create_branch: HTTP 403 Resource not accessible by integration. No remote branch/commit created.
+
+Command: `bash scripts/verify.sh` (tidy diff, vet, race tests, builds, schema smoke, diff check for root, persist and live).
+
+- Machine: arm64, macOS 27.2
+- Go: go1.27.4 darwin/arm64
+- modernc.org/sqlite v1.34.5, github.com/longbridge/openapi-go v0.31.0
+- Result: all three modules PASS (`go test -race -count=1`, `go vet`, build, `go mod tidy -diff` clean).
+
+Tests run
+- root: hub (normalize, shared subscription, older quote, ambiguous subscribe, HTTP auth), storage (dataset isolation, observation validation)
+- persist (real modernc driver): revision/outbox, WAL + file mode 0600, newer schema rejected, atomic rollback of a failed batch, idempotent replay and stale observation, invalid input, cancelled context, half-open range and limit, 16 concurrent Puts, pinned snapshot after reopen plus integrity_check
+- live: price/session mapping, History refuses non-regular session without an upstream call
+
+NOT RUN
+- Real Longbridge OAuth, quote or history calls (needs user credentials, explicit opt-in)
+- GitHub Actions on ubuntu, windows and macos
+- Windows and Linux runtime, process crash between commit points, disk full, WAL growth
+- Benchmarks (no performance claim is made)
+
+Rollback test mutation check: removing the conflict error makes `TestPutRollsBackAtomically` fail on the expected error. It does not prove that a removed `tx.Rollback` would be caught.
