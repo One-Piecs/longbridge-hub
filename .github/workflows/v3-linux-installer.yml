@@ -32,6 +32,9 @@ jobs:
           bash deploy/v3/linux/test-install.sh
           bash deploy/v3/linux/test-backup.sh
           bash deploy/v3/linux/test-stage.sh
+          bash deploy/v3/linux/test-switch.sh
+          bash deploy/v3/linux/test-retire.sh
+          bash deploy/v3/linux/test-check-service.sh
   restore:
     runs-on: ubuntu-latest
     timeout-minutes: 15
