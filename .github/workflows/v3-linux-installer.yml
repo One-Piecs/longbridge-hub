@@ -31,3 +31,23 @@ jobs:
           bash -n deploy/v3/linux/test-backup.sh
           bash -n deploy/v3/build-candidates.sh
           bash deploy/v3/linux/test-backup.sh
+  candidates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache: false
+      - name: Build independent V3 candidates
+        run: bash deploy/v3/build-candidates.sh "$RUNNER_TEMP/v3-candidates"
+      - name: Verify candidate manifest
+        working-directory: ${{ runner.temp }}/v3-candidates
+        run: sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: longbridge-hub-v3-alpha-candidates
+          path: ${{ runner.temp }}/v3-candidates/
+          if-no-files-found: error
+          retention-days: 7
