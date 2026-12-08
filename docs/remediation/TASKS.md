@@ -58,7 +58,7 @@
 | H07 | 验收完成 | 跨 epoch revision 已断言（`TestRevisionRestartsAfterEpochChange`）；剩 reliable 序号型行包装 |
 | H08 | 部分 | snapshot watermark 与行级 `finalKnown` 已落地（Stage 2）；seed 与成交切点的成交量证明仍 fail closed |
 | H09 | 部分 | 严格模式已在声明 probed 契约后实跑通过（P11）；默认仍关闭，MDS 侧契约确认待办 |
-| H10 | 部分 | 时区/边界已在 2026-12-05 实测、2026-12-08 复测，本地部署已声明 `probed-2026-12-05`（strictReady=true）；剩：重复页/重叠页保证、半日×隔夜、MDS 契约冻结 |
+| H10 | 部分 | 时区/边界已在 2026-12-05 实测、2026-12-08 复测，本地部署已声明 `probed-2026-12-05`（strictReady=true）；跨页重叠已实测（inclusive 锚点 → 每个接缝恰好 1 行重复，无其它重复、步长 60s、顺序单调）；剩：半日×隔夜、MDS 契约冻结 |
 | H11 | 部分 | 日历形状已实测；**2026-12-06 起美股 23/5**：会话表按 21:00–04:00 + 20:00–21:00 暂停修正，业务日按“≥21:00 归下一交易日”解析；夜盘可选 `quarantine`（默认）/`synthesize`（`LB_HUB_OVERNIGHT_MODE`）；年度完整性、与 MDS 的夜盘覆盖冻结 |
 | H12 | 部分 | 真实供应商额度数值 |
 | H13 | 验收完成 | — |

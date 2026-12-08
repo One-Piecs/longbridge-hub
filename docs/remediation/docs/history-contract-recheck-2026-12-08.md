@@ -63,3 +63,22 @@ LB_HUB_HISTORY_CURSOR_CONTRACT=probed-2026-12-05
 cp ~/.config/longbridge-hub/hub.local.env.bak-contract-<ts> ~/.config/longbridge-hub/hub.local.env
 launchctl kickstart -k gui/$(id -u)/com.longbridge-hub   # 回到 unverified，strict-v1 恢复 503
 ```
+## 6. 跨页重叠复测（H10 剩余项之一，2026-12-08 已做）
+
+前向翻页链（`count=5`，用上一页末行的本地时间作下一页锚点）：
+
+| 页 | 行（ET） |
+| --- | --- |
+| A | 09:30 … 09:34 |
+| B（锚点 = A 末行 09:34） | 09:34 … 09:38 |
+| C（锚点 = B 末行 09:38，`forward=false`） | 09:34 … 09:38 |
+
+结论：
+
+- **每个接缝恰好 1 行重复**（就是被当作锚点的那一行），页内无重复；接缝之外的步长集合 = {60s}（含锚点时为 {0, 60}）。
+- 反向页返回"以锚点结尾的 5 行"，与 `boundary=inclusive` 一致。
+- 顺序单调，C 页与 A/B 页的行完全一致（无身份漂移）。
+
+对采集端的含义：**客户端按 inclusive 语义去重锚点行**即可，不需要额外补偿；这不是供应商 bug，是已声明的契约。
+仍未覆盖：`count=1000` 封顶之后的翻页边界、跨日/跨会话的翻页接缝。
+

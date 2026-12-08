@@ -49,5 +49,11 @@ fi
   echo "=== exit=$?"
 } >>"$log" 2>&1
 
-rm -f "$plist"
-launchctl bootout "gui/$(id -u)/com.longbridge-hub.boundary21" 2>/dev/null || true
+# A probe that could not reach the hub proves nothing about the boundary: keep the job
+# armed so the next boundary is checked instead of silently losing the window.
+if grep -q 'connection refused' "$log" 2>/dev/null; then
+  echo "hub unreachable during the window; job kept armed for the next boundary"
+else
+  rm -f "$plist"
+  launchctl bootout "gui/$(id -u)/com.longbridge-hub.boundary21" 2>/dev/null || true
+fi
