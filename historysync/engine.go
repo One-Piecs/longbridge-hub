@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/One-Piecs/longbridge-hub/v3/hub"
 	"github.com/One-Piecs/longbridge-hub/v3/storage"
@@ -49,13 +50,14 @@ type Engine struct {
 	cfg       Config
 	admission chan struct{}
 	lane      chan struct{}
+	now       func() time.Time
 }
 
 func New(repo Repository, source Source, cfg Config) (*Engine, error) {
 	if repo == nil || source == nil || cfg.PageSize < 1 || cfg.PageSize > 1000 || cfg.MaxPages < 1 || cfg.MaxPages > 1000 || cfg.MaxPending < 1 || cfg.MaxPending > 1024 {
 		return nil, hub.ErrInvalid
 	}
-	return &Engine{repo: repo, source: source, cfg: cfg, admission: make(chan struct{}, cfg.MaxPending), lane: make(chan struct{}, 1)}, nil
+	return &Engine{repo: repo, source: source, cfg: cfg, admission: make(chan struct{}, cfg.MaxPending), lane: make(chan struct{}, 1), now: time.Now}, nil
 }
 
 // Plan reads current coverage; it makes no upstream calls.
@@ -74,15 +76,25 @@ func (e *Engine) Plan(ctx context.Context, d storage.Dataset, want storage.Inter
 }
 
 type Result struct {
-	Pages    int                // successfully committed pages, including evidence-only pages
-	Missing  []storage.Interval // nil on errors other than page-budget exhaustion
-	Complete bool               // current coverage only; not a pinned snapshot or freshness claim
+	Pages          int                // successfully committed pages, including evidence-only pages
+	Missing        []storage.Interval // nil on errors other than page-budget exhaustion
+	Complete       bool               // current coverage only; not a pinned snapshot or freshness claim
+	RefreshPending []storage.Interval // nil unless explicit age policy evaluated
 }
 
 // Fill is synchronous and cancellable. Each accepted page is atomic; earlier
 // pages survive a later failure. A caller retry resumes from durable coverage.
 func (e *Engine) Fill(ctx context.Context, d storage.Dataset, want storage.Interval) (Result, error) {
+	return e.FillWithMaxAge(ctx, d, want, 0)
+}
+
+// FillWithMaxAge optionally reuses recently fetched unknown ranges. It never
+// treats them as verified; zero retains the original strict sync behavior.
+func (e *Engine) FillWithMaxAge(ctx context.Context, d storage.Dataset, want storage.Interval, maxAge time.Duration) (Result, error) {
 	var result Result
+	if maxAge < 0 || maxAge > 24*time.Hour {
+		return result, hub.ErrInvalid
+	}
 	key, err := d.Key()
 	if err != nil {
 		return result, err
@@ -108,17 +120,31 @@ func (e *Engine) Fill(ctx context.Context, d storage.Dataset, want storage.Inter
 	if err = ctx.Err(); err != nil {
 		return result, err
 	}
-	missing, err := e.Plan(ctx, d, want)
+	ranges, err := e.repo.Coverage(ctx, d, want)
+	if err != nil {
+		return result, err
+	}
+	missing, err := storage.RefreshRanges(want, ranges, e.now(), maxAge)
 	if err != nil {
 		return result, err
 	}
 	finish := func(cause error) (Result, error) {
-		remaining, err := e.Plan(ctx, d, want)
+		ranges, err := e.repo.Coverage(ctx, d, want)
+		if err != nil {
+			return result, errors.Join(cause, err)
+		}
+		remaining, err := storage.MissingRanges(want, ranges)
 		if err != nil {
 			return result, errors.Join(cause, err)
 		}
 		result.Missing = remaining
 		result.Complete = len(remaining) == 0
+		if maxAge > 0 {
+			result.RefreshPending, err = storage.RefreshRanges(want, ranges, e.now(), maxAge)
+			if err != nil {
+				return result, errors.Join(cause, err)
+			}
+		}
 		return result, cause
 	}
 	for _, gap := range missing {

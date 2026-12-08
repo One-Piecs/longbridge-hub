@@ -15,6 +15,9 @@ import (
 //go:embed schema.sql
 var schema string
 
+//go:embed migration_2.sql
+var migration2 string
+
 // Open receives a database/sql handle with the pure-Go SQLite driver registered
 // by the caller. Configure per-connection foreign_keys and busy_timeout in DSN.
 // Ownership transfers to Store only on success. Single process owner required.
@@ -39,7 +42,7 @@ func Open(db *sql.DB) (*Store, error) {
 	if e := db.QueryRow("PRAGMA user_version").Scan(&version); e != nil {
 		return nil, e
 	}
-	if version > 1 {
+	if version < 0 || version > 2 {
 		return nil, errors.New("unsupported schema version")
 	}
 	tx, e := db.Begin()
@@ -47,8 +50,13 @@ func Open(db *sql.DB) (*Store, error) {
 		return nil, e
 	}
 	defer tx.Rollback()
-	if _, e = tx.Exec(schema); e != nil {
-		return nil, e
+	if version < 2 {
+		if _, e = tx.Exec(schema); e != nil {
+			return nil, e
+		}
+		if _, e = tx.Exec(migration2); e != nil {
+			return nil, e
+		}
 	}
 	if e = tx.Commit(); e != nil {
 		return nil, e
@@ -75,6 +83,21 @@ func (s *Store) PutHistory(ctx context.Context, d Dataset, in []Observation, cov
 		if o.Bar.OpenAt < coverage.Start || o.Bar.OpenAt >= coverage.End {
 			return 0, hub.ErrInvalid
 		}
+	}
+	// Only an elapsed, nonempty unknown page with a valid receipt clock is
+	// eligible for optional reuse. Never trust a caller-supplied receipt.
+	coverage.FetchedAt = 0
+	if coverage.Status == CoverageUnknown && len(in) > 0 {
+		now := s.now().UnixMilli()
+		oldest := now
+		for _, o := range in {
+			if o.ReceivedAt < coverage.End || o.ReceivedAt > now {
+				oldest = 0
+				break
+			}
+			oldest = min(oldest, o.ReceivedAt)
+		}
+		coverage.FetchedAt = oldest
 	}
 	return s.put(ctx, d, in, &coverage)
 }

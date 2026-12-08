@@ -9,10 +9,11 @@ import (
 // CacheView is the current local view, not a historical coverage snapshot or a
 // freshness claim. NextFrom is a paging hint, not a pinned snapshot cursor.
 type CacheView struct {
-	Bars     []Observation `json:"bars"`
-	Missing  []Interval    `json:"unverified_ranges"`
-	Complete bool          `json:"coverage_complete"`
-	NextFrom *int64        `json:"next_from,omitempty"`
+	Bars     []Observation   `json:"bars"`
+	Missing  []Interval      `json:"unverified_ranges"`
+	Complete bool            `json:"coverage_complete"`
+	Coverage []CoverageRange `json:"coverage_ranges"`
+	NextFrom *int64          `json:"next_from,omitempty"`
 }
 
 // View reads bars and current coverage while excluding writes through this Store.
@@ -36,7 +37,7 @@ func (s *Store) View(ctx context.Context, d Dataset, want Interval, limit int) (
 	if err != nil {
 		return v, err
 	}
-	v = CacheView{Bars: rows, Missing: missing, Complete: len(missing) == 0}
+	v = CacheView{Bars: rows, Missing: missing, Complete: len(missing) == 0, Coverage: ranges}
 	if len(rows) > limit {
 		next := rows[limit].Bar.OpenAt
 		v.NextFrom = &next

@@ -22,3 +22,7 @@ WS 上行 subscribe/unsubscribe/resume/ping；下行 ack/snapshot/event/gap/resy
 
 ## Live 持久化启动（显式启用）
 LB_HUB_PERSIST=1 且 LB_HUB_PERSIST_ALLOWED=1（所有者确认保留许可）启用。必须设置 opaque LB_HUB_DATA_SCOPE、LB_HUB_HISTORY_REQUESTS、LB_HUB_HISTORY_SYMBOLS、LB_HUB_HISTORY_WINDOW、至少16字符 LB_HUB_TOKEN 和 LB_CLIENT_ID。沿用 LB_HUB_DATA 或默认目录；成功建立 QuoteContext 后，在同一 owner.lock 下自动初始化 market.db；无启动历史下载。所有者配置的本地预算按进程生效，重启丢失，非官方额度。固定 source=longbridge、basis=date-v1；账户或权限范围变化时更换 scope，不要混用。GET /v3/history、POST /v3/sync 与已有实时路由共用 loopback listener；GET /v3/kline 在持久化模式下认证后返回 501 use_explicit_sync，防止绕过 guard。未启用时保持原有路由。只写用户显式请求且 provider 接受的历史页，当前 coverage/确认保持 unknown；不自动采集 quote/trade，不自动回源，优先调度与持久化额度账本待开发。Offline hub-cache 使用同一 data/scope/basis，需先停止 live。新增 live+persist 模块集成尚待 CI 和真实授权验证。
+
+
+## 可选近期获取复用（schema v2）
+GET /v3/history 仍绝不回源，新增 coverage_ranges（与请求相交的原始证据区间，可能超出请求边界），各区间可带 fetched_at（UTC ms，未知省略）。POST /v3/sync JSON 新增可选 max_age_seconds 整数 0..86400；默认 0 保留原严格行为，非零允许复用近期非空、已结束但仍 unknown 的获取证据。明确 gap、无 receipt、过期和未来时间不复用；verified 仍按原策略跳过。返回 refresh_pending_ranges：仅执行非零策略并成功计算时为数组，空数组表示当前无待刷新区间，不等于完整；null 表示未评估。unverified_ranges 及 coverage_complete 仍独立按 verified 计算。pages=0 可能是复用近期记录，不表示历史完整；未启用此能力的 Filler 返回 501 refresh_policy_unsupported。例：同一完整日请求增加 "max_age_seconds":600，第一次取得非空页，十分钟内再次请求可为 pages=0、refresh_pending_ranges=[]、coverage_complete=false。v1 既有记录的 fetched_at 默认为 0，首次需显式获取后才有复用资格。GET 无变化、离线 POST 仍拒绝；无自动下载和后台任务。

@@ -20,3 +20,8 @@ instruments、quotes、bar_checkpoints、trading_calendars、trading_sessions、
 
 ## 写入与故障恢复
 SQLite FULL、busy_timeout、foreign_keys、WAL；每连接设置 pragma，批量 500–2000 行为起点；确认柱/修正优先。生产实现单 writer queue、大小/延时阈值、背压、事务重试、WAL checkpoint、磁盘配额、故障诊断。写入失败暴露 durability degraded，暂停依赖持久化确认的事件。备份使用 online backup 或完整关闭后复制，验证 integrity_check；恢复检查 schema 版本、DB identity、snapshot pins。根模块已编译 store，真实 Go SQLite driver 尚待依赖下载与测试。
+
+
+## Fetch receipt 与覆盖完整性分离（schema v2）
+`storage/schema.sql` 是 v1 基线；`migration_2.sql` 在 Store.Open 的同一事务中新增 coverage_ranges.fetched_at（Unix 毫秒、0 表示未知），升级 user_version=2。已有 v1 不删除或重写任何行情、历史版本、事件或覆盖状态；旧记录没有可靠的获取时间，不能推测或回填。新版本打开 v2 不重复迁移；旧版程序拒绝 v2，回退须在停机状态使用迁移前备份。建议升级前停掉 owner，使用 SQLite .backup 备份，勿直接复制活动 WAL 数据库。
+PutHistory 仅对 unknown、非空且整个查询页已经结束、每条 received_at 不晚于本地时钟的页面记录最早接收时间；同一事务提交行情和覆盖/receipt。该字段描述本次查询曾返回数据，不证明每个子区间都有柱，也不证明完整或已确认。空页、gap、未来时间、未结束页不产生 receipt；覆盖区间替换保留左右旧证据，失效/空页清除目标区间的旧 receipt。普通 Put 不更新 receipt。RefreshRanges 基于显式 maxAge（0..24h）仅跳过已验证或近期已获取 unknown 区间；未来 receipt 和恰好过期不复用。MissingRanges 与 coverage_complete 的语义完全不变。没有自动刷新、实时新鲜度保证、永久完整性认证或按历史快照回溯 receipt。

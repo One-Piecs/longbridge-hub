@@ -23,18 +23,22 @@ type Reader interface {
 type Filler interface {
 	Fill(context.Context, storage.Dataset, storage.Interval) (historysync.Result, error)
 }
+type recentFiller interface {
+	FillWithMaxAge(context.Context, storage.Dataset, storage.Interval, time.Duration) (historysync.Result, error)
+}
 
 // Config is owner-selected identity. Clients cannot choose a different scope,
 // provider or basis. A nil Filler makes the server strictly offline.
 type Config struct{ Token, Source, Scope, Basis string }
 
 type request struct {
-	Symbol     string `json:"symbol"`
-	Period     string `json:"period"`
-	Session    string `json:"session"`
-	Adjustment string `json:"adjustment"`
-	From       int64  `json:"from"`
-	To         int64  `json:"to"`
+	Symbol        string `json:"symbol"`
+	Period        string `json:"period"`
+	Session       string `json:"session"`
+	Adjustment    string `json:"adjustment"`
+	From          int64  `json:"from"`
+	To            int64  `json:"to"`
+	MaxAgeSeconds int64  `json:"max_age_seconds,omitempty"`
 }
 
 const maxSpan = int64(31 * 24 * time.Hour / time.Millisecond)
@@ -84,7 +88,7 @@ func New(reader Reader, filler Filler, c Config) (http.Handler, error) {
 		if q.Has("limit") {
 			limit, e3 = strconv.Atoi(q.Get("limit"))
 		}
-		d, i, e := (request{q.Get("symbol"), q.Get("period"), q.Get("session"), q.Get("adjustment"), from, to}).dataset(c)
+		d, i, e := (request{q.Get("symbol"), q.Get("period"), q.Get("session"), q.Get("adjustment"), from, to, 0}).dataset(c)
 		if e1 != nil || e2 != nil || e3 != nil || e != nil || limit < 1 || limit > 1000 {
 			fail(w, 400, "invalid_request")
 			return
@@ -121,13 +125,23 @@ func New(reader Reader, filler Filler, c Config) (http.Handler, error) {
 			return
 		}
 		d, i, e := q.dataset(c)
-		if e != nil {
+		if e != nil || q.MaxAgeSeconds < 0 || q.MaxAgeSeconds > 86400 {
 			fail(w, 400, "invalid_request")
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
-		result, e := filler.Fill(ctx, d, i)
+		var result historysync.Result
+		if q.MaxAgeSeconds > 0 {
+			f, ok := filler.(recentFiller)
+			if !ok {
+				fail(w, 501, "refresh_policy_unsupported")
+				return
+			}
+			result, e = f.FillWithMaxAge(ctx, d, i, time.Duration(q.MaxAgeSeconds)*time.Second)
+		} else {
+			result, e = filler.Fill(ctx, d, i)
+		}
 		status, code := 200, ""
 		var rate *historysync.RateLimitError
 		switch {
@@ -156,12 +170,13 @@ func New(reader Reader, filler Filler, c Config) (http.Handler, error) {
 		}
 		// A partial result never implies that the missing list is known on error.
 		send(w, status, struct {
-			Dataset  storage.Dataset    `json:"dataset"`
-			Pages    int                `json:"pages"`
-			Missing  []storage.Interval `json:"unverified_ranges"`
-			Complete bool               `json:"coverage_complete"`
-			Error    string             `json:"error,omitempty"`
-		}{d, result.Pages, result.Missing, result.Complete && e == nil, code})
+			Dataset        storage.Dataset    `json:"dataset"`
+			Pages          int                `json:"pages"`
+			Missing        []storage.Interval `json:"unverified_ranges"`
+			Complete       bool               `json:"coverage_complete"`
+			Error          string             `json:"error,omitempty"`
+			RefreshPending []storage.Interval `json:"refresh_pending_ranges"`
+		}{d, result.Pages, result.Missing, result.Complete && e == nil, code, result.RefreshPending})
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+c.Token)) != 1 {
