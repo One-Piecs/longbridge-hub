@@ -22,17 +22,39 @@ func (p *provider) historyPageSource(scope, basis string) (*historysync.DateSour
 	return historysync.NewDateSource(p.fetchHistoryDates, scope, basis)
 }
 
+// forwardCapture is an explicit owner-side factory, not a startup hook or HTTP route.
+func (p *provider) forwardCapture(cfg historysync.GuardConfig, ledger historysync.BudgetLedger) (*historysync.ForwardCapture, error) {
+	if p == nil || p.q == nil {
+		return nil, hub.ErrInvalid
+	}
+	return historysync.NewForwardCapture(p.fetchForwardDates, cfg, ledger)
+}
+
+func (p *provider) fetchForwardDates(ctx context.Context, d storage.Dataset, from, to time.Time) ([]storage.Observation, error) {
+	if d.Adjustment != "forward" {
+		return nil, hub.ErrUnsupported
+	}
+	return p.fetchHistoryDatesAdjusted(ctx, d, from, to, quote.AdjustTypeForward)
+}
+
 func (p *provider) fetchHistoryDates(ctx context.Context, d storage.Dataset, from, to time.Time) ([]storage.Observation, error) {
+	if d.Adjustment != "none" {
+		return nil, hub.ErrUnsupported
+	}
+	return p.fetchHistoryDatesAdjusted(ctx, d, from, to, quote.AdjustTypeNo)
+}
+
+func (p *provider) fetchHistoryDatesAdjusted(ctx context.Context, d storage.Dataset, from, to time.Time, adjust quote.AdjustType) ([]storage.Observation, error) {
 	periods := map[string]quote.Period{
 		"1m": quote.PeriodOneMinute, "5m": quote.PeriodFiveMinute,
 		"15m": quote.PeriodFifteenMinute, "30m": quote.PeriodThirtyMinute,
 		"1h": quote.PeriodSixtyMinute, "1d": quote.PeriodDay,
 	}
 	period, ok := periods[d.Period]
-	if !ok || d.Session != "regular" || d.Adjustment != "none" {
+	if !ok || d.Session != "regular" {
 		return nil, hub.ErrUnsupported
 	}
-	rows, err := p.q.HistoryCandlesticksByDate(ctx, d.Symbol, period, quote.AdjustTypeNo, &from, &to, quote.CandlestickRequestTradeSession(0))
+	rows, err := p.q.HistoryCandlesticksByDate(ctx, d.Symbol, period, adjust, &from, &to, quote.CandlestickRequestTradeSession(0))
 	if err != nil {
 		return nil, err
 	}

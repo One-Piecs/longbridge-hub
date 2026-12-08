@@ -33,13 +33,17 @@ func NewDateSource(fetch DateFetch, scope, basis string) (*DateSource, error) {
 }
 
 func (s *DateSource) FetchPage(ctx context.Context, d storage.Dataset, want storage.Interval, limit int) (Page, error) {
+	return s.fetchPage(ctx, d, want, limit, "none", false)
+}
+
+func (s *DateSource) fetchPage(ctx context.Context, d storage.Dataset, want storage.Interval, limit int, adjust string, whole bool) (Page, error) {
 	if _, err := d.Key(); err != nil {
 		return Page{}, err
 	}
 	if _, err := storage.MissingRanges(want, nil); err != nil || limit < 1 || limit > 1000 || want.End > s.now().UnixMilli() {
 		return Page{}, hub.ErrInvalid
 	}
-	if d.Source != "longbridge" || d.Scope != s.scope || d.Basis != s.basis || d.Session != "regular" || d.Adjustment != "none" {
+	if d.Source != "longbridge" || d.Scope != s.scope || d.Basis != s.basis || d.Session != "regular" || d.Adjustment != adjust {
 		return Page{}, hub.ErrUnsupported
 	}
 	var days int
@@ -68,6 +72,9 @@ func (s *DateSource) FetchPage(ctx context.Context, d storage.Dataset, want stor
 	}
 	from := midnight(want.Start)
 	end := min(want.End, from.AddDate(0, 0, days).UnixMilli())
+	if whole && end != want.End {
+		return Page{}, hub.ErrUnsupported
+	}
 	to := midnight(end - 1)
 	if err = ctx.Err(); err != nil {
 		return Page{}, err
