@@ -22,3 +22,5 @@
 
 ## Git 交付方式
 原 repo `One-Piecs/longbridge-hub`，基线 7b47453965067295586955a18c0b030d4fa12be1；远程 `v3` 已创建，保留父提交、MIT。以现有 v3 为基础继续开发，禁止强制推送、修改 main 或原 tags。历史迁移脚本仅供新副本使用，不得覆盖远程 v3。
+
+Phase 8 additional acceptance: exact archived timeline audit and offline plan command implemented, core race x20/vet PASS; real SQLite CLI integration pending CI. Full OpenBar graphical/Pine integration CI not available at latest check; do not mark accepted. No historical signal replay or automatic live feed adoption.
