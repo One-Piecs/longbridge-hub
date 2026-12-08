@@ -9,3 +9,5 @@
 .env
 *.env
 *.log
+/live/live
+/persist/hub-cache-demo
