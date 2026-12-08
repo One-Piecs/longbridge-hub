@@ -103,6 +103,9 @@ func(h *Handoff)LoadSeed(ctx context.Context,r ReferenceReader,epoch uint64,asOf
 	h.mu.Lock()
 	if epoch!=h.stream.epoch{h.mu.Unlock();return ErrEpoch}
 	if r==nil||h.revoked||h.loading||h.seedReady||asOf.UnixMilli()<h.boundary{h.mu.Unlock();return ErrHandoff}
+	// Advance to the read cutoff before releasing the lock. A later
+	// snapshot cannot report a time before the newly admitted seed.
+	if e:=h.stream.Advance(asOf);e!=nil{h.revoked=true;h.mu.Unlock();return e}
 	h.loading=true
 	h.mu.Unlock()
 	v,e:=r.View(ctx,h.ref,h.window,120)

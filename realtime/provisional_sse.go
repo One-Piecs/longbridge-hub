@@ -23,6 +23,9 @@ func NewProvisionalSSEHandler(b *BatchHandoff,id,token string,clock func()time.T
 	return newProvisionalSSEHandler(b,id,token,clock,time.Second,provisionalSSELifetime,provisionalSSEFrames)
 }
 func newProvisionalSSEHandler(b *BatchHandoff,id,token string,clock func()time.Time,interval,lifetime time.Duration,maxFrames int)(http.Handler,error){
+	return newOwnedProvisionalSSEHandler(b,id,token,clock,interval,lifetime,maxFrames,nil)
+}
+func newOwnedProvisionalSSEHandler(b *BatchHandoff,id,token string,clock func()time.Time,interval,lifetime time.Duration,maxFrames int,revoked <-chan struct{})(http.Handler,error){
 	raw,e:=hex.DecodeString(id)
 	if b==nil||e!=nil||len(raw)!=16||hex.EncodeToString(raw)!=id||len(token)<16||clock==nil||interval<=0||lifetime<=0||maxFrames<1||maxFrames>provisionalSSEFrames{return nil,hub.ErrInvalid}
 	slot:=make(chan struct{},1)
@@ -49,7 +52,7 @@ func newProvisionalSSEHandler(b *BatchHandoff,id,token string,clock func()time.T
 			if e=rc.Flush();e!=nil{return}
 			_ = rc.SetWriteDeadline(time.Time{})
 			if v.Status=="revoked"||i==maxFrames{return}
-			select{case <-ctx.Done():return;case <-tick.C:}
+			select{case <-ctx.Done():return;case <-revoked:case <-tick.C:}
 		}
 	}),nil
 }

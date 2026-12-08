@@ -88,6 +88,9 @@ func(b *BatchHandoff)Apply(epoch uint64,p TradeBatch,now time.Time)error{
 	digest:=sha256.Sum256(raw)
 	if old,ok:=b.digests[p.Sequence];ok{
 		if old!=digest{return b.fail("batch_conflict",ErrTradeConflict)}
+		// A duplicate still observes clock progression and revocation.
+		// Never reapply its trades or adopt a replacement receipt.
+		if e=b.h.applyBatch(epoch,nil,now);e!=nil{return b.fail("batch_replay_revoked",e)}
 		b.duplicates++
 		return nil
 	}
