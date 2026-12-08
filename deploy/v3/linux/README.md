@@ -1,0 +1,271 @@
+# V3 Linux first installation (alpha, not a V2 upgrade)
+
+**Do not use the V2 deploy script or replace its executable/service.** This
+installer stages the V3 live module from source, not hub-demo. It does not start
+or enable a service, authorize OAuth, contact the quote provider, or migrate
+data. Go dependency downloads may require network access. Run as the intended
+unprivileged Linux user, with Go supported by live/go.mod and openssl installed.
+
+| Resource | V3 |
+|---|---|
+| Binary | ~/.local/lib/longbridge-hub-v3/longbridge-hub-v3 |
+| Config | ~/.config/longbridge-hub-v3/hub.env (0600) |
+| Data | ~/.longbridge-hub-v3/ (0700) |
+| User service | longbridge-hub-v3.service |
+| HTTP | 127.0.0.1:44131 (fixed by current live implementation) |
+
+Run from the V3 checkout:
+
+```sh
+bash deploy/v3/linux/install.sh
+```
+
+By default any existing V3 destination, including data directory or dangling
+symlink, is rejected. Operators with existing manual V3 data must not delete it
+just to run the installer. Explicit data-directory adoption is described below.
+Existing installed binaries, units and configuration are still never overwritten.
+Custom XDG_CONFIG_HOME is unsupported. Use the standard home layout.
+If a filesystem error interrupts installation, inspect the partial V3 paths;
+do not blindly delete or rerun. The installer assumes a trusted private home
+directory, not concurrent hostile filesystem mutations.
+
+## Adopt an existing manual V3 data directory
+
+Only the fixed ~/.longbridge-hub-v3 path is supported. Stop all owners of the
+account and verify that the data belongs to the intended V3 instance and that
+retention is permitted. Data directory must be owned by the service user,
+mode 0700, non-symlink; market.db must be existing, nonempty, regular, mode
+0600, singly linked. The same checks apply to existing WAL/SHM/owner.lock.
+Do not blindly change permissions or move databases to satisfy the checks.
+
+```sh
+bash deploy/v3/linux/install.sh --adopt-existing-data
+```
+
+The installer holds the same Linux flock as the V3 runtime while installing.
+It neither opens the SQLite database nor modifies its market/WAL contents,
+and does not reuse your old config/token; a missing owner.lock may be created.
+It does not validate schema or data provenance. Persistence remains disabled
+until you explicitly configure it. Existing app/config/unit paths are rejected.
+Verify scope, schema, backup, permissions and account before starting.
+
+## Backup before adoption, migration or upgrade
+
+For an existing local market.db, stop the owner and any other database
+writers; confirm backup retention is permitted. Choose a new private local
+destination under a trusted directory (never a shared/public directory).
+
+```sh
+bash deploy/v3/linux/backup-market.sh --permit-backup "$HOME/v3-market-backup-001"
+```
+
+Requires Python 3 with sqlite3 and flock. Holds the same owner lock; uses
+SQLite Backup API with a read-only source, including committed WAL content.
+Checks recognizable schema shape and user_version 1..6, verifies backup
+integrity, records SHA-256, bytes and schema version in MANIFEST.json.
+A missing manifest means the backup did not complete successfully; do not
+use partial files. This is market.db only, not factors, research archives,
+credentials or a coordinated multi-database backup. SQLite may access
+or create SHM sidecars; no logical source mutation or schema migration.
+Restore is supported only to a new offline directory, from an exact schema V6
+backup. Older schema backups are retained but not eligible for this restore
+path; no automatic downgrade or upgrade. Run:
+
+```sh
+bash deploy/v3/linux/restore-market.sh --permit-restore "$HOME/v3-market-backup-001" "$HOME/v3-restored-001"
+```
+
+Checks backup permissions, manifest, byte count, SHA-256, absence of sidecars,
+integrity and identity; copies verified data to a new directory and invokes
+the existing Go hub-maintain rotation operation. The destination has a new
+database identity and RESTORED.json only after successful verification.
+The maintenance open may recover abandoned repair claims. Never reuse old
+client cursors. No live directory replacement or service activation.
+A failed restore may leave an incomplete destination; do not use it.
+The backup and original live database are left untouched. Full recovery
+drills and automatic binary/data activation remain pending.
+
+## Candidate build and upgrade staging (not activation)
+
+From a clean V3 source checkout on a trusted build machine:
+
+```sh
+bash deploy/v3/build-candidates.sh /absolute/new-candidate-directory
+```
+
+Builds CGO-disabled Linux amd64/arm64, macOS arm64 and Windows amd64
+live-module binaries with V3-only names, BUILD-INFO and SHA256SUMS.
+The Linux CI candidate job uploads unsigned, short-lived artifacts; it
+does not publish a GitHub Release. Cross compilation is not target-host
+acceptance. Verify provenance and obtain the expected SHA-256 through a
+trusted channel. Checksums alone are not signatures.
+
+On Linux, stage the matching candidate using its independently verified
+digest:
+
+```sh
+bash deploy/v3/linux/stage-upgrade.sh --sha256 <trusted-64-hex-digest> /path/to/candidate
+```
+
+Requires Go to inspect embedded metadata without executing the candidate.
+The script copies and validates the digest, live module path, target
+architecture and CGO setting; it keeps a non-executable digest-named
+file beside the current binary. It does not replace the running executable,
+start/stop services, alter configuration or open a database. Embedded
+metadata is not authenticity evidence. Offline activation is limited to binaries which both explicitly report schema
+V6 via the new schema-version command. The installed binary and the candidate
+must be trusted; the command executes them without provider credentials.
+Older builds without this command cannot use this switch path. Cross-schema
+migration and rollback remain prohibited.
+
+Stop the service and all other owners explicitly. For a clean installation
+without market.db:
+
+```sh
+bash deploy/v3/linux/switch-binary.sh --sha256 <trusted-digest>
+```
+
+If market.db exists, confirm backup retention rights and supply a fresh
+private local backup directory:
+
+```sh
+bash deploy/v3/linux/switch-binary.sh --sha256 <trusted-digest> --backup "$HOME/v3-pre-switch-001"
+```
+
+Requires the standard installed unit/config, no local drop-ins or data path
+overrides, clean offline database without sidecars, schema V6 and valid
+identity. Takes a backup and checks the database bytes have not changed
+before acquiring the owner lock for the switch. Retains the previous binary
+as a digest-named non-executable candidate and atomically renames the new
+binary into place. No auto start, no configuration or database migration.
+Reusing the previous digest performs a same-schema binary rollback; if the
+database exists, use a new backup directory for each switch. This cannot
+undo changes to market data or other databases. Exact schema numbers are
+necessary, not sufficient, for semantic compatibility; trust the release
+and verify actual client/analysis compatibility before activation.
+Do not run competing manual/systemd starts during maintenance.
+
+## Offline doctor
+
+The live binary now accepts the exact doctor command and exits before
+OAuth or provider initialization. Supply the intended environment through
+a trusted environment manager (do not source arbitrary env files):
+
+```sh
+"$HOME/.local/lib/longbridge-hub-v3/longbridge-hub-v3" doctor
+```
+
+Doctor validates the same persistence configuration as live, requires
+a token of at least 16 characters, and reports only non-secret fields.
+For persistent mode, a missing database is reported as not_created; an
+existing quiescent database is read without migration, with exact schema V6
+and identity checks. It rejects existing SQLite sidecars conservatively.
+Stop all writers first, or use a verified offline copy. It does not lock
+the owner, verify full schema contents or integrity, check OAuth/account
+permissions, or certify readiness. Windows ACLs and path handling are
+not acceptance-tested. The normal live server now reserves 127.0.0.1:44131
+before OAuth, preventing another same-port local live instance from
+opening an upstream session. This is not distributed account exclusion.
+
+## Before starting
+
+1. Check every host and user for other live owners of this Longbridge account.
+   Stop them explicitly, including manually launched processes. Do not run
+   V2 and V3 concurrently against the same account. The startup guard only
+   checks the default local V2 user systemd unit; it is not a distributed
+   account lock and cannot prevent a V2 launch after the check.
+2. Edit the V3 hub.env as the service user. Supply the registered OAuth
+   LB_CLIENT_ID, retain the generated private LB_HUB_TOKEN, and do not
+   override LB_HUB_DATA. Do not copy V2's token or arbitrary V2 variables.
+   OAuth SDK cache location/credential behavior is not isolated by this
+   installer; verify the account and client ID. Initial interactive OAuth
+   must be completed using the SDK-supported flow as the intended user.
+3. Persistence is disabled initially. Only after confirming the actual data
+   license permits retention, set LB_HUB_PERSIST=1 and
+   LB_HUB_PERSIST_ALLOWED=1. Set the documented scope and explicit local
+   history budgets from the V3 README/API specification. Do not treat local
+   budgets as official provider quotas.
+4. Check that port 44131 is unused and that the systemd user manager is
+   reachable. V3 should not be exposed via a public reverse proxy.
+
+```sh
+systemctl --user daemon-reload
+# Explicit operator-controlled cutover (if V2 is running under its default unit):
+systemctl --user stop longbridge-hub.service
+systemctl --user start longbridge-hub-v3.service
+journalctl --user -u longbridge-hub-v3.service -n 50 --no-pager
+curl --fail --max-time 3 http://127.0.0.1:44131/health
+```
+
+The default V2 unit must be inactive or failed; if systemctl cannot report
+its state the guard refuses startup. Missing-unit behavior must be verified
+on the target system. There is no automatic restart or enable (no Install
+section). Do not weaken the guard to bypass an unexplained failure.
+A successful /health is process liveness only. Validate authenticated
+/v3/status and a separately authorized limited provider smoke test before
+adopting this endpoint in OpenBar. Never print credentials in logs or shell
+history. Data quality, permissions and finality remain independent gates.
+
+## Local service check and retirement
+
+```sh
+bash deploy/v3/linux/check-service.sh
+```
+
+Reads only the local V3 /health and authenticated /v3/status endpoints.
+The token is read from the private configuration without shell evaluation
+or command-line exposure. Reports process liveness and subscription state
+only. A reconcile-required or closed status is nonzero; no provider calls
+or data-readiness certification. The check does not start/stop any service.
+
+For service retirement, first explicitly stop V3 and other owners:
+
+```sh
+systemctl --user stop longbridge-hub-v3.service
+bash deploy/v3/linux/retire-service.sh --keep-data
+```
+
+Preserves the unit as longbridge-hub-v3.service.retired, acquires the owner
+lock, reloads the user manager, and retains binaries, configuration,
+credentials, and all data. Does not touch V2. This is service
+decommissioning, not complete package deletion. If daemon reload fails,
+reconcile the manager before starting another owner. No automatic reinstall
+or reactivation. Manual/remote owners, custom units and other users remain
+an operator responsibility.
+
+## Operator rollback to the existing V2 service
+
+Stop V3, verify it and any manual V3 processes have exited and no longer
+own the account connection. Then restore the prior V2 service if that was
+the previous owner. Restore the client endpoint explicitly; do not mix
+datasets or assume that V3 databases are readable by V2.
+
+```sh
+systemctl --user stop longbridge-hub-v3.service
+systemctl --user is-active longbridge-hub-v3.service
+# Expected: inactive (nonzero exit). Check manually before proceeding.
+systemctl --user start longbridge-hub.service
+```
+
+No database removal, schema downgrade, OAuth cache deletion or V2
+configuration modification. Keep V3 data private and retained only as
+permitted. This is an owner/service rollback, not a tested database rollback.
+
+## Offline installer test
+
+```sh
+bash -n deploy/v3/linux/install.sh
+bash -n deploy/v3/linux/test-install.sh
+bash deploy/v3/linux/test-install.sh
+```
+
+Run also `bash deploy/v3/linux/test-backup.sh` for a SQLite fixture with WAL,
+and `bash deploy/v3/linux/test-stage.sh` for checksum and metadata guards.
+`bash deploy/v3/linux/test-restore.sh` uses the actual V6 migrations and Go
+identity maintenance; requires Go dependencies. Live module tests cover
+doctor and the local port conflict before OAuth.
+The installer test uses a private temporary HOME, fake Go build and fake systemctl;
+it checks isolation, file permissions, existing-data refusal and the local
+guard. It does not certify a real binary, systemd, OAuth or upstream owner.
+Real Linux amd64/arm64, macOS and Windows installation/upgrade/recovery
+acceptance is still pending. No release promotion or default-feed change.

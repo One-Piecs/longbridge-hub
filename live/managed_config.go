@@ -1,0 +1,104 @@
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+)
+
+var managedKeys = []string{
+	"LB_CLIENT_ID", "LB_HUB_TOKEN", "LB_HUB_DATA", "LB_HUB_PERSIST",
+	"LB_HUB_PERSIST_ALLOWED", "LB_HUB_DATA_SCOPE", "LB_HUB_HISTORY_REQUESTS",
+	"LB_HUB_HISTORY_SYMBOLS", "LB_HUB_HISTORY_WINDOW",
+}
+
+// The managed file is deliberately not a shell or general dotenv file.
+func readManagedConfig(r io.Reader) (map[string]string, error) {
+	allowed := make(map[string]bool)
+	for _, k := range managedKeys {
+		allowed[k] = true
+	}
+	values := make(map[string]string)
+	s := bufio.NewScanner(io.LimitReader(r, 16385))
+	s.Buffer(make([]byte, 1024), 4096)
+	total := 0
+	for s.Scan() {
+		line := s.Text()
+		total += len(line) + 1
+		if total > 16384 {
+			return nil, fmt.Errorf("managed config too large")
+		}
+		if strings.TrimSpace(line) == "" || strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok || !allowed[k] {
+			return nil, fmt.Errorf("unknown or malformed managed config key")
+		}
+		if _, ok := values[k]; ok {
+			return nil, fmt.Errorf("duplicate managed config key")
+		}
+		if strings.ContainsAny(v, "\x00\r\n") || strings.TrimSpace(v) != v {
+			return nil, fmt.Errorf("invalid managed config value")
+		}
+		values[k] = v
+	}
+	if err := s.Err(); err != nil {
+		return nil, fmt.Errorf("cannot parse managed config")
+	}
+	if !filepath.IsAbs(values["LB_HUB_DATA"]) {
+		return nil, fmt.Errorf("managed data path must be absolute")
+	}
+	if len(values["LB_HUB_TOKEN"]) < 16 || values["LB_CLIENT_ID"] == "" {
+		return nil, fmt.Errorf("require managed token and client ID")
+	}
+	if _, err := readPersistenceConfig(func(k string) string { return values[k] }, values["LB_HUB_TOKEN"]); err != nil {
+		return nil, err
+	}
+	return values, nil
+}
+
+func loadManagedConfig(path string) (map[string]string, error) {
+	if !filepath.IsAbs(path) {
+		return nil, fmt.Errorf("managed config path must be absolute")
+	}
+	st, err := os.Lstat(path)
+	if err != nil || !st.Mode().IsRegular() || st.Size() > 16384 {
+		return nil, fmt.Errorf("require regular bounded managed config file")
+	}
+	if runtime.GOOS != "windows" && st.Mode().Perm()&0077 != 0 {
+		return nil, fmt.Errorf("managed config permissions are not private")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("cannot open managed config")
+	}
+	defer f.Close()
+	return readManagedConfig(f)
+}
+
+func runManaged(path string, diagnostic bool, out io.Writer) error {
+	values, err := loadManagedConfig(path)
+	if err != nil {
+		return err
+	}
+	if diagnostic {
+		return doctor(func(k string) string { return values[k] }, out)
+	}
+	// Managed keys absent from the file cannot be inherited accidentally.
+	for _, k := range managedKeys {
+		if v, ok := values[k]; ok {
+			err = os.Setenv(k, v)
+		} else {
+			err = os.Unsetenv(k)
+		}
+		if err != nil {
+			return fmt.Errorf("cannot apply managed configuration")
+		}
+	}
+	return run()
+}

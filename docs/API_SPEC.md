@@ -65,3 +65,32 @@ GET /v3/revision-ws accepts the same identity/query fields and optional e1 curso
 
 ## Explicit V2-shaped cache history subset
 GET /v3/compat/v2/history requires Bearer and explicit contract=cache-v3, mode=date, adjust=none, session=intraday (maps only to regular), symbol, period, start/end exchange-local inclusive YYYY-MM-DD; optional count 1..1000 (default 1000). Supported periods 1m/5m/15m/30m/1h/1d; fixed longbridge/date-v1 server identity. Date boundaries use exchange-local midnight and AddDate, including DST; max actual range 31*24h. No implicit latest/offset, forward adjustment, all sessions, fallback, or upstream fetch. Unsupported combinations 501 compat_unsupported, invalid input 400, truncated cache view 422 compat_truncated, unrepresentable legacy candle 422 compat_unrepresentable. Response carries full dataset, interval, coverage_complete/unverified_ranges, V2-shaped candles with Unix seconds, numeric decimal prices and exact observation sidecar with string revision/commit IDs. No assumed volume units or turnover, session label Unknown; explicit UNKNOWN/PROVISIONAL/CONFIRMED maps only persisted nullable finality. metadata.verified=false is not authority. Consumers must explicitly accept unverified cache data. This is not a drop-in /v1/kline or /v1/kline/history implementation. Both persistent live and offline expose route.
+
+
+## Live alpha capability negotiation (deployment contract v1)
+
+Authenticated GET /v3/capabilities on the live executable only; same Bearer
+header as other V3 routes. No provider query, no history fetch, no token in
+response. Non-GET returns 405 after authentication. Response contract
+lbh.capabilities.v1, api_major=3, channel=alpha, mode=live.
+persistence and routes reflect the handler actually mounted at startup.
+Without persistence, schema_version=0, history_basis and revision_protocol
+are empty, routes quote/quote_sse/provider_kline. With persistence,
+schema_version=6, history_basis=date-v1, revision_protocol=lbh.revisions.v1,
+routes quote/quote_sse/cache_history/explicit_sync/pinned_snapshot/
+revision_poll/revision_sse/revision_ws/cache_v3_date. Route names are
+capability identifiers, not literal URL paths. The persistent provider
+kline bypass remains disabled. v2_drop_in, provider_permissions_verified,
+coverage_certified, confirmed_bars_certified, production_ready and
+automatic_fallback are false. These are conservative guarantees, not
+account entitlement checks or a dynamic readiness probe.
+
+OpenBar must explicitly select V3 and authenticate this endpoint before
+using the new contract. Missing endpoint, unknown contract/major or absent
+required route means incompatible/unavailable; no implicit V2 fallback,
+adjustment substitution or automatic owner creation. Retain existing
+OpenBar defaults until actual integration acceptance. For a pinned raw
+dataset, require persistence, date-v1 and the relevant snapshot/revision
+capabilities; inspect data identity and quality separately. Legacy V3 alpha,
+hub-demo and offline hub-cache do not advertise this live contract.
+No changes to OpenBar code in this deployment batch.
