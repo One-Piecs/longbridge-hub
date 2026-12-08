@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS event_outbox (
     event_type TEXT NOT NULL,
     payload TEXT NOT NULL
 );
--- Reserved for future VERIFIED coverage evidence; never infer from counts.
+-- Current explicit coverage evidence; never infer from counts.
 CREATE TABLE IF NOT EXISTS coverage_ranges (
     dataset_id INTEGER NOT NULL REFERENCES datasets(id),
     start_at INTEGER NOT NULL,

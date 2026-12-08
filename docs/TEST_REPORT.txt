@@ -40,3 +40,7 @@ Phase 4 calendar (2026-12-08, macOS arm64, go1.27.4; V2 Hub stopped during the f
 live: TestLiveCalendarSnapshot fetched 2026 US (251 days, half 11-27 and 12-24), HK (247, half 02-16, 12-24, 12-31), CN (242). Provider holidays matched independent expectations (US 07-03, 11-26, 12-25; CN 10-01).
 calendar: DST transitions (2026-03-08, 2026-11-01), lunch breaks, holidays, half days, overnight, out-of-coverage and 10 invalid-snapshot cases pass. Mutation check: evaluating in UTC instead of the market zone makes the tests fail.
 Not verified: other years, half-day close times, overnight ownership, CN closing auction, cross-check with exchange notices.
+
+Phase 5 coverage baseline (2026-12-08, Linux amd64, Go 1.23.2, connector-assisted)
+Local tests: go test -race -count=1 ./storage; go vet ./storage — PASS. Ran on extracted development baseline with matching upstream storage/sqlite.go, storage/model.go, storage/schema.sql and hub/model.go blob hashes, plus new coverage source/tests. Root baseline go test -race -count=1 ./... and go vet ./... also passed on that partial checkout, not the latest full branch.
+Added real-driver tests for ordinary Put not proving coverage, coverage invalidation/repair/reopen, dataset scope isolation, atomic rollback and interval boundaries. Not run locally: Go SQLite driver tests (external dependency DNS unavailable), latest full branch, live tests. CI verification required. No performance claims.

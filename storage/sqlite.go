@@ -60,11 +60,31 @@ func (s *Store) Close() error { return s.db.Close() }
 // Put atomically writes current bars, immutable versions and event outbox.
 // commit IDs are a precise snapshot cursor; wall-clock times are diagnostic.
 func (s *Store) Put(ctx context.Context, d Dataset, in []Observation) (int64, error) {
+	return s.put(ctx, d, in, nil)
+}
+
+// PutHistory atomically commits bars and explicit coverage evidence. Callers
+// must validate the provider response and calendar before claiming verified;
+// partial pages, request failures and inferred min/max ranges are not evidence.
+// A zero commit ID means no bar changed, even if coverage changed.
+func (s *Store) PutHistory(ctx context.Context, d Dataset, in []Observation, coverage CoverageRange) (int64, error) {
+	if !coverage.valid() {
+		return 0, hub.ErrInvalid
+	}
+	for _, o := range in {
+		if o.Bar.OpenAt < coverage.Start || o.Bar.OpenAt >= coverage.End {
+			return 0, hub.ErrInvalid
+		}
+	}
+	return s.put(ctx, d, in, &coverage)
+}
+
+func (s *Store) put(ctx context.Context, d Dataset, in []Observation, coverage *CoverageRange) (int64, error) {
 	key, e := d.Key()
 	if e != nil {
 		return 0, e
 	}
-	if len(in) == 0 || len(in) > 2000 {
+	if (len(in) == 0 && coverage == nil) || len(in) > 2000 {
 		return 0, hub.ErrInvalid
 	}
 	for _, o := range in {
@@ -132,6 +152,11 @@ func (s *Store) Put(ctx context.Context, d Dataset, in []Observation) (int64, er
 			return 0, e
 		}
 		if _, e = tx.ExecContext(ctx, "INSERT INTO event_outbox(dataset_id,commit_id,event_type,payload) VALUES(?,?,?,?)", id, commit, typ, string(raw)); e != nil {
+			return 0, e
+		}
+	}
+	if coverage != nil {
+		if e = replaceCoverage(ctx, tx, id, *coverage); e != nil {
 			return 0, e
 		}
 	}
