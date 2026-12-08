@@ -1,0 +1,33 @@
+name: V3 SDK upgrade audit
+on:
+  push:
+    branches: [feat/v3-unified-deployment]
+    paths: ['.github/workflows/v3-sdk-upgrade-audit.yml']
+permissions:
+  contents: read
+jobs:
+  sdk-upgrade:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: live
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache: false
+      - name: Resolve exact stable dependency with normal checksum verification
+        run: |
+          set -euo pipefail
+          export GOSUMDB=sum.golang.org
+          export GOPROXY=https://proxy.golang.org
+          export GONOSUMDB=
+          export GOPRIVATE=
+          go get github.com/longbridge/openapi-go@v0.33.0
+          go mod tidy
+          go mod verify
+          git diff -- go.mod go.sum
+      - run: go test -race -count=1 ./...
+      - run: go vet ./...
+      - run: go run . candle-sdk-audit
