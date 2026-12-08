@@ -201,35 +201,45 @@ func cursorHandler(reader Reader, c Config, snapshot bool) http.HandlerFunc {
 			failed(e)
 			return
 		}
-		if !cursorMatches(d, v.Cursor) || len(v.Events) > limit || (v.More && len(v.Events) != limit) || (after != nil && v.Cursor.DatabaseID != after.DatabaseID) {
-			failed(nil)
+		page, e := checkedEventPage(d, after, limit, v)
+		if e != nil {
+			failed(e)
 			return
 		}
-		prev := int64(0)
-		if after != nil {
-			prev = after.EventID
-		}
-		key, _ := d.Key()
-		events := make([]wireEvent, 0, len(v.Events))
-		for _, ev := range v.Events {
-			k, e := ev.Dataset.Key()
-			o := ev.Observation
-			if e != nil || k != key || ev.ID <= prev || (ev.Type != "bar.observed" && ev.Type != "bar.revised") || o.Revision <= 0 || o.CommitID <= 0 || o.Validate() != nil {
-				failed(nil)
-				return
-			}
-			prev = ev.ID
-			events = append(events, wireEvent{strconv.FormatInt(ev.ID, 10), ev.Type, wireBar(o)})
-		}
-		if v.Cursor.EventID != prev {
-			failed(nil)
-			return
-		}
-		send(w, 200, struct {
-			Dataset storage.Dataset `json:"dataset"`
-			Cursor  string          `json:"cursor"`
-			Events  []wireEvent     `json:"events"`
-			More    bool            `json:"more"`
-		}{d, eventToken(v.Cursor), events, v.More})
+		send(w, 200, page)
 	}
+}
+
+// Shared validation for polling and bounded revision streaming.
+type wireEventPage struct {
+	Dataset storage.Dataset `json:"dataset"`
+	Cursor  string          `json:"cursor"`
+	Events  []wireEvent     `json:"events"`
+	More    bool            `json:"more"`
+}
+
+func checkedEventPage(d storage.Dataset, after *storage.EventCursor, limit int, v storage.EventPage) (wireEventPage, error) {
+	var out wireEventPage
+	if !cursorMatches(d, v.Cursor) || len(v.Events) > limit || (v.More && len(v.Events) != limit) || (after != nil && v.Cursor.DatabaseID != after.DatabaseID) {
+		return out, hub.ErrInvalid
+	}
+	prev := int64(0)
+	if after != nil {
+		prev = after.EventID
+	}
+	key, _ := d.Key()
+	events := make([]wireEvent, 0, len(v.Events))
+	for _, ev := range v.Events {
+		k, e := ev.Dataset.Key()
+		o := ev.Observation
+		if e != nil || k != key || ev.ID <= prev || (ev.Type != "bar.observed" && ev.Type != "bar.revised") || o.Revision <= 0 || o.CommitID <= 0 || o.Validate() != nil {
+			return out, hub.ErrInvalid
+		}
+		prev = ev.ID
+		events = append(events, wireEvent{strconv.FormatInt(ev.ID, 10), ev.Type, wireBar(o)})
+	}
+	if v.Cursor.EventID != prev {
+		return out, hub.ErrInvalid
+	}
+	return wireEventPage{d, eventToken(v.Cursor), events, v.More}, nil
 }
