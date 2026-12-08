@@ -19,3 +19,10 @@ NOT RUN
 - Benchmarks (no performance claim is made)
 
 Rollback test mutation check: removing the conflict error makes `TestPutRollsBackAtomically` fail on the expected error. It does not prove that a removed `tx.Rollback` would be caught.
+
+Live smoke (2026-12-08 09:46 +0800, user-run, macOS arm64, go1.27.4, openapi-go v0.31.0)
+$ LB_HUB_LIVE=1 LB_CLIENT_ID=<redacted> go test -count=1 -v -run LiveSmoke ./live
+PASS (2.9s). OAuth first authorization, quote and 5 daily bars for AAPL.US, 700.HK, 600519.SH.
+Observed: AAPL.US event_at 2026-12-07 21:00:01 UTC (16:00 ET close), 700.HK 2026-12-08 01:46:43 UTC.
+Finding fixed in the same change: Quotes() hard-coded session=regular; SecurityQuote has no session, so it now returns "unknown".
+Still unverified: token refresh, entitlement/permission profile, push subscription, extended sessions, sample checksums, data license review.

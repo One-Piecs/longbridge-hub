@@ -35,6 +35,14 @@ func TestSessionMapsUnknownExplicitly(t *testing.T) {
 	}
 }
 
+func TestQuoteFromDoesNotGuessSession(t *testing.T) {
+	last := decimal.RequireFromString("349.46")
+	got := quoteFrom(&quote.SecurityQuote{Symbol: "AAPL.US", LastDone: &last, Timestamp: 1796677201}, 5)
+	if got.Session != "unknown" || got.Quality != "unknown" || got.Last != "349.46" || got.PrevClose != "" || got.EventAt != 1796677201000 || got.ReceivedAt != 5 {
+		t.Fatalf("%+v", got)
+	}
+}
+
 func TestHistoryRefusesNonRegularSessionWithoutUpstreamCall(t *testing.T) {
 	p := &provider{} // nil QuoteContext: any upstream call would panic
 	_, e := p.History(context.Background(), hub.Query{Symbol: "AAPL.US", Period: "1m", Adjustment: "none", Session: "all", Count: 10})

@@ -45,6 +45,11 @@ func (p *provider) Unsubscribe(c context.Context, s string) error {
 	return p.q.Unsubscribe(c, false, []string{s}, []quote.SubType{quote.SubTypeQuote})
 }
 func (p *provider) Close() error { return p.q.Close() }
+// quoteFrom converts a pulled quote. SecurityQuote carries no trade session,
+// so Session stays "unknown" instead of being guessed.
+func quoteFrom(q *quote.SecurityQuote, receivedAt int64) hub.Quote {
+	return hub.Quote{Symbol: q.Symbol, Last: price(q.LastDone), PrevClose: price(q.PrevClose), EventAt: q.Timestamp * 1000, ReceivedAt: receivedAt, Source: "longbridge", Quality: "unknown", Session: "unknown"}
+}
 func (p *provider) Quotes(c context.Context, ss []string) ([]hub.Quote, error) {
 	qs, e := p.q.Quote(c, ss)
 	if e != nil {
@@ -53,7 +58,7 @@ func (p *provider) Quotes(c context.Context, ss []string) ([]hub.Quote, error) {
 	out := []hub.Quote{}
 	for _, q := range qs {
 		if q != nil {
-			out = append(out, hub.Quote{Symbol: q.Symbol, Last: price(q.LastDone), PrevClose: price(q.PrevClose), EventAt: q.Timestamp * 1000, ReceivedAt: time.Now().UnixMilli(), Source: "longbridge", Quality: "unknown", Session: "regular"})
+			out = append(out, quoteFrom(q, time.Now().UnixMilli()))
 		}
 	}
 	return out, nil

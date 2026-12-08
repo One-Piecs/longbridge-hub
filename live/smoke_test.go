@@ -46,8 +46,8 @@ func TestLiveSmoke(t *testing.T) {
 	}
 	for _, v := range got {
 		t.Logf("quote %s last=%q prev_close=%q event_at=%d session=%s quality=%s", v.Symbol, v.Last, v.PrevClose, v.EventAt, v.Session, v.Quality)
-		if v.Quality != "unknown" {
-			t.Errorf("%s: quality %q claimed without an entitlement check", v.Symbol, v.Quality)
+		if v.Quality != "unknown" || v.Session != "unknown" {
+			t.Errorf("%s: quality %q session %q claimed without upstream evidence", v.Symbol, v.Quality, v.Session)
 		}
 	}
 	if len(got) == 0 {
