@@ -71,8 +71,7 @@ jobs:
         run: bash deploy/v3/build-candidates.sh "$RUNNER_TEMP/v3-candidates"
       - name: Verify candidate manifest
         run: |
-          cd "$RUNNER_TEMP/v3-candidates"
-          sha256sum -c SHA256SUMS
+          python3 deploy/v3/verify-candidates.py "$RUNNER_TEMP/v3-candidates" "$(git rev-parse HEAD)"
       - uses: actions/upload-artifact@v4
         with:
           name: longbridge-hub-v3-alpha-candidates
