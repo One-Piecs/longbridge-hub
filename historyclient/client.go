@@ -310,7 +310,7 @@ func (c *Client) applyPage(prior Checkpoint, p eventPage, limit int) (Checkpoint
 			continue
 		}
 		if before, ok := rows[at]; ok {
-			if o.Revision <= before.Revision || o.Revision-before.Revision != 1 || o.CommitID <= before.CommitID {
+			if o.Revision <= before.Revision || o.Revision-before.Revision != 1 || o.CommitID < before.CommitID || (o.CommitID == before.CommitID && o.ReceivedAt <= before.ReceivedAt) {
 				return Checkpoint{}, false, ErrProtocol
 			}
 		} else if o.Revision != 1 {

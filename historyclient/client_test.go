@@ -159,3 +159,38 @@ func TestLoopbackAndRedirect(t *testing.T) {
 		t.Fatal(e, redirected.Load())
 	}
 }
+
+// Store.Put may emit several successive revisions of one bar in one commit.
+// A page boundary can split these events; receipt order must still advance.
+func TestSameCommitRevisionAcrossPages(t *testing.T) {
+	_, start := tokens(bigID, bigID)
+	_, middle := tokens(bigID+1, bigID+1)
+	_, end := tokens(bigID+2, bigID+1)
+	priorBar, err := bar(20, 1, bigID).observation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prior := Checkpoint{Dataset: dataset, Interval: storage.Interval{Start: 10, End: 30}, Cursor: start, Bars: []storage.Observation{priorBar}}
+	a := bar(20, 2, bigID+1)
+	a.ReceivedAt++
+	a.Bar.Close = "10"
+	b := bar(20, 3, bigID+1)
+	b.ReceivedAt += 2
+	b.Bar.Close = "12"
+	c := &Client{maxBars: 10}
+	page := func(cursor string, id int64, w wireBar) eventPage {
+		return eventPage{Dataset: dataset, Cursor: cursor, Events: []event{{strconv.FormatInt(id, 10), "bar.revised", w}}}
+	}
+	next, _, err := c.applyPage(prior, page(middle, bigID+1, a), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := c.applyPage(next, page(end, bigID+2, b), 1)
+	if err != nil || out.Bars[0].Revision != 3 || out.Bars[0].CommitID != bigID+1 || out.Bars[0].Bar.Close != "12" || next.Bars[0].Revision != 2 {
+		t.Fatal(out, err)
+	}
+	b.ReceivedAt = a.ReceivedAt
+	if _, _, err = c.applyPage(next, page(end, bigID+2, b), 1); !errors.Is(err, ErrProtocol) {
+		t.Fatal("nonadvancing receipt", err)
+	}
+}
