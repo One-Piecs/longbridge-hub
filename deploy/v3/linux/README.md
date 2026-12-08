@@ -72,6 +72,38 @@ use the documented offline hub-maintain identity rotation before consumers
 reconnect; invalidate old client cursors. Do not restore over an active DB.
 Schema compatibility and full recovery drills are still pending.
 
+## Candidate build and upgrade staging (not activation)
+
+From a clean V3 source checkout on a trusted build machine:
+
+```sh
+bash deploy/v3/build-candidates.sh /absolute/new-candidate-directory
+```
+
+Builds CGO-disabled Linux amd64/arm64, macOS arm64 and Windows amd64
+live-module binaries with V3-only names, BUILD-INFO and SHA256SUMS.
+The Linux CI candidate job uploads unsigned, short-lived artifacts; it
+does not publish a GitHub Release. Cross compilation is not target-host
+acceptance. Verify provenance and obtain the expected SHA-256 through a
+trusted channel. Checksums alone are not signatures.
+
+On Linux, stage the matching candidate using its independently verified
+digest:
+
+```sh
+bash deploy/v3/linux/stage-upgrade.sh --sha256 <trusted-64-hex-digest> /path/to/candidate
+```
+
+Requires Go to inspect embedded metadata without executing the candidate.
+The script copies and validates the digest, live module path, target
+architecture and CGO setting; it keeps a non-executable digest-named
+file beside the current binary. It does not replace the running executable,
+start/stop services, alter configuration or open a database. Embedded
+metadata is not authenticity evidence. Activation and binary rollback
+remain blocked on exact schema compatibility, verified pre-upgrade backup
+and a tested recovery path. Restoring an older binary after a forward-only
+database migration is unsafe.
+
 ## Before starting
 
 1. Check every host and user for other live owners of this Longbridge account.
@@ -137,7 +169,8 @@ bash -n deploy/v3/linux/test-install.sh
 bash deploy/v3/linux/test-install.sh
 ```
 
-Run also `bash deploy/v3/linux/test-backup.sh` for a real SQLite fixture with WAL.
+Run also `bash deploy/v3/linux/test-backup.sh` for a SQLite fixture with WAL,
+and `bash deploy/v3/linux/test-stage.sh` for checksum and metadata guards.
 The installer test uses a private temporary HOME, fake Go build and fake systemctl;
 it checks isolation, file permissions, existing-data refusal and the local
 guard. It does not certify a real binary, systemd, OAuth or upstream owner.
