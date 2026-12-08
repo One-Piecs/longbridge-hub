@@ -30,6 +30,9 @@ var migration5 string
 //go:embed migration_6.sql
 var migration6 string
 
+// ErrFinalityDowngrade preserves an existing confirmed raw observation.
+var ErrFinalityDowngrade = errors.New("confirmed bar finality downgrade")
+
 // Open receives a database/sql handle with the pure-Go SQLite driver registered
 // by the caller. Configure per-connection foreign_keys and busy_timeout in DSN.
 // Ownership transfers to Store only on success. Single process owner required.
@@ -199,6 +202,13 @@ func (s *Store) put(ctx context.Context, d Dataset, in []Observation, coverage *
 			b, _ := json.Marshal(old.Bar)
 			if string(a) == string(b) || o.ReceivedAt < old.ReceivedAt {
 				continue
+			}
+			// Receipt ordering is not finality authority. Unknown or provisional
+			// updates cannot replace an explicitly confirmed observation.
+			// Reject the entire page, including any coverage change.
+			if old.Bar.Confirmed != nil && *old.Bar.Confirmed &&
+				(o.Bar.Confirmed == nil || !*o.Bar.Confirmed) {
+				return 0, ErrFinalityDowngrade
 			}
 			if o.ReceivedAt == old.ReceivedAt {
 				return 0, errors.New("conflicting observations at same receipt time")
