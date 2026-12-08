@@ -92,6 +92,15 @@ func (p *provider) History(c context.Context, q hub.Query) (hub.Series, error) {
 	return r, nil
 }
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "doctor" {
+		if err := doctor(os.Getenv, os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if len(os.Args) != 1 {
+		log.Fatal("usage: longbridge-hub-v3 [doctor]")
+	}
 	if err := run(); err != nil {
 		log.Fatal(err)
 	}
