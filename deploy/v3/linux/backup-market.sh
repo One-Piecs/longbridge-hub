@@ -21,6 +21,10 @@ command -v python3 >/dev/null || fail 'missing Python 3'
 command -v flock >/dev/null || fail 'missing flock'
 exec 9>>"$data/owner.lock"
 flock -n 9 || fail 'V3 owner is active'
+# A market-only backup must not masquerade as complete once factors exist.
+for p in "$data/factors.db" "$data/factors.db-wal" "$data/factors.db-shm" "$data/factors.db-journal"; do
+  [[ ! -e "$p" && ! -L "$p" ]] || fail 'factor registry present; market-only backup refused'
+done
 # Reserve a fresh directory, leave no successful-looking manifest on failure.
 mkdir -m 700 -- "$dest"
 python3 - "$data/market.db" "$dest" <<'PY'
