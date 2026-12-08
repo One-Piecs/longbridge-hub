@@ -56,6 +56,9 @@ func New(reader Reader, filler Filler, c Config) (http.Handler, error) {
 		return nil, hub.ErrInvalid
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v3/kline", func(w http.ResponseWriter, r *http.Request) {
+		fail(w, 501, "use_explicit_sync")
+	})
 	mux.HandleFunc("GET /v3/history", func(w http.ResponseWriter, r *http.Request) {
 		q, err := url.ParseQuery(r.URL.RawQuery)
 		if err != nil {

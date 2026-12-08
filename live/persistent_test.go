@@ -1,0 +1,138 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/One-Piecs/longbridge-hub/v3/historysync"
+	"github.com/One-Piecs/longbridge-hub/v3/hub"
+	"github.com/One-Piecs/longbridge-hub/v3/owner"
+	"github.com/One-Piecs/longbridge-hub/v3/storage"
+)
+
+func persistenceEnv() map[string]string {
+	return map[string]string{
+		"LB_HUB_PERSIST": "1", "LB_HUB_PERSIST_ALLOWED": "1",
+		"LB_HUB_DATA_SCOPE": "synthetic-test", "LB_HUB_HISTORY_REQUESTS": "1",
+		"LB_HUB_HISTORY_SYMBOLS": "1", "LB_HUB_HISTORY_WINDOW": "30s",
+	}
+}
+
+func TestPersistenceConfigOptIn(t *testing.T) {
+	const token = "synthetic-test-token"
+	empty, err := readPersistenceConfig(func(string) string { return "" }, token)
+	if err != nil || empty.enabled {
+		t.Fatalf("%+v %v", empty, err)
+	}
+	for _, k := range []string{"LB_HUB_PERSIST_ALLOWED", "LB_HUB_DATA_SCOPE", "LB_HUB_HISTORY_REQUESTS", "LB_HUB_HISTORY_SYMBOLS", "LB_HUB_HISTORY_WINDOW"} {
+		env := persistenceEnv()
+		delete(env, k)
+		if _, err := readPersistenceConfig(func(k string) string { return env[k] }, token); err == nil {
+			t.Fatalf("accepted missing %s", k)
+		}
+	}
+	env := persistenceEnv()
+	if _, err := readPersistenceConfig(func(k string) string { return env[k] }, "short"); err == nil {
+		t.Fatal("accepted short token")
+	}
+	c, err := readPersistenceConfig(func(k string) string { return env[k] }, token)
+	if err != nil || !c.enabled || c.guard.Scope != c.api.Scope || c.api.Basis != historyBasis {
+		t.Fatalf("%+v %v", c, err)
+	}
+}
+
+type bootstrapSource func(context.Context, storage.Dataset, storage.Interval, int) (historysync.Page, error)
+
+func (f bootstrapSource) FetchPage(c context.Context, d storage.Dataset, i storage.Interval, n int) (historysync.Page, error) {
+	return f(c, d, i, n)
+}
+
+func TestPersistentHistoryBootstrapAndGuardedRoutes(t *testing.T) {
+	const token = "synthetic-test-token"
+	env := persistenceEnv()
+	c, err := readPersistenceConfig(func(k string) string { return env[k] }, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	lock, err := owner.Acquire(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	calls := 0
+	src := bootstrapSource(func(_ context.Context, d storage.Dataset, i storage.Interval, _ int) (historysync.Page, error) {
+		calls++
+		return historysync.Page{
+			Dataset: d,
+			Coverage: storage.CoverageRange{Interval: i, Status: storage.CoverageUnknown, Evidence: "synthetic test"},
+			Bars: []storage.Observation{{Bar: hub.Bar{OpenAt: 10, Open: "10", High: "12", Low: "9", Close: "11", Volume: 1}, ReceivedAt: 100}},
+		}, nil
+	})
+	s, history, err := openPersistentHistory(dir, c, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err = os.Stat(filepath.Join(dir, "market.db")); err != nil || calls != 0 {
+		t.Fatalf("startup database: %v, calls=%d", err, calls)
+	}
+	fallback := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+	h := combineHandlers(fallback, history)
+	call := func(method, path, body, auth string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+auth)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	get := "/v3/history?symbol=AAPL.US&period=1m&session=regular&adjustment=none&from=10&to=20"
+	post := `{"symbol":"AAPL.US","period":"1m","session":"regular","adjustment":"none","from":10,"to":20}`
+	read := func(w *httptest.ResponseRecorder) storage.CacheView {
+		t.Helper()
+		var v storage.CacheView
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &v) != nil {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+		return v
+	}
+	if v := read(call("GET", get, "", token)); len(v.Bars) != 0 || v.Complete || calls != 0 {
+		t.Fatalf("%+v calls=%d", v, calls)
+	}
+	if w := call("GET", "/v3/kline", "", token); w.Code != 501 {
+		t.Fatal(w.Code)
+	}
+	if w := call("GET", "/v3/kline", "", "wrong"); w.Code != 401 {
+		t.Fatal(w.Code)
+	}
+	if w := call("GET", "/v3/quote", "", token); w.Code != 204 {
+		t.Fatal(w.Code)
+	}
+	if w := call("POST", "/v3/sync", post, token); w.Code != 200 || calls != 1 {
+		t.Fatalf("%d %s calls=%d", w.Code, w.Body, calls)
+	}
+	if v := read(call("GET", get, "", token)); len(v.Bars) != 1 || v.Complete || calls != 1 {
+		t.Fatalf("%+v calls=%d", v, calls)
+	}
+	if w := call("POST", "/v3/sync", post, token); w.Code != 429 || calls != 1 {
+		t.Fatalf("%d %s calls=%d", w.Code, w.Body, calls)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s2, history2, err := openPersistentHistory(dir, c, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	h = combineHandlers(fallback, history2)
+	if v := read(call("GET", get, "", token)); len(v.Bars) != 1 || v.Bars[0].Revision != 1 || calls != 1 {
+		t.Fatalf("%+v calls=%d", v, calls)
+	}
+}

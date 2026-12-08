@@ -12,6 +12,7 @@ import (
 	"github.com/longbridge/openapi-go/quote"
 	"github.com/shopspring/decimal"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -91,58 +92,102 @@ func (p *provider) History(c context.Context, q hub.Query) (hub.Series, error) {
 	return r, nil
 }
 func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() error {
 	token, id := os.Getenv("LB_HUB_TOKEN"), os.Getenv("LB_CLIENT_ID")
 	if token == "" || id == "" {
-		log.Fatal("set LB_HUB_TOKEN and LB_CLIENT_ID")
+		return fmt.Errorf("set LB_HUB_TOKEN and LB_CLIENT_ID")
+	}
+	pc, e := readPersistenceConfig(os.Getenv, token)
+	if e != nil {
+		return e
 	}
 	dir := os.Getenv("LB_HUB_DATA")
 	if dir == "" {
 		base, e := os.UserConfigDir()
 		if e != nil {
-			log.Fatal("no data directory: set LB_HUB_DATA")
+			return fmt.Errorf("no data directory: set LB_HUB_DATA")
 		}
 		dir = filepath.Join(base, "longbridge-hub-v3")
 	}
 	lock, e := owner.Acquire(dir)
 	if e != nil {
-		log.Fatalf("another owner process holds %s: %v", dir, e)
+		return fmt.Errorf("cannot acquire owner lock: %w", e)
 	}
 	defer lock.Release()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	o := oauth.New(id).OnOpenURL(func(u string) { fmt.Println("Authorize:", u) })
 	if e := o.Build(ctx); e != nil {
-		log.Fatal("OAuth failed")
+		return fmt.Errorf("OAuth failed")
 	}
 	cfg, e := config.New(config.WithOAuthClient(o))
 	if e != nil {
-		log.Fatal("config failed")
+		return fmt.Errorf("config failed")
 	}
 	q, e := quote.NewFromCfg(cfg)
 	if e != nil {
-		log.Fatal("quote context failed")
+		return fmt.Errorf("quote context failed")
 	}
 	p := &provider{q}
 	h := hub.New(p, 480, 64)
-	go h.Supervise(ctx, time.Second, 30*time.Second)
+	defer h.Close()
+	var handler http.Handler = hub.Handler(h, token)
+	if pc.enabled {
+		source, e := p.historyPageSource(pc.api.Scope, pc.api.Basis)
+		if e != nil {
+			return e
+		}
+		store, history, e := openPersistentHistory(dir, pc, source)
+		if e != nil {
+			return fmt.Errorf("initialize market database: %w", e)
+		}
+		defer store.Close()
+		handler = combineHandlers(handler, history)
+		log.Printf("persistent history enabled: %s", filepath.Join(dir, "market.db"))
+	}
+	supervised := make(chan struct{})
+	go func() {
+		defer close(supervised)
+		h.Supervise(ctx, time.Second, 30*time.Second)
+	}()
+	defer func() {
+		stop()
+		<-supervised
+	}()
 	q.OnQuote(func(v *quote.PushQuote) {
 		if v == nil {
 			return
 		}
 		h.Publish(hub.Quote{Symbol: v.Symbol, Last: price(v.LastDone), EventAt: v.Timestamp * 1000, Source: "longbridge", Quality: "unknown", Session: session(v.TradeSession), SourceSequence: v.Sequence})
 	})
-	srv := &http.Server{Addr: "127.0.0.1:44131", Handler: hub.Handler(h, token), ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{
+		Addr: "127.0.0.1:44131", Handler: handler,
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
+		IdleTimeout: 60 * time.Second,
+		BaseContext: func(net.Listener) context.Context { return ctx },
+	}
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		<-ctx.Done()
-		_ = h.Close()
 		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = srv.Shutdown(c)
+		if srv.Shutdown(c) != nil {
+			_ = srv.Close()
+		}
 	}()
-	if e := srv.ListenAndServe(); e != http.ErrServerClosed {
-		_ = h.Close()
-		log.Fatal("HTTP server failed")
+	e = srv.ListenAndServe()
+	stop()
+	<-done
+	if e == http.ErrServerClosed {
+		return nil
 	}
+	return e
 }
 
 // calendarSnapshot builds a calendar snapshot from the provider's trading

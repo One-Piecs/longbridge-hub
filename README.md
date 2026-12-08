@@ -21,8 +21,8 @@ curl -H 'Authorization: Bearer local-demo-token' 'http://127.0.0.1:44131/v3/quot
 curl -N -H 'Authorization: Bearer local-demo-token' 'http://127.0.0.1:44131/v3/events?symbol=AAPL.US'
 ```
 
-## 官方 SDK 适配器（已编译，未联调）
-`live/` 为独立模块，依赖官方 SDK v0.31.0，需要 Go 1.24+。已在 go1.27.4 darwin/arm64 编译、vet 并通过 `-race` 单元测试；OAuth 与真实行情未验证。不要将这个适配器当作已经可用于生产的实现。
+## 官方 SDK 适配器（部分真实联调）
+`live/` 为独立模块，依赖官方 SDK v0.31.0，需要 Go 1.24+。已在 go1.27.4 darwin/arm64 编译、vet 并通过 `-race` 单元测试；OAuth、美港 A 股报价、日线及分钟线历史已部分真实验证（见测试报告）。不要将这个适配器当作已经可用于生产的实现。
 
 ```sh
 cd live
@@ -77,18 +77,21 @@ go run ./cmd/hub-cache-demo -db ./data/demo.db
 
 ## GitHub 分支
 
-基线 `7b47453965067295586955a18c0b030d4fa12be1`，目标 `v3`。GitHub 当前连接返回 HTTP 403（create_tree / create_branch），未提交远程。请在有写权限的环境执行：
+远程 `v3` 已创建，以现有分支继续开发：`git clone -b v3 https://github.com/One-Piecs/longbridge-hub.git`。不要覆盖 `main`、远程 v3 或现有 tags。
+
+## 首次创建真实行情数据库（开发模式）
+无需手动建库。确认行情许可允许本地保留、停止其他同账号 owner，并保留已经配置的 LB_CLIENT_ID。设置独立随机 LB_HUB_TOKEN（至少 16 字符）：
 
 ```sh
-bash scripts/prepare-v3.sh /path/to/new/checkout
-cd /path/to/new/checkout
-go test -race ./...
-(cd persist && go mod tidy && go test -race ./...)
-(cd live && go mod tidy && go test ./... && go build .)
-git add -A
-git diff --cached --stat
-git commit -m "feat(v3): clean-room market data development baseline"
-git push -u origin v3
+export LB_HUB_DATA="$HOME/.longbridge-hub-v3"
+export LB_HUB_PERSIST=1
+export LB_HUB_PERSIST_ALLOWED=1
+export LB_HUB_DATA_SCOPE=local-scope
+export LB_HUB_HISTORY_REQUESTS=6
+export LB_HUB_HISTORY_WINDOW=30s
+export LB_HUB_HISTORY_SYMBOLS=3
+cd live
+go run .
 ```
 
-脚本只建立全新的本地 clone 与 v3 工作树，不自动推送、不改 main。CI workflow 在 `.github/workflows/v3-ci.yml`，尚未在 GitHub 上运行；`persist/` 和 `live/` 的 go.sum 已提交。
+预算值仅为本地示例，不代表官方额度。成功连接后会创建 $LB_HUB_DATA/market.db；不会自动下载历史。用 POST /v3/sync 显式写入，再用 GET /v3/history 查询；详见 docs/API_SPEC.md。未启用持久化时仍走旧开发模式。当前首次启动与 SDK+SQLite 集成测试待 CI，真实落地待联调。

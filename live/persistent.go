@@ -1,0 +1,86 @@
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"strconv"
+	"time"
+
+	"github.com/One-Piecs/longbridge-hub/v3/historyapi"
+	"github.com/One-Piecs/longbridge-hub/v3/historysync"
+	"github.com/One-Piecs/longbridge-hub/v3/persist"
+	"github.com/One-Piecs/longbridge-hub/v3/storage"
+)
+
+const historyBasis = "date-v1"
+
+type persistenceConfig struct {
+	enabled bool
+	api     historyapi.Config
+	guard   historysync.GuardConfig
+}
+
+// Parse before OAuth or filesystem changes. Limits are owner-defined local
+// budgets, not claimed provider entitlements. No implicit live persistence.
+func readPersistenceConfig(getenv func(string) string, token string) (persistenceConfig, error) {
+	var c persistenceConfig
+	switch getenv("LB_HUB_PERSIST") {
+	case "", "0":
+		return c, nil
+	case "1":
+	default:
+		return c, fmt.Errorf("LB_HUB_PERSIST must be 0 or 1")
+	}
+	if getenv("LB_HUB_PERSIST_ALLOWED") != "1" {
+		return c, fmt.Errorf("verify market data retention rights and set LB_HUB_PERSIST_ALLOWED=1")
+	}
+	scope := getenv("LB_HUB_DATA_SCOPE")
+	if scope == "" || len(scope) > 128 || len(token) < 16 {
+		return c, fmt.Errorf("require opaque LB_HUB_DATA_SCOPE and LB_HUB_TOKEN of at least 16 characters")
+	}
+	requests, e1 := strconv.Atoi(getenv("LB_HUB_HISTORY_REQUESTS"))
+	symbols, e2 := strconv.Atoi(getenv("LB_HUB_HISTORY_SYMBOLS"))
+	window, e3 := time.ParseDuration(getenv("LB_HUB_HISTORY_WINDOW"))
+	if e1 != nil || e2 != nil || e3 != nil || requests < 1 || requests > 10000 || symbols < 1 || symbols > 100000 || window <= 0 {
+		return c, fmt.Errorf("set positive LB_HUB_HISTORY_REQUESTS, LB_HUB_HISTORY_SYMBOLS and LB_HUB_HISTORY_WINDOW within local guard limits")
+	}
+	c.enabled = true
+	c.api = historyapi.Config{Token: token, Source: "longbridge", Scope: scope, Basis: historyBasis}
+	c.guard = historysync.GuardConfig{Scope: scope, MaxRequests: requests, Window: window, MaxSymbols: symbols}
+	return c, nil
+}
+
+// Caller must hold the owner lock for dir for the lifetime of the returned
+// store. Startup performs no source fetch. Close only after HTTP shuts down.
+func openPersistentHistory(dir string, c persistenceConfig, src historysync.Source) (*storage.Store, http.Handler, error) {
+	guard, err := historysync.NewGuardedSource(src, c.guard)
+	if err != nil {
+		return nil, nil, err
+	}
+	s, err := persist.Open(filepath.Join(dir, "market.db"))
+	if err != nil {
+		return nil, nil, err
+	}
+	engine, err := historysync.New(s, guard, historysync.Config{PageSize: 1000, MaxPages: 32, MaxPending: 16})
+	if err != nil {
+		s.Close()
+		return nil, nil, err
+	}
+	h, err := historyapi.New(s, engine, c.api)
+	if err != nil {
+		s.Close()
+		return nil, nil, err
+	}
+	return s, h, nil
+}
+
+func combineHandlers(realtime, history http.Handler) http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("/v3/history", history)
+	mux.Handle("/v3/sync", history)
+	// Do not allow the legacy unguarded history pull to bypass local budgets.
+	mux.Handle("/v3/kline", history)
+	mux.Handle("/", realtime)
+	return mux
+}

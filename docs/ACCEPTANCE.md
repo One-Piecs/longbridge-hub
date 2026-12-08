@@ -9,7 +9,7 @@
 | 2 | P0 | SDK v0.31.0 编译、OAuth、真实 quote/history、权限 profile | SOURCE（SDK 已编译；2026-12-08 一次真实 OAuth 首次授权及 US/HK/CN quote + 日K 只读冒烟通过；token 刷新、权限 profile、推送订阅未验） |
 | 3 | P0 | Owner lock、epoch、重连、Desired/Actual、多频道、订阅恢复 | SOURCE（Owner 进程锁：本机跨进程互斥与崩溃释放已测，Windows/Linux 仅交叉编译；Hub Reconcile/Supervise 离线 fake 已测，真实 SDK 重复订阅幂等、推送、退订重订已验（2026-12-08）；未做真实断线重连、ACK 对账、多频道、容量压力）|
 | 4 | P0 | US/HK/CN 日历、DST/半日/午休/夜盘、权限和复权版本 | SOURCE（`calendar` 包：2026 年供应商快照，午休、DST、节假日、半日、越界均有测试，美股/港股/A股；半日收盘时间、夜盘交易日归属、2027 年及以后覆盖、复权版本、权限、A股 14:57-15:00 集合竞价未做） |
-| 5 | P0 | L1、Coverage、Singleflight、优先调度、历史分页/额度/增量 | SOURCE（上一轮 guard 与时间标签分类 CI 通过；新增 Store.View、认证 cache-only GET、显式 sync POST 合约与离线 SQLite 服务，HTTP 离线测试通过；真实驱动集成及 CLI CI 待验；默认 live 接线、持久化额度账本、覆盖升级、优先调度未做） |
+| 5 | P0 | L1、Coverage、Singleflight、优先调度、历史分页/额度/增量 | SOURCE（上一轮 cache API、真实 SQLite 合成集成、离线 CLI 三平台 CI 通过；本轮新增显式 live 持久化启动、自动创建 market.db、受控同步路由及重启回归；新依赖合并、完整构建、真实落地待验证；覆盖升级、持久化额度账本、优先调度未做） |
 | 6 | P0 | 逐笔聚合、权威确认、缺口修复与修订通知 | TODO |
 | 7 | P0 | DB UUID、精确 snapshot cursor、outbox retention、WS resume、V2 兼容 | TODO |
 | 8 | P0 | 外置/内嵌 Go Core 统一、OpenBar Chan/Wave/Pine 因果性、数据修正与离线 | TODO |
@@ -21,4 +21,4 @@
 实际测试记录包含 commit、机器、系统、SDK、依赖版本、日历版本、数据许可、样本 checksum。目标：同账号单 Owner，实际权限下接近订阅上限不超配；缓存首屏 P95 目标 <50ms（需定义设备/样本）；无无界队列、关键事件无静默丢失、回测无未来数据。监控 p50/p95/p99、RSS、磁盘、WAL、队列、恢复时长。真实 US/HK/CN quote+history+session smoke 至少一次且权限符合；无许可不采集。所有 P0、race/vet、CI、跨平台实机验收通过才发 v3.0.0。先用预发行版本；不要移动 main 或原 tags。
 
 ## Git 交付方式
-原 repo `One-Piecs/longbridge-hub`，基线 7b47453965067295586955a18c0b030d4fa12be1；新 v3 独立源码树，保留父提交、MIT。当前 GitHub 连接写权限 403，远程未创建。解压后 `bash scripts/prepare-v3.sh /path/to/new/checkout`（需要联网；目标必须不存在；不覆盖已有 v3；脚本不 push）。检查 diff、运行三模块测试、生成并提交 go.sum 后再 `git commit` / `git push -u origin v3`。main 不变；禁止 force push。若远程 v3 已存在，停止并审查，不自动替换。
+原 repo `One-Piecs/longbridge-hub`，基线 7b47453965067295586955a18c0b030d4fa12be1；远程 `v3` 已创建，保留父提交、MIT。以现有 v3 为基础继续开发，禁止强制推送、修改 main 或原 tags。历史迁移脚本仅供新副本使用，不得覆盖远程 v3。
