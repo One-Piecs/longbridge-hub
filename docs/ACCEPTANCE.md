@@ -9,7 +9,7 @@
 | 2 | P0 | SDK v0.31.0 编译、OAuth、真实 quote/history、权限 profile | SOURCE（SDK 已编译；2026-12-08 一次真实 OAuth 首次授权及 US/HK/CN quote + 日K 只读冒烟通过；token 刷新、权限 profile、推送订阅未验） |
 | 3 | P0 | Owner lock、epoch、重连、Desired/Actual、多频道、订阅恢复 | SOURCE（Owner 进程锁：本机跨进程互斥与崩溃释放已测，Windows/Linux 仅交叉编译；Hub Reconcile/Supervise 离线 fake 已测，真实 SDK 重复订阅幂等、推送、退订重订已验（2026-12-08）；未做真实断线重连、ACK 对账、多频道、容量压力）|
 | 4 | P0 | US/HK/CN 日历、DST/半日/午休/夜盘、权限和复权版本 | SOURCE（`calendar` 包：2026 年供应商快照，午休、DST、节假日、半日、越界均有测试，美股/港股/A股；半日收盘时间、夜盘交易日归属、2027 年及以后覆盖、复权版本、权限、A股 14:57-15:00 集合竞价未做） |
-| 5 | P0 | L1、Coverage、Singleflight、优先调度、历史分页/额度/增量 | SOURCE（1426f5b 全部 CI 通过；用户真实 quota API 与跨重启标的/last_at 保留验证；新增 Store L1 LRU、提交失效和 cache diagnostics，核心 race×20/vet 通过，内存 hit benchmark 已测，真实 Go driver/SDK CI 与冷/热对照待验；官方额度、实时全局调度、verified coverage 未完成） |
+| 5 | P0 | L1、Coverage、Singleflight、优先调度、历史分页/额度/增量 | SOURCE（c2fd983 全部 7 CI 通过；L1 真实驱动合成冷热对照基准已验；新增只读 cached day quality audit 核心，race×20/vet 通过，最新 CI 待验；未推广 verified 或接入 audit HTTP，官方额度、实时全局调度、完整覆盖权威证据未完成） |
 | 6 | P0 | 逐笔聚合、权威确认、缺口修复与修订通知 | TODO |
 | 7 | P0 | DB UUID、精确 snapshot cursor、outbox retention、WS resume、V2 兼容 | TODO |
 | 8 | P0 | 外置/内嵌 Go Core 统一、OpenBar Chan/Wave/Pine 因果性、数据修正与离线 | TODO |
