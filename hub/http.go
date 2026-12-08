@@ -1,23 +1,44 @@
 package hub
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
-	"strings"
+	"net/url"
 	"time"
 )
 
 func Handler(h *Hub, token string) http.Handler {
+	return guardedHandler(h, token, newQuoteGate(DefaultQuotePolicy(),time.Now))
+}
+
+func HandlerWithQuotePolicy(h *Hub,token string,p QuotePolicy)(http.Handler,error){
+	if !p.valid(){return nil,ErrInvalid}
+	return guardedHandler(h,token,newQuoteGate(p,time.Now)),nil
+}
+
+func guardedHandler(h *Hub,token string,g *quoteGate)http.Handler{
 	m := http.NewServeMux()
 	m.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) { write(w, 200, map[string]string{"status": "running"}) })
 	m.HandleFunc("GET /v3/status", func(w http.ResponseWriter, r *http.Request) { write(w, 200, h.Status()) })
 	m.HandleFunc("GET /v3/quote", func(w http.ResponseWriter, r *http.Request) {
-		v, e := h.Quotes(r.Context(), strings.Split(r.URL.Query().Get("symbols"), ","))
-		respond(w, v, e)
+		symbols,e:=quoteRequest(r,g.policy.MaxSymbols)
+		if e!=nil{respond(w,nil,e);return}
+		if r.Context().Err()!=nil{return}
+		if !g.take(false){respond(w,nil,ErrCapacity);return}
+		defer g.release(false)
+		ctx,cancel:=context.WithTimeout(r.Context(),5*time.Second)
+		defer cancel()
+		v,e:=h.Quotes(ctx,symbols)
+		respond(w,v,e)
+	})
+	m.HandleFunc("GET /v3/quote-budget",func(w http.ResponseWriter,r *http.Request){
+		if r.URL.RawQuery!=""{respond(w,nil,ErrInvalid);return}
+		write(w,200,g.view())
 	})
 	m.HandleFunc("GET /v3/kline", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -35,7 +56,16 @@ func Handler(h *Hub, token string) http.Handler {
 			respond(w, nil, ErrUnsupported)
 			return
 		}
-		ch, stop, e := h.Subscribe(r.Context(), r.URL.Query().Get("symbol"))
+		q,e:=url.ParseQuery(r.URL.RawQuery)
+		if e!=nil||len(q)!=1||len(q["symbol"])!=1{respond(w,nil,ErrInvalid);return}
+		symbol,e:=Normalize(q.Get("symbol"))
+		if e!=nil{respond(w,nil,e);return}
+		if r.Context().Err()!=nil{return}
+		if !g.take(true){respond(w,nil,ErrCapacity);return}
+		defer g.release(true)
+		ctx,cancel:=context.WithTimeout(r.Context(),g.policy.StreamLifetime)
+		defer cancel()
+		ch, stop, e := h.Subscribe(ctx,symbol)
 		if e != nil {
 			respond(w, nil, e)
 			return
@@ -43,20 +73,23 @@ func Handler(h *Hub, token string) http.Handler {
 		defer stop()
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-store")
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(5*time.Second))
 		w.WriteHeader(200)
 		f.Flush()
 		tick := time.NewTicker(15 * time.Second)
 		defer tick.Stop()
 		for {
 			select {
-			case <-r.Context().Done():
+			case <-ctx.Done():
 				return
 			case <-tick.C:
+				_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(5*time.Second))
 				if _, e := fmt.Fprint(w, ": heartbeat\n\n"); e != nil {
 					return
 				}
 				f.Flush()
 			case ev, ok := <-ch:
+				_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(5*time.Second))
 				if !ok {
 					return
 				}

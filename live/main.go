@@ -102,6 +102,8 @@ func run() error {
 	if token == "" || id == "" {
 		return fmt.Errorf("set LB_HUB_TOKEN and LB_CLIENT_ID")
 	}
+	qp,e:=readQuotePolicy(os.Getenv)
+	if e!=nil{return e}
 	pc, e := readPersistenceConfig(os.Getenv, token)
 	if e != nil {
 		return e
@@ -136,7 +138,8 @@ func run() error {
 	p := &provider{q}
 	h := hub.New(p, 480, 64)
 	defer h.Close()
-	var handler http.Handler = hub.Handler(h, token)
+	handler,e:=hub.HandlerWithQuotePolicy(h,token,qp)
+	if e!=nil{return e}
 	if pc.enabled {
 		source, e := p.historyPageSource(pc.api.Scope, pc.api.Basis)
 		if e != nil {
