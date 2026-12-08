@@ -99,3 +99,7 @@ go run .
 ## V3 deployment capability check
 
 Both cache-only and persistent live history handlers expose authenticated GET /v3/capabilities. It reports configured history routes, factor service and explicit sync availability, range limits and unknown provider status. It never reads market rows, invokes the SDK, or exposes the token/scope. GET /health is unauthenticated process liveness only, including hub-cache. A successful capability check does not establish that a factor exists or that a chart has data. Use a pinned factor/snapshot projection for dataset readiness; do not automatically call /v3/sync on a missing cache. The live server without persistence does not expose the history capability route.
+
+### Scope-guarded explicit sync
+
+New clients must check `sync_scope_guard` in `/v3/capabilities` and send `X-Hub-Expected-Scope` with the exact owner-configured opaque scope on POST `/v3/sync`. A supplied mismatch or duplicate header is rejected with 409 before filler admission. Omission remains supported for older explicit callers. This is a local identity precondition, not an authorization token. The synthetic wire contract exercises partial page-budget responses, 429 Retry-After and scope rejection without provider calls. Existing request and symbol budgets remain unchanged.

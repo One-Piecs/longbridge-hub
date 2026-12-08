@@ -186,6 +186,11 @@ func NewWithFactors(reader Reader, filler Filler,c Config,quota QuotaReader,fact
 			fail(w, 400, "invalid_request")
 			return
 		}
+		// Optional for legacy callers; new clients require this precondition
+		// before any filler admission or provider request.
+		if scopes:=r.Header.Values("X-Hub-Expected-Scope");len(scopes)>0 {
+			if len(scopes)!=1||scopes[0]!=c.Scope{fail(w,409,"scope_mismatch");return}
+		}
 		if filler == nil {
 			fail(w, 501, "sync_disabled")
 			return

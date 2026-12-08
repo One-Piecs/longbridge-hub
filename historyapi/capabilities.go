@@ -14,6 +14,7 @@ type Capabilities struct {
 	RevisionWS bool `json:"revision_ws"`
 	Factors bool `json:"factors"`
 	ExplicitSync bool `json:"explicit_sync"`
+	SyncScopeGuard bool `json:"sync_scope_guard"`
 	LocalQuota bool `json:"local_quota"`
 	ProviderStatus string `json:"provider_status"`
 	MinuteMaxDays int `json:"minute_max_days"`
@@ -28,7 +29,7 @@ func capabilityHandler(c Config,syncEnabled,factorsEnabled,quotaEnabled bool)htt
 		if syncEnabled{mode="explicit_sync"}
 		send(w,200,Capabilities{Protocol:3,Mode:mode,Source:c.Source,Basis:c.Basis,
 			Snapshot:true,RevisionHTTP:true,RevisionWS:true,Factors:factorsEnabled,
-			ExplicitSync:syncEnabled,LocalQuota:quotaEnabled,ProviderStatus:"unknown",
+			ExplicitSync:syncEnabled,SyncScopeGuard:true,LocalQuota:quotaEnabled,ProviderStatus:"unknown",
 			MinuteMaxDays:31,NativeMaxDays:730,SyncMaxDays:31})
 	}
 }
