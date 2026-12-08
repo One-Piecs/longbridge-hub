@@ -24,6 +24,7 @@ func run(args []string, out io.Writer) error {
 	dir := fs.String("data", "", "existing private archive directory (research.db)")
 	list := fs.String("ids", "", "comma-separated exact archive IDs in registration order")
 	cutoff := fs.Int64("as-of-ms", 0, "explicit evaluation cutoff (Unix ms)")
+	display := fs.Bool("display", false, "bind exact portable display digests (v2)")
 	permitted := fs.Bool("permit-export", false, "confirm permission for local metadata export")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -61,7 +62,11 @@ func run(args []string, out io.Writer) error {
 		return err
 	}
 	defer a.Close()
-	v, err := researchview.PlanTimeline(ctx, a, ids, time.UnixMilli(*cutoff))
+	plan := researchview.PlanTimeline
+	if *display {
+		plan = researchview.PlanDisplayTimeline
+	}
+	v, err := plan(ctx, a, ids, time.UnixMilli(*cutoff))
 	if err != nil {
 		return err
 	}

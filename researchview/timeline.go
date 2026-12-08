@@ -2,6 +2,7 @@ package researchview
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"reflect"
 	"time"
@@ -25,14 +26,15 @@ type RowChanges struct {
 }
 
 type TimelineStep struct {
-	SnapshotID string                  `json:"snapshot_id"`
-	SavedAt    int64                   `json:"saved_at"`
-	AsOf       int64                   `json:"as_of"`
-	Dataset    storage.Dataset         `json:"dataset"`
-	Interval   storage.Interval        `json:"interval"`
-	RawPin     *storage.SnapshotCursor `json:"raw_pin,omitempty"`
-	Plan       Plan                    `json:"plan"`
-	Changes    *RowChanges             `json:"changes"` // null when identities cannot be compared
+	DisplaySHA256 string                  `json:"display_sha256,omitempty"`
+	SnapshotID    string                  `json:"snapshot_id"`
+	SavedAt       int64                   `json:"saved_at"`
+	AsOf          int64                   `json:"as_of"`
+	Dataset       storage.Dataset         `json:"dataset"`
+	Interval      storage.Interval        `json:"interval"`
+	RawPin        *storage.SnapshotCursor `json:"raw_pin,omitempty"`
+	Plan          Plan                    `json:"plan"`
+	Changes       *RowChanges             `json:"changes"` // null when identities cannot be compared
 }
 
 type Timeline struct {
@@ -76,10 +78,24 @@ func rowChanges(a, b []Row) RowChanges {
 // rejects the entire plan on invalid identity, ordering or unavailable input.
 // It does not evaluate signals or infer missing historical events.
 func PlanTimeline(ctx context.Context, reader ArchiveReader, ids []string, asOf time.Time) (Timeline, error) {
+	return planTimeline(ctx, reader, ids, asOf, false)
+}
+
+// PlanDisplayTimeline binds the exact portable display bytes to each audited
+// step. It accepts only archives supported by EncodeDisplay. Version 2 is
+// distinct from the general audit (v1); the receiver must pin its digest.
+func PlanDisplayTimeline(ctx context.Context, reader ArchiveReader, ids []string, asOf time.Time) (Timeline, error) {
+	return planTimeline(ctx, reader, ids, asOf, true)
+}
+
+func planTimeline(ctx context.Context, reader ArchiveReader, ids []string, asOf time.Time, display bool) (Timeline, error) {
 	if reader == nil || len(ids) < 1 || len(ids) > MaxTimelineSteps || asOf.UnixMilli() <= 0 {
 		return Timeline{}, hub.ErrInvalid
 	}
 	out := Timeline{Version: 1, Steps: make([]TimelineStep, 0, len(ids))}
+	if display {
+		out.Version = 2
+	}
 	var previous Input
 	type watermark struct {
 		pin     storage.SnapshotCursor
@@ -110,6 +126,14 @@ func PlanTimeline(ctx context.Context, reader ArchiveReader, ids []string, asOf 
 		}
 		d, w := next.data.Dataset, next.data.Interval
 		step := TimelineStep{SnapshotID: id, SavedAt: r.SavedAt, AsOf: r.Snapshot.AsOf(), Dataset: d, Interval: w}
+		if display {
+			raw, err := r.EncodeDisplay(time.UnixMilli(r.SavedAt))
+			if err != nil {
+				return Timeline{}, err
+			}
+			h := sha256.Sum256(raw)
+			step.DisplaySHA256 = hex.EncodeToString(h[:])
+		}
 		if next.data.Pin != nil {
 			p := *next.data.Pin
 			step.RawPin = &p
