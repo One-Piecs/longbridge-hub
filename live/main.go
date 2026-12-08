@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"github.com/One-Piecs/longbridge-hub/v3/calendar"
 	"github.com/One-Piecs/longbridge-hub/v3/hub"
+	"github.com/One-Piecs/longbridge-hub/v3/historysync"
 	"github.com/One-Piecs/longbridge-hub/v3/owner"
 	"github.com/longbridge/openapi-go"
 	"github.com/longbridge/openapi-go/config"
@@ -129,6 +130,8 @@ func run() error {
 	if e != nil {
 		return e
 	}
+	mc, e := readMinuteRefresh(os.Getenv, pc)
+	if e != nil { return e }
 	dir := os.Getenv("LB_HUB_DATA")
 	if dir == "" {
 		base, e := os.UserConfigDir()
@@ -172,6 +175,7 @@ func run() error {
 		return e
 	}
 	factorsMounted := false
+	var refresh *historysync.MinuteRunner
 	if pc.enabled {
 		source, e := p.historyPageSource(pc.api.Scope, pc.api.Basis)
 		if e != nil {
@@ -185,6 +189,14 @@ func run() error {
 		defer history.Close()
 		handler = combineHandlers(handler, history)
 		factorsMounted = history.factors != nil
+		if len(mc.Targets)>0 {
+			refresh,e=historysync.NewMinuteRunner(mc,history.coalescer)
+			if e!=nil{return e}
+			refreshCtx,cancelRefresh:=context.WithCancel(ctx)
+			refreshDone:=make(chan struct{})
+			go func(){defer close(refreshDone);_ = refresh.Run(refreshCtx)}()
+			defer func(){cancelRefresh();<-refreshDone}()
+		}
 		log.Printf("persistent history enabled: %s", filepath.Join(dir, "market.db"))
 	}
 	supervised := make(chan struct{})
@@ -203,7 +215,7 @@ func run() error {
 		h.Publish(hub.Quote{Symbol: v.Symbol, Last: price(v.LastDone), EventAt: v.Timestamp * 1000, Source: "longbridge", Quality: "unknown", Session: session(v.TradeSession), SourceSequence: v.Sequence})
 	})
 	srv := &http.Server{
-		Addr: "127.0.0.1:44131", Handler: withCapabilities(handler, token, pc.enabled, factorsMounted),
+		Addr: "127.0.0.1:44131", Handler: withMinuteRefreshStatus(withCapabilities(handler, token, pc.enabled, factorsMounted),token,refresh),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
 		IdleTimeout: 60 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx },

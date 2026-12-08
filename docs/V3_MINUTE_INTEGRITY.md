@@ -17,3 +17,17 @@ handoff contract. Quote updates are not executed trades.
   these do not certify continuous acquisition. Explicit producer authority,
   live runner lifecycle, cross-date repairs and user-visible health are
   subsequent gates. No automatic provider calls introduced here.
+
+## Bounded opt-in live owner runner
+
+The same persistent coalescer runs sequential batches with explicit config before OAuth. Defaults disabled. Example, only after the owner confirms retention and local budget:
+
+```text
+LB_HUB_MINUTE_REFRESH=1
+LB_HUB_MINUTE_SYMBOLS=AAPL.US
+LB_HUB_MINUTE_CALENDAR_VERSION=longbridge-openapi-go-v0.31.0@2026-12-08
+LB_HUB_MINUTE_INTERVAL=30s
+LB_HUB_MINUTE_BATCHES=20
+```
+
+1–8 explicit symbols (also bounded by the existing symbol budget), 15s–5min interval and 1–120 batches. Skipped closed/unknown dates count against batch limit. Restart is an operator decision; budget persists. GET /v3/minute-refresh-status requires the reader token and exposes aggregate counts, not symbols or credentials. Success means a fill completed, not coverage, finality, or real-time entitlement. Cancellation joins the runner before closing storage; no extra connection or alternate provider. Cross-day repair, provider push, and confirmed authority remain open. The bundled calendar expires at the end of 2026; do not extrapolate it.

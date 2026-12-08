@@ -25,6 +25,7 @@ type doctorReport struct {
 	Database        string `json:"database"`
 	SchemaVersion   int    `json:"schema_version,omitempty"`
 	ExpectedSchema  int    `json:"expected_schema"`
+	MinuteRefreshConfigured bool `json:"minute_refresh_configured"`
 	ProviderChecked bool   `json:"provider_checked"`
 }
 
@@ -40,7 +41,9 @@ func doctor(getenv func(string) string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	r := doctorReport{Mode: "offline_preflight", Persistence: pc.enabled, Database: "disabled", ExpectedSchema: doctorSchemaVersion}
+	mc,err:=readMinuteRefresh(getenv,pc)
+	if err!=nil{return err}
+	r := doctorReport{MinuteRefreshConfigured:len(mc.Targets)>0,Mode: "offline_preflight", Persistence: pc.enabled, Database: "disabled", ExpectedSchema: doctorSchemaVersion}
 	if pc.enabled {
 		dir := getenv("LB_HUB_DATA")
 		if dir == "" {
