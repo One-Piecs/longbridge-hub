@@ -93,6 +93,12 @@ func (p *provider) History(c context.Context, q hub.Query) (hub.Series, error) {
 	return r, nil
 }
 func main() {
+	if len(os.Args)>=2&&os.Args[1]=="trade-probe"{
+		ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM)
+		defer stop()
+		if err:=runTradeProbe(ctx,os.Args[2:],os.Stdout);err!=nil{log.Fatal(err)}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "candle-sdk-audit" {
 		if err := writeCandleSDKAudit(os.Stdout); err != nil { log.Fatal(err) }
 		return
@@ -114,7 +120,7 @@ func main() {
 		return
 	}
 	if len(os.Args) != 1 {
-		log.Fatal("usage: longbridge-hub-v3 [doctor|schema-version|candle-sdk-audit|serve-config ABS_PATH|doctor-config ABS_PATH]")
+		log.Fatal("usage: longbridge-hub-v3 [doctor|schema-version|candle-sdk-audit|trade-probe FLAGS|serve-config ABS_PATH|doctor-config ABS_PATH]")
 	}
 	if err := run(); err != nil {
 		log.Fatal(err)
@@ -246,7 +252,7 @@ func run() error {
 // calendarSnapshot builds a calendar snapshot from the provider's trading
 // days and sessions. Times are the provider's local HHMM values.
 func calendarSnapshot(ctx context.Context, q *quote.QuoteContext, m openapi.Market, zone string, from, to time.Time) (calendar.Snapshot, error) {
-	snap := calendar.Snapshot{Version: "longbridge-openapi-go-v0.31.0@" + time.Now().UTC().Format("2006-01-02"), Market: calendar.Market(m), Zone: zone, From: from.Format("2006-01-02"), To: to.Format("2006-01-02"), TradeDays: []string{}, HalfDays: []string{}}
+	snap := calendar.Snapshot{Version: "longbridge-openapi-go-v0.33.0@" + time.Now().UTC().Format("2006-01-02"), Market: calendar.Market(m), Zone: zone, From: from.Format("2006-01-02"), To: to.Format("2006-01-02"), TradeDays: []string{}, HalfDays: []string{}}
 	seen := map[string]bool{}
 	half := map[string]bool{}
 	// Query in windows; the API limits the range of one request.
