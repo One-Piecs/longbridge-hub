@@ -7,8 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
 	"net/url"
+	"strconv"
 	"time"
 )
 
@@ -51,7 +51,7 @@ func guardedHandler(h *Hub,token string,g *quoteGate)http.Handler{
 		respond(w, v, e)
 	})
 	m.HandleFunc("GET /v3/events", func(w http.ResponseWriter, r *http.Request) {
-		f, ok := w.(http.Flusher)
+		_, ok := w.(http.Flusher)
 		if !ok {
 			respond(w, nil, ErrUnsupported)
 			return
@@ -75,7 +75,7 @@ func guardedHandler(h *Hub,token string,g *quoteGate)http.Handler{
 		w.Header().Set("Cache-Control", "no-store")
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(5*time.Second))
 		w.WriteHeader(200)
-		f.Flush()
+		if !flushEvent(w){return}
 		tick := time.NewTicker(15 * time.Second)
 		defer tick.Stop()
 		for {
@@ -87,7 +87,7 @@ func guardedHandler(h *Hub,token string,g *quoteGate)http.Handler{
 				if _, e := fmt.Fprint(w, ": heartbeat\n\n"); e != nil {
 					return
 				}
-				f.Flush()
+				if !flushEvent(w){return}
 			case ev, ok := <-ch:
 				_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(5*time.Second))
 				if !ok {
@@ -100,7 +100,7 @@ func guardedHandler(h *Hub,token string,g *quoteGate)http.Handler{
 				if _, e = fmt.Fprintf(w, "id: %d\ndata: %s\n\n", ev.Sequence, b); e != nil {
 					return
 				}
-				f.Flush()
+				if !flushEvent(w){return}
 			}
 		}
 	})
@@ -140,4 +140,13 @@ func respond(w http.ResponseWriter, v any, e error) {
 		msg = "unavailable"
 	}
 	write(w, status, map[string]string{"error": msg})
+}
+
+// A write deadline applies to one write/flush, not to the idle time until
+// the next heartbeat. Clear it immediately after a successful flush.
+func flushEvent(w http.ResponseWriter) bool {
+	rc:=http.NewResponseController(w)
+	if e:=rc.Flush();e!=nil{return false}
+	_ = rc.SetWriteDeadline(time.Time{})
+	return true
 }
