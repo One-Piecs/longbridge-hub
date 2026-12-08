@@ -17,13 +17,12 @@ import (
 // only with LB_HUB_LIVE=1 and LB_CLIENT_ID. Stop any other process that owns
 // the account's quote connection first. The SDK keeps the OAuth token under
 // ~/.longbridge/openapi/tokens; this test never prints or copies it.
-func TestLiveSmoke(t *testing.T) {
+func liveProvider(t *testing.T, ctx context.Context) *provider {
+	t.Helper()
 	id := os.Getenv("LB_CLIENT_ID")
 	if os.Getenv("LB_HUB_LIVE") != "1" || id == "" {
 		t.Skip("set LB_HUB_LIVE=1 and LB_CLIENT_ID to run against the real service")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
 	o := oauth.New(id).OnOpenURL(func(u string) { fmt.Fprintln(os.Stderr, "Authorize in a browser:", u) })
 	if e := o.Build(ctx); e != nil {
 		t.Fatalf("oauth: %v", e)
@@ -36,7 +35,57 @@ func TestLiveSmoke(t *testing.T) {
 	if e != nil {
 		t.Fatalf("quote context: %v", e)
 	}
-	p := &provider{q}
+	return &provider{q}
+}
+
+// TestLiveSubscribeSmoke checks that repeating Subscribe for the same symbol
+// succeeds (Hub.Reconcile relies on it), that a push arrives, and that
+// unsubscribe then subscribe works again. Run while the symbol's market is open.
+func TestLiveSubscribeSmoke(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	p := liveProvider(t, ctx)
+	defer p.Close()
+	pushed := make(chan string, 64)
+	p.q.OnQuote(func(v *quote.PushQuote) {
+		if v != nil {
+			select {
+			case pushed <- v.Symbol:
+			default:
+			}
+		}
+	})
+	symbols := []string{"700.HK", "600519.SH"}
+	for _, s := range symbols {
+		for i := 1; i <= 2; i++ {
+			if e := p.Subscribe(ctx, s); e != nil {
+				t.Fatalf("subscribe %s attempt %d: %v", s, i, e)
+			}
+		}
+	}
+	select {
+	case s := <-pushed:
+		t.Logf("first push: %s", s)
+	case <-time.After(60 * time.Second):
+		t.Error("no push within 60s (market may be closed)")
+	}
+	for _, s := range symbols {
+		if e := p.Unsubscribe(ctx, s); e != nil {
+			t.Fatalf("unsubscribe %s: %v", s, e)
+		}
+		if e := p.Subscribe(ctx, s); e != nil {
+			t.Fatalf("resubscribe %s: %v", s, e)
+		}
+		if e := p.Unsubscribe(ctx, s); e != nil {
+			t.Fatalf("final unsubscribe %s: %v", s, e)
+		}
+	}
+}
+
+func TestLiveSmoke(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	p := liveProvider(t, ctx)
 	defer p.Close()
 
 	symbols := []string{"AAPL.US", "700.HK", "600519.SH"}

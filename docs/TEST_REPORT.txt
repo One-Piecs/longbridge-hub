@@ -30,3 +30,8 @@ Still unverified: token refresh, entitlement/permission profile, push subscripti
 Phase 3 partial (offline, macOS arm64, go1.27.4)
 owner: same-process exclusion, idempotent release, cross-process exclusion, lock freed after kill -9 of holder. GOOS=windows/linux go vet and build OK (not run).
 hub: Reconcile no-op when healthy, recovers failed subscribe and drops orphan upstream symbol, failed reconcile stays retryable, closed hub, Supervise recovers then stops on cancel. Fake provider assumes Subscribe is idempotent; not yet confirmed against the real SDK.
+
+Live subscribe smoke (2026-12-08 09:53 +0800, macOS arm64, go1.27.4, openapi-go v0.31.0; V2 Hub stopped during the run, restored after)
+$ LB_HUB_LIVE=1 LB_CLIENT_ID=<redacted> go test -count=1 -v -run 'LiveSubscribe|LiveSmoke' ./live
+PASS. 700.HK and 600519.SH: Subscribe twice per symbol returned no error (idempotent, which Hub.Reconcile assumes), first push received for 700.HK within 5s, Unsubscribe/Subscribe/Unsubscribe cycle OK. Quote session now reports "unknown". OAuth token reused from the SDK token store without a new authorization.
+Not verified: reconnect after network loss, subscription capacity near the account limit, push for 600519.SH (market pre-open at run time), ACK ambiguity under injected failure.
