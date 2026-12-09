@@ -10,11 +10,11 @@ import (
 
 	"github.com/One-Piecs/longbridge-hub/v3/hub"
 	"github.com/longbridge/openapi-go/quote"
+	quotev1 "github.com/longbridge/openapi-protobufs/gen/go/quote"
 )
 
 func (p *Provider) DesktopHistory(ctx context.Context, q hub.Query, endMS int64) (hub.Series, error) {
-	periods := map[string]quote.Period{"1m": quote.PeriodOneMinute, "5m": quote.PeriodFiveMinute, "15m": quote.PeriodFifteenMinute, "30m": quote.PeriodThirtyMinute, "1h": quote.PeriodSixtyMinute, "1d": quote.PeriodDay, "1w": quote.PeriodWeek, "1M": quote.PeriodMonth}
-	period, ok := periods[q.Period]
+	period, ok := desktopHistoryPeriod(q.Period)
 	if !ok {
 		return hub.Series{}, hub.ErrUnsupported
 	}
@@ -67,4 +67,29 @@ func (p *Provider) DesktopHistory(ctx context.Context, q hub.Query, endMS int64)
 		return 0
 	})
 	return out, nil
+}
+
+// The SDK exports only some enum aliases. The remaining V2 periods are
+// present in the pinned protobuf API and use the same native request.
+func desktopHistoryPeriod(period string) (quote.Period, bool) {
+	values := map[string]quotev1.Period{
+		"1m":  quotev1.Period_ONE_MINUTE,
+		"2m":  quotev1.Period_TWO_MINUTE,
+		"3m":  quotev1.Period_THREE_MINUTE,
+		"5m":  quotev1.Period_FIVE_MINUTE,
+		"10m": quotev1.Period_TEN_MINUTE,
+		"15m": quotev1.Period_FIFTEEN_MINUTE,
+		"20m": quotev1.Period_TWENTY_MINUTE,
+		"30m": quotev1.Period_THIRTY_MINUTE,
+		"45m": quotev1.Period_FORTY_FIVE_MINUTE,
+		"1h":  quotev1.Period_SIXTY_MINUTE,
+		"2h":  quotev1.Period_TWO_HOUR,
+		"3h":  quotev1.Period_THREE_HOUR,
+		"4h":  quotev1.Period_FOUR_HOUR,
+		"1d":  quotev1.Period_DAY,
+		"1w":  quotev1.Period_WEEK,
+		"1M":  quotev1.Period_MONTH,
+	}
+	v, ok := values[period]
+	return quote.Period(v), ok
 }

@@ -12,14 +12,30 @@ func desktopCandlePeriod(period string) time.Duration {
 	switch period {
 	case "1m", "":
 		return time.Minute
+	case "2m":
+		return 2 * time.Minute
+	case "3m":
+		return 3 * time.Minute
 	case "5m":
 		return 5 * time.Minute
+	case "10m":
+		return 10 * time.Minute
 	case "15m":
 		return 15 * time.Minute
+	case "20m":
+		return 20 * time.Minute
 	case "30m":
 		return 30 * time.Minute
+	case "45m":
+		return 45 * time.Minute
 	case "1h":
 		return time.Hour
+	case "2h":
+		return 2 * time.Hour
+	case "3h":
+		return 3 * time.Hour
+	case "4h":
+		return 4 * time.Hour
 	default:
 		return 0
 	}

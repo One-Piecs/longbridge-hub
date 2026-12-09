@@ -46,7 +46,7 @@ type DesktopCandleEvent struct {
 // The aggregator always consumes raw history and trades; forward display
 // is admitted only after a same-day completed-bar price comparison.
 func (s *QuoteService) desktopCandleAttempt(ctx context.Context, q Query, consume func(DesktopCandleEvent) error) error {
-	q, err := Validate(q)
+	q, err := validateDesktopQuery(q)
 	if err != nil || consume == nil {
 		return ErrInvalid
 	}

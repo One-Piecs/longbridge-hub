@@ -13,7 +13,7 @@ type DesktopHistoryProvider interface {
 }
 
 func (s *QuoteService) DesktopHistory(ctx context.Context, q Query, endMS int64) (Series, error) {
-	q, err := Validate(q)
+	q, err := validateDesktopQuery(q)
 	if err != nil || endMS < 0 || endMS > time.Now().UnixMilli() ||
 		(q.Session == "all" && !strings.HasSuffix(q.Symbol, ".US")) {
 		return Series{}, ErrInvalid
@@ -52,4 +52,17 @@ func (s *QuoteService) DesktopHistory(ctx context.Context, q Query, endMS int64)
 		prev = b.OpenAt
 	}
 	return out, request.Err()
+}
+
+// validateDesktopQuery extends only the volatile desktop contract. Research
+// history, persistence and public HTTP query validation keep their original
+// period constraints until their own coverage contracts are extended.
+func validateDesktopQuery(q Query) (Query, error) {
+	period := q.Period
+	if desktopCandlePeriod(period) > 0 && period != "" {
+		q.Period = "1m"
+	}
+	q, err := Validate(q)
+	q.Period = period
+	return q, err
 }

@@ -60,3 +60,10 @@ checked against the V2 session schedule, not treated as authoritative.
 Forward evidence is restricted to the current trading date, including the
 overnight business-day transition. Real overnight provider entitlement,
 seed and correction coverage still require live validation.
+
+All thirteen V2 native intraday periods now have explicit desktop query
+and pinned protobuf enum mappings (including 2m/3m/10m/20m/45m/2h/3h/4h).
+Only the volatile desktop contract is widened; strict research history,
+HTTP query validation and storage coverage remain unchanged. No new
+resampling algorithm is introduced. Non-native custom intervals still
+need the V2 grouped-history adapter.
