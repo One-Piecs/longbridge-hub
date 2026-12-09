@@ -1,6 +1,9 @@
 [Unit]
 Description=Longbridge Hub V3 (development live server)
 
+StartLimitIntervalSec=120
+StartLimitBurst=3
+
 [Service]
 Type=simple
 UMask=0077
@@ -8,8 +11,9 @@ WorkingDirectory=%h/.local/lib/longbridge-hub-v3
 Environment=LB_HUB_DATA=%h/.longbridge-hub-v3
 EnvironmentFile=%h/.config/longbridge-hub-v3/hub.env
 ExecStartPre=/bin/bash %h/.local/lib/longbridge-hub-v3/check-v2-stopped.sh
-ExecStart=%h/.local/lib/longbridge-hub-v3/longbridge-hub-v3
-Restart=no
+ExecStart=%h/.local/lib/longbridge-hub-v3/longbridge-hub-v3 serve --env-file %h/.config/longbridge-hub-v3/hub.env
+Restart=on-failure
+RestartSec=5s
 TimeoutStopSec=30
 KillSignal=SIGTERM
 

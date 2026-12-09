@@ -32,7 +32,7 @@ version) echo '{"module":"github.com/One-Piecs/longbridge-hub/v3/live","goos":"l
 doctor|auth)
   [[ "\$2" == --env-file && "\$3" == "\$HOME/.config/longbridge-hub-v3/hub.env" ]] || exit 1
   echo "\$1" >> "\$HOME/bin.log"
-  if [[ "\$1" == auth ]]; then [[ "\${MOCK_AUTH_FAIL:-0}" == 0 ]]; fi;;
+  if [[ "\$1" == auth ]]; then [[ "\${MOCK_AUTH_FAIL:-0}" == 0 ]] || exit 1; touch "\$HOME/authorized"; fi;;
 *) exit 1;;
 esac
 EOF
@@ -50,12 +50,12 @@ class H(http.server.BaseHTTPRequestHandler):
         if state.read_text().strip()!="active":
             self.send_error(503);return
         if self.path=="/health":
-            payload={"status":"auth_required"}
+            payload={"status":"running" if (home/"authorized").exists() else "auth_required"}
         elif self.path=="/v3/status":
             token=next(l.split("=",1)[1] for l in cfg.read_text().splitlines() if l.startswith("LB_HUB_TOKEN="))
             if self.headers.get("Authorization")!="Bearer "+token:
                 self.send_error(401);return
-            payload={"status":"auth_required","clients":0,"desired_symbols":0,"upstream_symbols":0,"limit":0,"epoch":0}
+            payload={"status":"ok" if (home/"authorized").exists() else "auth_required","clients":0,"desired_symbols":0,"upstream_symbols":0,"limit":0,"epoch":0}
         else:
             self.send_error(404);return
         self.send_response(200)
@@ -81,6 +81,7 @@ try:
     cfg.write_text(cfg.read_text().replace("LB_CLIENT_ID=\n","LB_CLIENT_ID=fixture-client\n"))
     call("--auth")
     assert state.read_text().strip()=="active" and "auth\n" in (home/"bin.log").read_text()
+    call("--status")
     call("--auth",ok=False,env={"MOCK_AUTH_FAIL":"1"})
     assert state.read_text().strip()=="inactive"
     call("--start",ok=False,env={"MOCK_V2_STATE":"active"})

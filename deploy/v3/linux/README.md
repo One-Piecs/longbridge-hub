@@ -18,10 +18,13 @@ no linger changes or sudo). A missing client ID is a healthy degraded
 
 The auth workflow checks the registered client ID, stops the V3 unit, validates
 the offline configuration, performs explicit OAuth, and starts the unit only
-on success. Failed authorization leaves it stopped. No browser authorization
+on success, requiring authenticated status ok after restart. Failed authorization leaves it stopped. No browser authorization
 during service start. Starting requires the standard unmodified local user unit,
 no effective drop-ins, and a stopped V2 user unit. Manual/remote account
-owners must still be stopped by the operator. No service management command
+owners must still be stopped by the operator. New installations use explicit managed configuration and bounded restart on failure
+(three starts per 120 seconds, five-second restart delay). Exact legacy units
+remain supported without silently rewriting them. auth_required does not exit
+and is not a restart trigger. No service management command
 changes V2, system-wide services, or user linger. Auth uses the explicit standard
 env-file; the V3 binary fills its historical fixed data directory only for
 that exact file. Start checks authenticated liveness (ok or auth_required);

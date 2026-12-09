@@ -17,7 +17,8 @@ done
 [[ -d "$data" && -O "$data" && $(stat -c %a "$data") == 700 ]] || fail 'expected private V3 data directory'
 [[ -f "$unit" && ! -L "$unit" && -O "$unit" && $(stat -c %h "$unit") == 1 ]] || fail 'expected installed V3 unit'
 [[ ! -e "$retired" && ! -L "$retired" && ! -e "$unit.d" && ! -L "$unit.d" ]] || fail 'existing retired unit or drop-ins'
-grep -Fxq 'ExecStart=%h/.local/lib/longbridge-hub-v3/longbridge-hub-v3' "$unit" || fail 'unexpected V3 unit'
+grep -Fxq 'ExecStart=%h/.local/lib/longbridge-hub-v3/longbridge-hub-v3' "$unit" ||
+  grep -Fxq 'ExecStart=%h/.local/lib/longbridge-hub-v3/longbridge-hub-v3 serve --env-file %h/.config/longbridge-hub-v3/hub.env' "$unit" || fail 'unexpected V3 unit'
 stopped() {
   local state
   state=$(systemctl --user show longbridge-hub-v3.service --property=ActiveState --value) || return 1

@@ -27,8 +27,10 @@ private "$bin" 700 && private "$cfg" 600 && private "$unit" 644 || fail 'invalid
 # Permit the exact previous static unit or the new installable unit only.
 legacy=0
 if ! cmp -s "$unit" "$here/longbridge-hub-v3.service"; then
-  cmp -s "$unit" <(sed '/^\[Install\]/,$d' "$here/longbridge-hub-v3.service" | head -n -1) || fail 'custom unit refused'
-  legacy=1
+  if ! cmp -s "$unit" "$here/longbridge-hub-v3.legacy.service"; then
+    cmp -s "$unit" <(sed '/^\[Install\]/,$d' "$here/longbridge-hub-v3.legacy.service" | head -n -1) || fail 'custom unit refused'
+    legacy=1
+  fi
 fi
 ctl(){ timeout 40 systemctl --user "$@"; }
 # Serialize wrapper service operations. The runtime/maintenance owner lock
@@ -77,7 +79,7 @@ ready(){
   if out=$(bash "$here/check-service.sh" 2>/dev/null); then
     printf '%s\n' "$out"; return 0
   else rc=$?; fi
-  if [[ "$rc" == 2 ]] && python3 -c 'import json,sys; v=json.load(sys.stdin); sys.exit(0 if v.get("authenticated_status")=="auth_required" and v.get("process_liveness") is True else 1)' <<<"$out"; then
+  if [[ "${1:-}" != require-auth ]] && [[ "$rc" == 2 ]] && python3 -c 'import json,sys; v=json.load(sys.stdin); sys.exit(0 if v.get("authenticated_status")=="auth_required" and v.get("process_liveness") is True else 1)' <<<"$out"; then
     printf '%s\n' "$out"; return 0
   fi
   return 1
@@ -85,7 +87,7 @@ ready(){
 start_service(){
   local s
   s=$(state) || fail 'cannot inspect V3 state'
-  if [[ "$s" == active ]]; then ready || fail 'already active but authenticated check failed'; return; fi
+  if [[ "$s" == active ]]; then ready "${1:-}" || fail 'already active but authenticated check failed'; return; fi
   stopped || fail 'V3 service transitioning'
   preflight
   if ! ctl start "$name"; then stop_service || fail 'start failed and stop not confirmed'; fail 'service start failed; left stopped'; fi
@@ -93,7 +95,7 @@ start_service(){
   local deadline=$((SECONDS+25))
   while (( SECONDS < deadline )); do
     s=$(state) || break
-    if [[ "$s" == active ]] && ready && [[ $(state) == active ]]; then return 0; fi
+    if [[ "$s" == active ]] && ready "${1:-}" && [[ $(state) == active ]]; then return 0; fi
     [[ "$s" == active || "$s" == activating ]] || break
     sleep 1
   done
@@ -119,7 +121,7 @@ case "$op" in
     stop_service || fail 'stop not confirmed'
     preflight
     if ! "$bin" auth --env-file "$cfg"; then fail 'authorization failed; service left stopped'; fi
-    start_service;;
+    start_service require-auth;;
   uninstall)
     stop_service || fail 'stop not confirmed'
     ctl disable "$name" || fail 'cannot disable user unit'
