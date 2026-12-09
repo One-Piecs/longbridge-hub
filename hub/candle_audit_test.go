@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"testing"
 	"time"
@@ -74,4 +75,73 @@ func TestAuditPendingProjection(t *testing.T){
 	if len(got)!=1 || got[0]!=200{t.Fatalf("RTH pending=%v",got)}
 	got=s.auditTimes(SessionAll)
 	if len(got)!=3 || got[0]!=100 || got[2]!=300{t.Fatalf("ETH pending=%v",got)}
+}
+
+func TestAuditOverflowNotifiesOnce(t *testing.T){
+	s:=&candleSubEntry{}
+	for i:=1;i<=maxCandleRing;i++{
+		if !s.markAuditPending(barRevisionKey{time:int64(i),session:TradeSessionPre}){t.Fatal("premature limit")}
+	}
+	if !s.markAuditPending(barRevisionKey{time:int64(maxCandleRing+1),session:TradeSessionPre}) || !s.auditOverflow{t.Fatal("first overflow lost")}
+	if s.markAuditPending(barRevisionKey{time:int64(maxCandleRing+2),session:TradeSessionPre}){t.Fatal("overflow notification repeated")}
+	if s.auditNotice(SessionIntraday)["pendingOverflow"]!=true{t.Fatal("RTH missed unknown range")}
+}
+
+func TestAuditHintQueuedDuringSnapshot(t *testing.T){
+	at:=time.Unix(1000,0)
+	up:=&auditUpstream{rows:[]NormalizedCandlestick{auditBar(700,100,TradeSessionPre),auditBar(800,101,TradeSessionPre)}}
+	limiter:=newTestLimiter()
+	defer limiter.Close()
+	h:=NewSubscriptionHub(SubscriptionHubOptions{Upstream:up,Limiter:limiter,UnifiedUSSessions:true,Now:func()time.Time{return at}})
+	defer h.Close()
+	sock:=newFakeSocket()
+	client:=h.RegisterClient(newReliableOutboundSocket(sock,"c","e"))
+	key:="AAPL.US:1m"
+	h.mu.Lock()
+	client.candleKeys[key]=SessionAll
+	client.candlePending[key]=&clientCandlePending{}
+	h.candleSubs[key]=&candleSubEntry{symbol:"AAPL.US",period:Period1m,session:SessionAll,refCount:1}
+	h.liveCandles[key]=&liveCandleEntry{session:SessionAll,bars:[]NormalizedCandlestick{up.rows[0]}}
+	h.mu.Unlock()
+	h.auditOneCandleSeries()
+	h.mu.Lock()
+	n:=len(client.candlePending[key].notices)
+	h.mu.Unlock()
+	if n!=1{t.Fatalf("queued notices=%d",n)}
+	h.sendJSON(client.WS,map[string]any{"type":"candlesticks_snapshot"})
+	h.flushCandlePending(client,key)
+	sock.mu.Lock()
+	defer sock.mu.Unlock()
+	if len(sock.sent)!=2||sock.sent[0]["type"]!="candlesticks_snapshot"||sock.sent[1]["type"]!="candle_reconcile_needed"{t.Fatalf("frames=%+v",sock.sent)}
+}
+
+func TestUnifiedUSConcurrentSubscribersShareOneWireSeed(t *testing.T){
+	up:=&stubSubUpstream{}
+	limiter:=newTestLimiter()
+	defer limiter.Close()
+	h:=NewSubscriptionHub(SubscriptionHubOptions{Upstream:up,Limiter:limiter,UnifiedUSSessions:true})
+	defer h.Close()
+	const clients=32
+	var wg sync.WaitGroup
+	for i:=0;i<clients;i++{
+		c:=h.RegisterClient(newReliableOutboundSocket(newFakeSocket(),"c","e"))
+		mode:="all"
+		if i%2==0{mode="intraday"}
+		wg.Add(1)
+		go func(){
+			defer wg.Done()
+			req:=map[string]json.RawMessage{"symbol":json.RawMessage(`"AAPL.US"`),"period":json.RawMessage(`"1m"`),"session":json.RawMessage(`"`+mode+`"`)}
+			if err:=h.handleSubscribeCandlesticks(t.Context(),c,req);err!=nil{t.Error(err)}
+		}()
+	}
+	wg.Wait()
+	up.mu.Lock()
+	calls:=up.subCandleCalls
+	up.mu.Unlock()
+	h.mu.Lock()
+	entry:=h.candleSubs["AAPL.US:1m"]
+	refs:=0
+	if entry!=nil{refs=entry.refCount}
+	h.mu.Unlock()
+	if calls!=1||refs!=clients{t.Fatalf("wire seeds=%d refs=%d want 1/%d",calls,refs,clients)}
 }

@@ -128,18 +128,19 @@ func (h *SubscriptionHub) auditOneCandleSeries() {
 	var notices []notice
 	for c:=range h.clients {
 		requested,ok:=c.candleKeys[key]
-		if !c.Reliable || !ok || c.candlePending[key]!=nil {continue}
+		if !c.Reliable || !ok {continue}
 		affected:=projectAuditRows(diffs,requested)
-		if len(affected)==0 {continue}
-		first,last:=affected[0].Time,affected[0].Time
-		for _,row:=range affected {first=min(first,row.Time);last=max(last,row.Time)}
-		notices=append(notices,notice{c.WS,map[string]any{
+		if len(affected)==0 && !target.auditOverflow {continue}
+		var first,last int64
+		for _,row:=range affected {if first==0||row.Time<first{first=row.Time};last=max(last,row.Time)}
+		frame:=map[string]any{
 			"type":"candle_reconcile_needed","symbol":symbol,"period":period,
 			"reason":"closed_bar_mismatch","from":first,"to":last,
 			"repairedCandles":projectAuditRows(repaired,requested),
 			"pendingTimes":target.auditTimes(requested),
 			"pendingOverflow":target.auditOverflow,
-		}})
+		}
+		if h.queueOrSendCandleNoticeLocked(c,key,frame){notices=append(notices,notice{c.WS,frame})}
 	}
 	h.mu.Unlock()
 	for _,n:=range notices {h.sendJSONClass(n.ws,n.frame,outboundReliable)}
@@ -149,7 +150,11 @@ func (s *candleSubEntry) markAuditPending(k barRevisionKey)bool {
 	s.auditMismatch=true
 	if s.auditPending==nil {s.auditPending=make(map[barRevisionKey]struct{})}
 	if _,ok:=s.auditPending[k];ok{return false}
-	if len(s.auditPending)>=maxCandleRing {s.auditOverflow=true;return false}
+	if len(s.auditPending)>=maxCandleRing {
+		firstOverflow:=!s.auditOverflow
+		s.auditOverflow=true
+		return firstOverflow
+	}
 	s.auditPending[k]=struct{}{}
 	return true
 }
@@ -158,16 +163,18 @@ func (h *SubscriptionHub) noteLateRepairedCandle(key string,event NormalizedPush
 	h.mu.Lock()
 	sub:=h.candleSubs[key]
 	if sub==nil || !sub.markAuditPending(barRevisionKey{time:event.Candlestick.Time,session:event.Candlestick.Session}) {h.mu.Unlock();return}
-	targets:=h.matchingClientsLocked(func(c *ClientSession)bool{
-		mode,ok:=c.candleKeys[key]
-		return c.Reliable && ok && candleSessionMatches(mode,event.Candlestick.Session)
-	})
-	h.mu.Unlock()
-	h.broadcastTargetsClass(targets,map[string]any{
+	frame:=map[string]any{
 		"type":"candle_reconcile_needed","symbol":event.Symbol,"period":event.Period,
 		"reason":"closed_bar_mismatch","from":event.Candlestick.Time,"to":event.Candlestick.Time,
-		"pendingTimes":[]int64{event.Candlestick.Time},
-	},outboundReliable)
+		"pendingTimes":[]int64{event.Candlestick.Time},"pendingOverflow":sub.auditOverflow,
+	}
+	targets:=h.matchingClientsLocked(func(c *ClientSession)bool{
+		mode,ok:=c.candleKeys[key]
+		return c.Reliable && ok && (candleSessionMatches(mode,event.Candlestick.Session)||sub.auditOverflow) &&
+			h.queueOrSendCandleNoticeLocked(c,key,frame)
+	})
+	h.mu.Unlock()
+	h.broadcastTargetsClass(targets,frame,outboundReliable)
 }
 
 func projectAuditRows(rows []NormalizedCandlestick, session SessionMode) []NormalizedCandlestick {
@@ -242,4 +249,21 @@ func(s *candleSubEntry)auditNotice(mode SessionMode)map[string]any{
 		"reason":"closed_bar_mismatch","from":from,"to":to,
 		"pendingTimes":times,"pendingOverflow":s.auditOverflow,
 	}
+}
+
+// The snapshot publisher drains these reliable notices before releasing
+// the subscription's pending event queue. A bounded queue failure closes
+// the client rather than silently discarding a correction or integrity mark.
+// Caller holds h.mu; payload must be immutable after enqueue.
+func(h *SubscriptionHub)queueOrSendCandleNoticeLocked(c *ClientSession,key string,frame map[string]any)bool{
+	p:=c.candlePending[key]
+	if p==nil{return true}
+	if !p.overflow{
+		if len(p.notices)+len(p.events)>=maxCandleRing{
+			p.overflow=true
+			p.notices=nil
+			p.events=nil
+		}else{p.notices=append(p.notices,frame)}
+	}
+	return false
 }

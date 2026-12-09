@@ -91,6 +91,7 @@ type ClientSession struct {
 }
 
 type clientCandlePending struct {
+	notices []map[string]any
 	events    []NormalizedPushCandlestick
 	overflow  bool
 	ambiguous bool
@@ -1669,19 +1670,6 @@ func (h *SubscriptionHub) handleCandlestickPush(event NormalizedPushCandlestick)
 		return
 	}
 	h.mu.Lock()
-	var rowNotice map[string]any
-	if sub := h.candleSubs[key]; sub != nil {
-		sub.lastActivity = h.now()
-		if h.unifiedUSSessions && event.Gap==nil && event.Candlestick.Ambiguous &&
-			sub.session==SessionAll && MustDetectMarket(sub.symbol)==MarketUS && isMinutePeriod(sub.period) &&
-			event.Candlestick.Time>0 && sub.markAuditPending(barRevisionKey{time:event.Candlestick.Time,session:event.Candlestick.Session}) {
-			rowNotice=map[string]any{
-				"type":"candle_reconcile_needed","symbol":event.Symbol,"period":event.Period,
-				"reason":"closed_bar_mismatch","from":event.Candlestick.Time,"to":event.Candlestick.Time,
-				"pendingTimes":[]int64{event.Candlestick.Time},"pendingOverflow":sub.auditOverflow,
-			}
-		}
-	}
 	if event.Candlestick.Ambiguous && event.Gap != nil {
 		// A gap-bearing ambiguous event is an invalidation: the series crossed an
 		// interval it cannot verify, so every subscriber must resync.
@@ -1712,6 +1700,19 @@ func (h *SubscriptionHub) handleCandlestickPush(event NormalizedPushCandlestick)
 			return
 		}
 	}
+ 	var rowNotice map[string]any
+	if sub := h.candleSubs[key]; sub != nil {
+		sub.lastActivity = h.now()
+		if h.unifiedUSSessions && event.Gap==nil && event.Candlestick.Ambiguous &&
+			sub.session==SessionAll && MustDetectMarket(sub.symbol)==MarketUS && isMinutePeriod(sub.period) &&
+			event.Candlestick.Time>0 && sub.markAuditPending(barRevisionKey{time:event.Candlestick.Time,session:event.Candlestick.Session}) {
+			rowNotice=map[string]any{
+				"type":"candle_reconcile_needed","symbol":event.Symbol,"period":event.Period,
+				"reason":"closed_bar_mismatch","from":event.Candlestick.Time,"to":event.Candlestick.Time,
+				"pendingTimes":[]int64{event.Candlestick.Time},"pendingOverflow":sub.auditOverflow,
+			}
+		}
+	}
 	if sub := h.candleSubs[key]; sub != nil && sub.bootstrap != nil && !sub.bootstrap.uncertain {
 		if len(sub.bootstrap.pending) >= maxCandleRing {
 			sub.bootstrap.uncertain = true
@@ -1727,9 +1728,10 @@ func (h *SubscriptionHub) handleCandlestickPush(event NormalizedPushCandlestick)
 		}
 		if pending := c.candlePending[key]; pending != nil {
 			if !pending.overflow {
-				if len(pending.events) >= maxCandleRing {
+				if len(pending.events)+len(pending.notices) >= maxCandleRing {
 					pending.overflow = true
 					pending.events = nil
+					pending.notices = nil
 				} else {
 					pending.events = append(pending.events, event)
 				}
@@ -1742,7 +1744,8 @@ func (h *SubscriptionHub) handleCandlestickPush(event NormalizedPushCandlestick)
 	if rowNotice!=nil {
 		integrityTargets=h.matchingClientsLocked(func(c *ClientSession)bool{
 			mode,ok:=c.candleKeys[key]
-			return c.Reliable && ok && candleSessionMatches(mode,event.Candlestick.Session)
+			return c.Reliable && ok && (candleSessionMatches(mode,event.Candlestick.Session) || rowNotice["pendingOverflow"]==true) &&
+				h.queueOrSendCandleNoticeLocked(c,key,rowNotice)
 		})
 	}
 	h.mu.Unlock()
@@ -1792,6 +1795,13 @@ func (h *SubscriptionHub) flushCandlePending(session *ClientSession, key string)
 			pending.ambiguous = false
 			h.mu.Unlock()
 			h.sendError(session.WS, "CANDLE_AMBIGUOUS", "Candlestick requires historical reconciliation")
+			continue
+		}
+		if len(pending.notices)>0 {
+			notices:=pending.notices
+			pending.notices=nil
+			h.mu.Unlock()
+			for _,notice:=range notices {h.sendJSONClass(session.WS,notice,outboundReliable)}
 			continue
 		}
 		if len(pending.events) == 0 {

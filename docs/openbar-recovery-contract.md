@@ -85,3 +85,11 @@ The optional pendingTimes list is Unix seconds; pendingOverflow means the
 bounded list is incomplete and must fail closed. A consumer may continue
 display, but must not treat an unresolved forming bar as a verified closed
 bar. The same mechanism covers detected short gaps and late repaired trades.
+
+Integrity notices generated during subscription publication are buffered in
+the same bounded pending queue as live events and drained before pending
+bars. First overflow is a reliable unknown-coverage transition, including
+for RTH views; queue overflow fails closed. Stale rejected pushes cannot
+mark a clean row dirty. The concurrent subscription regression exercises
+32 mixed RTH/ETH clients sharing one upstream seed (mock upstream, not a
+live entitlement or throughput benchmark).
