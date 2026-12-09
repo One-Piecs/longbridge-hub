@@ -47,7 +47,8 @@ type Session struct{
  Quotes *hub.QuoteService
  History *History
  HistoryService *HistoryService
- Entitlement *entitlement.Service
+ Entitlement *PermissionService
+ Factors *FactorService
  Minute *historysync.MinuteRunner
 }
 
@@ -83,7 +84,9 @@ func Run(parent context.Context,o Options,prepare func()(func(),error),factory F
  if errors.Is(e,ErrAuthRequired){
   if conn.Provider!=nil{return fmt.Errorf("invalid auth-required factory result")}
   if e=ctx.Err();e!=nil{return e}
-  return use(ctx,Session{State:"auth_required",Entitlement:entitlement.New(entitlement.Unknown("auth_required"),nil)})
+  permissions:=newPermissionService(ctx,entitlement.New(entitlement.Unknown("auth_required"),nil))
+  defer permissions.drain()
+  return use(ctx,Session{State:"auth_required",Entitlement:permissions})
  }
  if e!=nil{return e}
  if e=ctx.Err();e!=nil{return e}
@@ -92,10 +95,12 @@ func Run(parent context.Context,o Options,prepare func()(func(),error),factory F
  policy:=o.QuotePolicy
  if policy==(hub.QuotePolicy{}){policy=hub.DefaultQuotePolicy()}
  quotes,e:=hub.NewQuoteServiceContext(ctx,market,policy);if e!=nil{return e}
- session:=Session{State:"ok",Market:market,Quotes:quotes,Entitlement:conn.Permissions}
+ permissions:=newPermissionService(ctx,conn.Permissions)
+ session:=Session{State:"ok",Market:market,Quotes:quotes,Entitlement:permissions}
  defer func(){
   stop()
   quotes.Drain()
+  permissions.drain()
   if session.History!=nil{result=errors.Join(result,session.History.Close())}
  }()
  if o.HistoryEnabled{
@@ -105,6 +110,10 @@ func Run(parent context.Context,o Options,prepare func()(func(),error),factory F
   if e!=nil{return fmt.Errorf("initialize market database: %w",e)}
   session.HistoryService,e=NewHistoryService(session.History,o.Source,o.Scope,o.Basis)
   if e!=nil{return e}
+  if session.History.Factors()!=nil{
+   session.Factors,e=NewFactorService(session.HistoryService)
+   if e!=nil{return e}
+  }
   if len(o.Minute.Targets)>0{
    session.Minute,e=historysync.NewMinuteRunnerWithRepair(o.Minute,session.History.Coalescer(),session.History.Store())
    if e!=nil{return e}

@@ -23,4 +23,4 @@ func captureStartupPermissions(transport string,p func()*quote.UserProfile,now t
 func rawPermissions(p *quotev1.UserQuoteProfileResponse,now time.Time)permissionHealth{return lbprovider.RawPermissions(p,now)}
 func newPermissionService(transport string,q *quote.QuoteContext,now time.Time)*permissionService{return lbprovider.NewPermissionService(transport,q,now)}
 func withPermissionHealth(next http.Handler,token,status string,p permissionHealth)http.Handler{return httpapi.WithPermissionHealth(next,token,status,p)}
-func withPermissionService(next http.Handler,token,status string,s *permissionService)http.Handler{return httpapi.WithPermissionService(next,token,status,s)}
+func withPermissionService(next http.Handler,token,status string,s httpapi.PermissionService)http.Handler{return httpapi.WithPermissionService(next,token,status,s)}

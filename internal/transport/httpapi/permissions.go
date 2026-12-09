@@ -1,12 +1,19 @@
 package httpapi
-import("crypto/subtle";"encoding/json";"errors";"net/http";"time";"github.com/One-Piecs/longbridge-hub/v3/internal/entitlement")
+import("context";"crypto/subtle";"encoding/json";"errors";"net/http";"time";"github.com/One-Piecs/longbridge-hub/v3/internal/entitlement")
 // Bare /health retains the exact liveness wire contract. Detailed health
 // is an explicit authenticated local read; no SDK, provider or DB calls.
 func WithPermissionHealth(next http.Handler,token,status string,p entitlement.Snapshot)http.Handler{
 	return WithPermissionService(next,token,status,entitlement.New(p,nil))
 }
 
-func WithPermissionService(next http.Handler,token,status string,s *entitlement.Service)http.Handler{
+// PermissionService is implemented by both the detached entitlement service
+// and the Engine lifetime-bound facade.
+type PermissionService interface{
+ Read() entitlement.Snapshot
+ Refresh(context.Context,time.Time)(entitlement.Snapshot,error)
+}
+
+func WithPermissionService(next http.Handler,token,status string,s PermissionService)http.Handler{
 	return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
 		refresh:=r.URL.Path=="/v3/permissions/refresh"
 		if !refresh&&(r.URL.Path!="/health"||r.URL.RawQuery==""){

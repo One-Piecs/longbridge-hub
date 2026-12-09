@@ -8,13 +8,21 @@ import (
 
 // HistoryHandler borrows resources; it never owns their lifecycle.
 func HistoryHandler(h *engine.History,c historyapi.Config,factorSource,adminToken string)(http.Handler,error){
- var factors historyapi.FactorReader
- if h.Factors()!=nil{factors=h.Factors()}
  service,e:=engine.NewHistoryService(h,c.Source,c.Scope,c.Basis)
  if e!=nil{return nil,e}
+ var factors historyapi.FactorReader
+ var factorService *engine.FactorService
+ if h.Factors()!=nil{
+  factorService,e=engine.NewFactorService(service)
+  if e!=nil{return nil,e}
+  factors=factorService
+ }
  handler,e:=historyapi.NewWithFactors(service,service,c,h.Budget,factors,factorSource)
  if e!=nil{return nil,e}
- if adminToken!=""{return historyapi.WithFactorImport(handler,c,factorSource,adminToken,h.Factors())}
+ if adminToken!=""{
+  if factorService==nil{return historyapi.WithFactorImport(handler,c,factorSource,adminToken,nil)}
+  return historyapi.WithFactorImport(handler,c,factorSource,adminToken,factorService)
+ }
  return handler,nil
 }
 

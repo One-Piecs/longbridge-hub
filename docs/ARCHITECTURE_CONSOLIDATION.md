@@ -137,3 +137,11 @@ persistent budget as the internal session facade. Close cancels and drains
 admitted service calls before joining coalesced work and closing databases.
 Raw factor and candle-quality access remain internal adapter paths; they are
 not a public Native API. HTTP wire validation and status mapping stay intact.
+
+P3 permission and factor admission: Session exposes a lifetime-bound
+permission facade and waits for admitted refreshes before provider close.
+Detached permission reads remain local snapshots. Factor selection and
+registration now use a typed facade shared by the HTTP adapter and Session,
+with owner dataset/source checks, explicit write authorization and History
+lifetime admission. HTTP tokens, input digest validation, concurrency lanes
+and wire receipts remain adapter concerns pending P4 contract consolidation.
