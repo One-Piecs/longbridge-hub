@@ -75,7 +75,7 @@ func OpenExistingFactorRegistryReadOnly(ctx context.Context,path string)(*adjust
 	var app,version int
 	if err=db.QueryRowContext(ctx,"PRAGMA application_id").Scan(&app);err!=nil{db.Close();return nil,err}
 	if err=db.QueryRowContext(ctx,"PRAGMA user_version").Scan(&version);err!=nil{db.Close();return nil,err}
-	if app!=0x4c424146||version!=1{db.Close();return nil,errors.New("not an existing V3 factor registry")}
+	if app!=0x4c424146||version!=adjustment.RegistrySchemaVersion{db.Close();return nil,errors.New("not an existing V3 factor registry")}
 	r,err:=adjustment.OpenRegistry(ctx,db,1024)
 	if err!=nil{db.Close();return nil,err}
 	return r,nil

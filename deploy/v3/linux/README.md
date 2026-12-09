@@ -12,14 +12,14 @@ checked at its prior authentication level; an inactive/failed unit stays stopped
 Backup permission is mandatory if market.db exists. The previous binary and
 backup are retained. A failed activation attempts binary rollback only if the
 quiescent market bytes still match the pre-switch snapshot; any changed or new
-database, sidecars, or factor registry blocks automatic rollback. No database
+database, sidecars, or changed factor registry blocks automatic rollback. No database
 is overwritten or restored in place. A durable private upgrade.pending journal
 blocks subsequent managed operations except stop and explicit recovery; recovery
 returns to the previous binary/state, not the interrupted target. Raw systemctl
 and internal offline scripts bypass this wrapper; do not invoke them concurrently
 or reboot during an unresolved transaction. Inspect the journal and stop the unit
 before operator intervention. No release discovery/download, signature verification,
-cross-schema or factor-aware switch. --offline retains the previous stopped-only
+cross-schema switch. Managed paired switches require explicit Market V6 and Factor V1 declarations from both binaries, a verified paired backup outside the data tree, and exact hashes of both databases before rollback. Old binaries without the factor declaration cannot switch a populated pair. --offline retains the previous market-only stopped-only
 mode. Service liveness is not proof of market readiness.
 
 ---

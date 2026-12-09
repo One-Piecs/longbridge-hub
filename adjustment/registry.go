@@ -13,6 +13,9 @@ import (
 )
 
 const registryApplicationID = 0x4c424146 // LBAF
+
+// RegistrySchemaVersion is the exact supported on-disk factor schema.
+const RegistrySchemaVersion = 1
 const maxFactorPayload = 1 << 20
 
 var ErrFactorUnavailable = errors.New("no applicable factor snapshot")
@@ -68,7 +71,7 @@ func OpenRegistry(ctx context.Context, db *sql.DB, maxVersions int) (*Registry, 
 	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return nil, err
 	}
-	if app != registryApplicationID || version != 1 {
+	if app != registryApplicationID || version != RegistrySchemaVersion {
 		if err = tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").Scan(&objects); err != nil {
 			return nil, err
 		}

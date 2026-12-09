@@ -17,7 +17,7 @@ def validate(fields):
     require(all(re.fullmatch(r"[0-9a-f]{64}", v) for v in (old, target)))
     require(old != target and prior in ("inactive", "ok", "auth_required"))
     require(permit in ("0", "1"))
-    require(snapshot in ("pending", "absent") or re.fullmatch(r"[0-9a-f]{64}", snapshot))
+    require(snapshot in ("pending", "absent") or re.fullmatch(r"[0-9a-f]{64}(:[0-9a-f]{64})?", snapshot))
     return " ".join(fields) + "\n"
 
 def read(path):

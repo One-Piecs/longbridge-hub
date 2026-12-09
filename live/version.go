@@ -5,6 +5,7 @@ import(
 	"io"
 	"runtime"
 	"runtime/debug"
+	"github.com/One-Piecs/longbridge-hub/v3/adjustment"
 )
 
 // Offline build identity; never invokes configuration, OAuth or storage.
@@ -15,9 +16,10 @@ func writeVersion(w io.Writer)error{
 		GOARCH string `json:"goarch"`
 		CGO string `json:"cgo"`
 		Schema int `json:"schema"`
+		FactorSchema int `json:"factor_schema"`
 		Commit string `json:"commit"`
 	}
-	v:=info{GOOS:runtime.GOOS,GOARCH:runtime.GOARCH,Schema:doctorSchemaVersion}
+	v:=info{GOOS:runtime.GOOS,GOARCH:runtime.GOARCH,Schema:doctorSchemaVersion,FactorSchema:adjustment.RegistrySchemaVersion}
 	if b,ok:=debug.ReadBuildInfo();ok{
 		v.Module=b.Path
 		for _,s:=range b.Settings{switch s.Key{case "CGO_ENABLED":v.CGO=s.Value;case "vcs.revision":v.Commit=s.Value}}

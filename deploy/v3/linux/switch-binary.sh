@@ -6,12 +6,13 @@ fail() { printf 'V3 switch: %s\n' "$*" >&2; exit 1; }
 [[ $# -ge 2 ]] || fail 'usage: switch-binary.sh --sha256 DIGEST [--backup NEW_ABSOLUTE_DIR] [--expect-market HASH|absent]'
 [[ $1 == --sha256 && $2 =~ ^[0-9a-f]{64}$ ]] || fail 'trusted SHA-256 required'
 digest=$2
-backup=; expected=
+backup=; expected=; expected_factor=
 shift 2
 while (( $# )); do
   [[ $# -ge 2 ]] || fail 'missing switch argument'
   case "$1" in
     --backup) [[ -z "$backup" && $2 == /* ]] || fail 'absolute new backup directory required'; backup=$2;;
+    --expect-factor) [[ -z "$expected_factor" && $2 =~ ^[0-9a-f]{64}$ ]] || fail 'invalid expected factor hash'; expected_factor=$2;;
     --expect-market) [[ -z "$expected" && ( $2 == absent || $2 =~ ^[0-9a-f]{64}$ ) ]] || fail 'invalid expected market hash'; expected=$2;;
     *) fail 'unexpected switch argument';;
   esac
@@ -68,19 +69,33 @@ no_sidecars() {
   done
 }
 no_sidecars || fail 'SQLite sidecars present; require clean offline state'
-no_factors() {
+factor="$data/factors.db"
+factor_state(){
   local p
-  for p in "$data/factors.db" "$data/factors.db-wal" "$data/factors.db-shm" "$data/factors.db-journal"; do
+  for p in "$factor-wal" "$factor-shm" "$factor-journal"; do
     [[ ! -e "$p" && ! -L "$p" ]] || return 1
   done
+  if [[ -n "$expected_factor" ]]; then
+    private_file "$factor" 600 && [[ $(hash "$factor") == "$expected_factor" ]]
+  else
+    [[ ! -e "$factor" && ! -L "$factor" ]]
+  fi
 }
-no_factors || fail 'factor-aware binary switch not yet supported; use paired offline backup'
+factor_state || fail 'unexpected factor database or sidecars'
+if [[ -n "$expected_factor" ]]; then
+  [[ "$expected" =~ ^[0-9a-f]{64}$ && -n "$backup" ]] || fail 'paired snapshot and backup required'
+  bash "$here/factor-compatible.sh" "$active" "$tmp" || fail 'factor schema incompatible'
+fi
 dbhash=
 if [[ -e "$db" || -L "$db" ]]; then
   private_file "$db" 600 || fail 'invalid private market.db'
   [[ -n "$backup" ]] || fail 'existing market.db requires --backup and permission to retain a copy'
   dbhash=$(hash "$db")
-  bash "$here/backup-market.sh" --permit-backup "$backup"
+  if [[ -n "$expected_factor" ]]; then
+    python3 "$here/paired-backup.py" backup --permit-backup "$backup"
+  else
+    bash "$here/backup-market.sh" --permit-backup "$backup"
+  fi
 else
   [[ -z "$backup" ]] || fail 'no market.db to back up'
 fi
@@ -91,10 +106,13 @@ exec 9>>"$data/owner.lock"
 flock -n 9 || fail 'V3 owner lock held'
 stopped || fail 'service state changed'
 no_sidecars || fail 'database sidecars appeared'
-no_factors || fail 'factor registry appeared; switch refused'
+factor_state || fail 'factor database changed since backup'
 [[ -z "$expected" || "$expected" == "${dbhash:-absent}" ]] || fail 'market database differs from transaction snapshot'
 if [[ -n "$dbhash" ]]; then
   private_file "$db" 600 && [[ $(hash "$db") == "$dbhash" ]] || fail 'database changed since backup'
+  if [[ -n "$expected_factor" ]]; then
+    python3 "$here/paired-backup.py" verify "$backup"
+  else
   python3 - "$db" "$backup" <<'PY'
 import json, sqlite3, sys
 from contextlib import closing
@@ -111,6 +129,7 @@ with closing(sqlite3.connect(db.as_uri()+"?mode=ro&immutable=1", uri=True)) as c
 if json.loads((backup/"MANIFEST.json").read_text()).get("schema_version") != 6:
     raise SystemExit("backup schema mismatch")
 PY
+  fi
 else
   [[ ! -e "$db" && ! -L "$db" ]] || fail 'database appeared'
 fi
@@ -127,9 +146,10 @@ else
   rm -- "$saved"
 fi
 # Same-directory rename is atomic; the old candidate is preserved.
-python3 - "$tmp" "$app" <<'PY'
+python3 - "$tmp" "$app" "$previous" <<'PY'
 import os,sys
-with open(sys.argv[1],"rb") as f: os.fsync(f.fileno())
+for p in (sys.argv[1],sys.argv[3]):
+    with open(p,"rb") as f: os.fsync(f.fileno())
 fd=os.open(sys.argv[2],os.O_RDONLY|os.O_DIRECTORY)
 try: os.fsync(fd)
 finally: os.close(fd)

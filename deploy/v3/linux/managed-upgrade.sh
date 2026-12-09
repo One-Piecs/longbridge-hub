@@ -2,23 +2,23 @@
 # Sourced only by manage-service.sh with the V3 operation lock held.
 # No data restore, cross-schema upgrade or provider probe.
 upgrade_hash(){ local h; h=$(sha256sum < "$1") || return 1; printf '%s' "${h%% *}"; }
-no_factor_files(){
-  local p
-  for p in "$data/factors.db" "$data/factors.db-wal" "$data/factors.db-shm" "$data/factors.db-journal"; do
-    [[ ! -e "$p" && ! -L "$p" ]] || return 1
-  done
-}
+factor_present(){ [[ -e "$data/factors.db" || -L "$data/factors.db" ]]; }
 market_snapshot(){
-  local p
-  no_factor_files || return 1
-  for p in "$data/market.db-wal" "$data/market.db-shm" "$data/market.db-journal"; do
-    [[ ! -e "$p" && ! -L "$p" ]] || return 1
+  local p suffix market=absent factor
+  for p in "$data/market.db" "$data/factors.db"; do
+    for suffix in -wal -shm -journal; do
+      [[ ! -e "$p$suffix" && ! -L "$p$suffix" ]] || return 1
+    done
+    if [[ -e "$p" || -L "$p" ]]; then
+      [[ ! -L "$p" ]] && private "$p" 600 || return 1
+    fi
   done
-  p="$data/market.db"
-  if [[ -e "$p" || -L "$p" ]]; then
-    [[ ! -L "$p" ]] && private "$p" 600 || return 1
-    upgrade_hash "$p"
-  else printf absent; fi
+  if [[ -f "$data/market.db" ]]; then market=$(upgrade_hash "$data/market.db") || return 1; fi
+  if factor_present; then
+    [[ "$market" != absent ]] || return 1
+    factor=$(upgrade_hash "$data/factors.db") || return 1
+    printf '%s:%s' "$market" "$factor"
+  else printf '%s' "$market"; fi
 }
 # Write a private, durable, fixed-format journal; never source it.
 journal_write(){
@@ -32,12 +32,19 @@ journal_read(){
 }
 transaction_switch(){
   local to=$1 dest
-  local args=(--sha256 "$to" --expect-market "$snapshot")
+  local args=(--sha256 "$to" --expect-market "${snapshot%%:*}")
   if [[ "$snapshot" != absent ]]; then
     [[ "$permit" == 1 ]] || return 1
-    dest=$(mktemp -d "$data/pre-switch.XXXXXXXX") || return 1
-    args+=(--backup "$dest/market")
-    printf 'Local backup destination: %s\n' "$dest/market"
+    if [[ "$snapshot" == *:* ]]; then
+      # Paired backups must live outside the data/config/app trees.
+      dest=$(mktemp -d "$HOME/.longbridge-hub-v3-pair.XXXXXXXX") || return 1
+      args+=(--expect-factor "${snapshot#*:}" --backup "$dest/pair")
+      printf 'Local paired backup destination: %s\n' "$dest/pair"
+    else
+      dest=$(mktemp -d "$data/pre-switch.XXXXXXXX") || return 1
+      args+=(--backup "$dest/market")
+      printf 'Local backup destination: %s\n' "$dest/market"
+    fi
   fi
   bash "$here/switch-binary.sh" "${args[@]}"
 }
@@ -73,7 +80,6 @@ recover_upgrade(){
 managed_switch(){
   local target=$1 candidate=$2 permit=$3 old prior snapshot=pending current out rc staged
   v2_stopped || fail 'stop V2 and every other account owner first'
-  no_factor_files || fail 'factor-aware switch not supported'
   if [[ -e "$data/market.db" || -L "$data/market.db" ]]; then
     [[ "$permit" == 1 ]] || fail 'existing market requires --permit-backup'
   fi
@@ -91,8 +97,14 @@ managed_switch(){
   (
     check=$(mktemp -d "$app/.upgrade-verify.XXXXXXXX") || exit 1
     trap 'rm -rf -- "$check"' EXIT
-    bash "$here/verify-prebuilt.sh" "$target" "$staged" "$check/candidate"
-  ) || fail 'staged candidate identity check failed'
+    bash "$here/verify-prebuilt.sh" "$target" "$staged" "$check/candidate" || exit 1
+    if factor_present; then
+      [[ -f "$data/market.db" && ! -L "$data/market.db" ]] || exit 1
+      [[ "$permit" == 1 ]] || exit 1
+      chmod 700 "$check/candidate" || exit 1
+      bash "$here/factor-compatible.sh" "$bin" "$check/candidate" || exit 1
+    fi
+  ) || fail 'staged candidate identity or factor compatibility check failed'
   current=$(state) || fail 'cannot inspect prior service state'
   case "$current" in
     inactive|failed) prior=inactive;;

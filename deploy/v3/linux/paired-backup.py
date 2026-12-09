@@ -180,6 +180,8 @@ def main():
     b = sub.add_parser("backup")
     b.add_argument("--permit-backup", action="store_true", required=True)
     b.add_argument("destination", type=Path)
+    v = sub.add_parser("verify")
+    v.add_argument("source", type=Path)
     r = sub.add_parser("restore")
     r.add_argument("--permit-restore", action="store_true", required=True)
     r.add_argument("source", type=Path)
@@ -200,7 +202,10 @@ def main():
         private(a.source, True)
         src = a.source.resolve(strict=True)
         require(all(src != f and f not in src.parents for f in reserved), "source must be an offline backup")
-        restore(src, new_path(a.destination, reserved+[src]))
+        if a.action == "verify":
+            verified(src)
+        else:
+            restore(src, new_path(a.destination, reserved+[src]))
     print("Paired offline operation complete; no service activation or provider request.")
 
 if __name__ == "__main__":

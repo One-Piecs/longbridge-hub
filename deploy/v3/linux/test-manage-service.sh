@@ -31,6 +31,13 @@ with sqlite3.connect(sys.argv[1]) as c:
     c.execute("INSERT INTO commits(observed_at) VALUES(999)")
 PYDB
         fi
+        if [[ ${MOCK_MUTATE_FACTOR:-0} == 1 ]]; then
+          python3 - "$HOME/.longbridge-hub-v3/factors.db" <<'PYFACTOR'
+import sqlite3,sys
+with sqlite3.connect(sys.argv[1]) as c:
+    c.execute("INSERT INTO factor_versions VALUES(1,'basis','dataset','fixture',1,2,X'00')")
+PYFACTOR
+        fi
         exit 1
       fi
     fi;;
@@ -43,7 +50,7 @@ EOF
 cat > "$tmp/candidate" <<EOF
 #!/bin/bash
 case "\$1" in
-version) echo '{"module":"github.com/One-Piecs/longbridge-hub/v3/live","goos":"linux","goarch":"$arch","cgo":"0","schema":6}';;
+version) echo '{"module":"github.com/One-Piecs/longbridge-hub/v3/live","goos":"linux","goarch":"$arch","cgo":"0","schema":6,"factor_schema":1}';;
 schema-version) echo 6;;
 doctor|auth)
   [[ "\$2" == --env-file && "\$3" == "\$HOME/.config/longbridge-hub-v3/hub.env" ]] || exit 1
@@ -169,6 +176,34 @@ try:
     db.write_bytes(initial)
     call("--recover-upgrade")
     assert active.read_bytes()==candidate.read_bytes() and not journal.exists() and state.read_text().strip()=="active"
+    # Exact factor schema and joint backup; old binaries without a factor
+    # declaration are refused before stopping a running service.
+    schema=(root/"adjustment/registry.go").read_text().split("const registrySchema = "+chr(96),1)[1].split(chr(96),1)[0]
+    with sqlite3.connect(factor) as c:
+        c.executescript(schema)
+    factor.chmod(0o600)
+    factor_initial=factor.read_bytes()
+    legacy=candidate.with_name("legacy")
+    legacy.write_bytes(candidate.read_bytes().replace(b',"factor_schema":1',b''))
+    legacy_digest=hashlib.sha256(legacy.read_bytes()).hexdigest()
+    call("--upgrade","--binary",str(legacy),"--sha256",legacy_digest,"--permit-backup",ok=False)
+    assert state.read_text().strip()=="active" and active.read_bytes()==candidate.read_bytes()
+    call("--upgrade","--binary",str(new),"--sha256",digest,"--permit-backup")
+    assert active.read_bytes()==new.read_bytes() and factor.read_bytes()==factor_initial and db.read_bytes()==initial
+    manifests=list(home.glob(".longbridge-hub-v3-pair.*/pair/MANIFEST.json"))
+    assert manifests and set(json.loads(manifests[0].read_text())["databases"])=={"market.db","factors.db"}
+    call("--rollback","--sha256",old,"--permit-backup")
+    assert active.read_bytes()==candidate.read_bytes()
+    call("--upgrade","--binary",str(new),"--sha256",digest,"--permit-backup",ok=False,env={"MOCK_FAIL_DIGEST":digest})
+    assert active.read_bytes()==candidate.read_bytes() and factor.read_bytes()==factor_initial and not journal.exists()
+    call("--upgrade","--binary",str(new),"--sha256",digest,"--permit-backup",ok=False,env={"MOCK_FAIL_DIGEST":digest,"MOCK_MUTATE_FACTOR":"1"})
+    changed=factor.read_bytes()
+    assert changed!=factor_initial and journal.exists() and state.read_text().strip()=="inactive"
+    call("--recover-upgrade",ok=False)
+    assert factor.read_bytes()==changed and db.read_bytes()==initial and active.read_bytes()==new.read_bytes()
+    factor.write_bytes(factor_initial) # fixture only
+    call("--recover-upgrade")
+    assert active.read_bytes()==candidate.read_bytes() and not journal.exists()
     call("--disable");assert not (home/"enabled").exists()
     call("--enable")
     data=home/".longbridge-hub-v3"
