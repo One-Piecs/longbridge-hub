@@ -20,8 +20,7 @@ the stream; no synthetic missing bar or durable coverage is asserted.
 
 The V2 local close flag is separate from Bar.Confirmed (nil). The
 float-derived display bar is not a durable exact-decimal observation.
-Calendar failure or an aggregator gap ends the stream; automatic reconnect,
-sequence replay validation, extended sessions,
+Calendar failure or an aggregator gap ends the attempt; extended sessions,
 other markets/periods, quote-driven candles, forward adjustment,
 per-series coalescing and OpenBar integration are follow-up work.
 
@@ -33,3 +32,9 @@ Permission, unsupported scope and invalid requests are terminal. A bounded
 packet replay ledger excludes identical repeats and rejects conflicting or
 unrecognized older packets; sequence jumps do not establish completeness.
 The chart adapter must replace on generation changes, not append snapshots.
+
+Short same-day gaps between observed regular minutes (up to 15 missing
+labels) schedule bounded provider queries. An actual returned bar replaces
+the missing label. If the label remains absent after successful provider
+queries, emit an explicit unverified_gap event; it may be a no-trade minute.
+Longer gaps require a fresh snapshot. Recent repair reads now request 32 rows.

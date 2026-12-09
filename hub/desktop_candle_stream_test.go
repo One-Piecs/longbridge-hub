@@ -128,3 +128,48 @@ func TestDesktopCandleRepairRetriesAreBounded(t *testing.T) {
 		now = now.Add(candleRetryWait)
 	}
 }
+
+func TestDesktopCandleGapRepairUsesProviderRowsOnly(t *testing.T) {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 12, 9, 10, 1, 0, 0, loc)
+	now := start.Add(3 * time.Minute)
+	q := Query{Symbol: "AAPL.US", Period: "1m", Session: "regular", Adjustment: "none", Count: 10}
+	m := DesktopCandleMetadata{Board: "USMain", From: "2026-12-08", To: "2026-12-10", TradeDays: []string{"2026-12-09"}, FetchedAt: start.Add(-time.Minute)}
+	s, err := newDesktopCandleState(q, m, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.boundary = start.UnixMilli()
+	s.lastMinute = s.boundary
+	s.pending = make(map[int64]candleRepair)
+	s.repaired = make(map[int64]bool)
+	if err := s.observeMinute(start.Add(3 * time.Minute).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	first, second := start.Add(time.Minute).UnixMilli(), start.Add(2*time.Minute).UnixMilli()
+	if len(s.pending) != 2 || !s.pending[first].missing || !s.pending[second].missing {
+		t.Fatal(s.pending)
+	}
+	series := Series{Symbol: q.Symbol, Period: q.Period, Session: q.Session, Adjustment: q.Adjustment, Source: "longbridge", Bars: []Bar{{OpenAt: first, Open: "100", High: "101", Low: "100", Close: "101", Volume: 20}}}
+	now = start.Add(4 * time.Minute)
+	events, err := s.repair(s.dueRepairs(now), series, nil, now)
+	if err != nil || len(events) != 1 || events[0].Bar == nil || events[0].Bar.OpenAt != first {
+		t.Fatal(events, err)
+	}
+	for i := 1; i < candleMaxRetries; i++ {
+		now = now.Add(candleRetryWait)
+		events, err = s.repair(s.dueRepairs(now), series, nil, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(events) != 1 || events[0].Kind != "gap" || events[0].Bar != nil || events[0].GapFromMS != second || events[0].GapToMS != second+60000 {
+		t.Fatal(events)
+	}
+	if err := s.observeMinute(start.Add(25 * time.Minute).UnixMilli()); !errors.Is(err, ErrTradeInterrupted) {
+		t.Fatal("long gap requires snapshot", err)
+	}
+}

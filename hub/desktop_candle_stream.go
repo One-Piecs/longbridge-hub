@@ -27,7 +27,7 @@ type DesktopCandleMetadataProvider interface {
 // provider confirmation. Never persist these float-derived display rows
 // as exact research observations.
 type DesktopCandleEvent struct {
-	Kind        string // snapshot, bar, bootstrap, reconnecting
+	Kind        string // snapshot, bar, bootstrap, reconnecting, gap
 	Series      *Series
 	Bar         *Bar
 	Source      string
@@ -36,6 +36,8 @@ type DesktopCandleEvent struct {
 	Ambiguous   bool
 	BoundaryMS  int64
 	Generation  uint64 // owner-local reconnect generation; zero is unset
+	GapFromMS   int64  // inclusive missing label, for gap events
+	GapToMS     int64  // exclusive
 }
 
 // DesktopCandleStream joins the shared native trade stream to the ported V2
@@ -205,7 +207,7 @@ func (s *QuoteService) desktopCandleAttempt(ctx context.Context, q Query, consum
 				continue
 			}
 			repairQuery := q
-			repairQuery.Count = 16
+			repairQuery.Count = 32
 			rows, pullErr := s.DesktopHistory(life, repairQuery, 0)
 			if err := life.Err(); err != nil {
 				return err
@@ -222,14 +224,15 @@ func (s *QuoteService) desktopCandleAttempt(ctx context.Context, q Query, consum
 }
 
 type desktopCandleState struct {
-	q        Query
-	board    string
-	agg      *candleagg.Aggregator
-	boundary int64
-	seeded   bool
-	pending  map[int64]candleRepair
-	repaired map[int64]bool
-	ledger   candleBatchLedger
+	q          Query
+	board      string
+	agg        *candleagg.Aggregator
+	boundary   int64
+	seeded     bool
+	pending    map[int64]candleRepair
+	repaired   map[int64]bool
+	ledger     candleBatchLedger
+	lastMinute int64
 }
 
 func newDesktopCandleState(q Query, m DesktopCandleMetadata, now time.Time) (*desktopCandleState, error) {
@@ -299,6 +302,7 @@ func (s *desktopCandleState) seed(series Series) error {
 	s.repaired = make(map[int64]bool)
 	// Even if no price event is emitted, the first minute needs repair.
 	s.scheduleRepair(s.boundary)
+	s.lastMinute = s.boundary
 	return nil
 }
 
@@ -332,6 +336,9 @@ func (s *desktopCandleState) apply(batch TradeBatch, now time.Time) ([]DesktopCa
 		if _, ok := s.agg.Bucket(candleagg.MarketUS, s.board, candleagg.TradeSessionIntraday, candleagg.Period1m, t.EventAt/1000); !ok {
 			// A provider regular tag outside the V2 session is not a regular bar.
 			continue
+		}
+		if err := s.observeMinute(minute); err != nil {
+			return nil, err
 		}
 		s.scheduleRepair(minute)
 		if len(s.pending) > maxCandleRepairs {
