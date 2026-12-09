@@ -4,17 +4,18 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"google.golang.org/protobuf/proto"
 
 	quotev1 "github.com/longbridge/openapi-protobufs/gen/go/quote"
 	protocol "github.com/longbridge/openapi-protocol/go"
 	"github.com/longbridge/openapi-protocol/go/client"
 )
 
-type profileFixtureClient struct{client.Client; calls int; fail error}
+type profileFixtureClient struct{client.Client; calls int; fail error; packet *protocol.Packet}
 func(f *profileFixtureClient)Do(ctx context.Context,r *client.Request,opts ...client.RequestOption)(*protocol.Packet,error){
 	f.calls++
 	if r.Cmd!=uint32(quotev1.Command_QueryUserQuoteProfile){return nil,errors.New("unexpected command")}
-	return nil,f.fail
+	return f.packet,f.fail
 }
 func TestHubRawProfileCandidate(t *testing.T){
 	p:=&quotev1.UserQuoteProfileResponse{QuoteLevel:"fixture",QuoteLevelDetail:&quotev1.UserQuoteLevelDetail{ByPackageKey:map[string]*quotev1.UserQuoteLevelDetail_PackageDetail{"US":{Key:"US",Name:"Fixture US"}}}}
@@ -35,4 +36,11 @@ func TestHubRawProfileCandidate(t *testing.T){
 	ctx,cancel:=context.WithCancel(context.Background());cancel()
 	if _,e:=q.RefreshQuoteProfile(ctx);e==nil||f.calls!=0{t.Fatal("canceled refresh admitted")}
 	if _,e:=q.RefreshQuoteProfile(context.Background());!errors.Is(e,f.fail)||f.calls!=1{t.Fatal("existing client not used",e,f.calls)}
+	f.fail=nil
+	body,e:=proto.Marshal(p);if e!=nil{t.Fatal(e)}
+	f.packet=&protocol.Packet{Metadata:&protocol.Metadata{Codec:protocol.CodecProtobuf},Body:body}
+	got,e:=q.RefreshQuoteProfile(context.Background())
+	if e!=nil||!proto.Equal(p,got)||f.calls!=2{t.Fatal("raw provider response lost",e)}
+	f.packet.Body=[]byte{0xff}
+	if _,e=q.RefreshQuoteProfile(context.Background());e==nil{t.Fatal("malformed response accepted")}
 }

@@ -23,7 +23,7 @@ def digest(path):
     return h.hexdigest()
 
 
-def verify(directory, commit):
+def verify(directory, commit, profile_patch=None):
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("expected full source commit")
     expected = set(TARGETS) | {"BUILD-INFO", "SHA256SUMS"}
@@ -33,7 +33,13 @@ def verify(directory, commit):
         if p.is_symlink() or not p.is_file() or p.stat().st_size <= 0:
             raise ValueError("candidate must be a nonempty regular file")
     info = (directory / "BUILD-INFO").read_text().splitlines()
-    if len(info) != 3 or info[:2] != ["channel=alpha-candidate", "commit=" + commit] or not info[2].startswith("go version go"):
+    expected_info = ["channel=alpha-candidate", "commit=" + commit]
+    if profile_patch is not None:
+        if not re.fullmatch(r"[0-9a-f]{64}", profile_patch):
+            raise ValueError("invalid expected profile patch")
+        expected_info = ["channel=alpha-profile-candidate", "commit=" + commit,
+                         "sdk=github.com/longbridge/openapi-go@v0.33.0", "profile_patch_sha256=" + profile_patch]
+    if len(info) != len(expected_info)+1 or info[:-1] != expected_info or not info[-1].startswith("go version go"):
         raise ValueError("wrong candidate build identity")
     checksums = {}
     for line in (directory / "SHA256SUMS").read_text().splitlines():
@@ -49,6 +55,15 @@ def verify(directory, commit):
     for name, (os_name, arch) in TARGETS.items():
         build = subprocess.check_output(["go", "version", "-m", str(directory / name)], text=True)
         lines = set(build.splitlines()[1:])
+        sdk_line = "\tdep\tgithub.com/longbridge/openapi-go\tv0.33.0"
+        sdk = [x for x in lines if x.startswith(sdk_line)]
+        if len(sdk)!=1:
+            raise ValueError("SDK dependency missing")
+        # A local replacement is expected only in the explicit profile channel.
+        if profile_patch is not None and sdk[0] != sdk_line:
+            raise ValueError("profile SDK replacement missing")
+        if profile_patch is None and not sdk[0].startswith(sdk_line+"\th1:"):
+            raise ValueError("stock SDK identity mismatch")
         for line in (
             "\tpath\t" + MODULE, "\tbuild\tGOOS=" + os_name,
             "\tbuild\tGOARCH=" + arch, "\tbuild\tCGO_ENABLED=0",
@@ -60,6 +75,6 @@ def verify(directory, commit):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        raise SystemExit("usage: verify-candidates.py DIRECTORY FULL_SOURCE_COMMIT")
-    verify(Path(sys.argv[1]), sys.argv[2])
+    if len(sys.argv) not in (3,4):
+        raise SystemExit("usage: verify-candidates.py DIRECTORY FULL_SOURCE_COMMIT [EXPECTED_PROFILE_PATCH_SHA256]")
+    verify(Path(sys.argv[1]), sys.argv[2], sys.argv[3] if len(sys.argv)==4 else None)

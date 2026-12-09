@@ -17,3 +17,16 @@ go.mod/go.sum, and discards the candidate binary. No upstream provider
 is contacted. This is an engineering candidate, not a release dependency.
 Adopt via an audited upstream SDK change or a maintained, pinned fork
 after native and real provider acceptance. No automatic production patch.
+
+Explicit development artifacts can now be built with:
+
+```sh
+bash deploy/v3/sdk-profile-candidate/build.sh /absolute/new-output-directory
+```
+
+CI publishes an independent unsigned alpha-profile-candidates artifact with
+four platform binaries, source commit, SDK pin, exact patch input SHA256 and
+binary digests. The native version command reports profile_extension and
+profile_patch_sha256. Stock alpha candidates and ordinary source builds are
+unchanged. Choose the profile artifact explicitly using a trusted digest.
+Native macOS and real provider acceptance remain release gates.
