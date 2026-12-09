@@ -12,7 +12,6 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
-LIVE = ROOT / "live"
 PATCH = HERE / "sdk-profile-candidate"
 TARGETS = ("linux/amd64", "linux/arm64", "darwin/arm64", "windows/amd64")
 SDK = "github.com/longbridge/openapi-go@v0.33.0"

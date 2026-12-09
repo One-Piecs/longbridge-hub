@@ -37,3 +37,9 @@ P1 deliberately does not move package directories, alter SDK behavior, change
 database formats, or remove old commands. This preserves existing wire fixtures,
 deployment tools, and external import paths. Main command relocation and
 adapter extraction follow separately. Native authorization is not enabled.
+
+P1 Linux CI compares the real production and test internal import edges
+against the exact three-module baseline using a detached temporary worktree.
+It uploads the JSON package graph only if the package set and edges are
+identical. Future P2 intentionally changes this graph and must update the
+comparison to a reviewed boundary policy rather than retain equality forever.

@@ -139,10 +139,10 @@ optional. Retention permission and explicit scope remain required.
 # V3 Linux first installation (alpha, not a V2 upgrade)
 
 **Do not use the V2 deploy script or replace its executable/service.** This
-installer stages the V3 live module from source, not hub-demo. It does not start
+installer stages the V3 live command from the root module, not hub-demo. It does not start
 or enable a service, authorize OAuth, contact the quote provider, or migrate
 data. Go dependency downloads may require network access. Run as the intended
-unprivileged Linux user, with Go supported by live/go.mod, Python 3 and
+unprivileged Linux user, with Go supported by go.mod, Python 3 and
 openssl installed. The source installer uses the verified SDK extension
 by default. Prebuilt installation does not require the SDK build tools.
 
@@ -401,7 +401,7 @@ bash deploy/v3/linux/test-install.sh
 Run also `bash deploy/v3/linux/test-backup.sh` for a SQLite fixture with WAL,
 and `bash deploy/v3/linux/test-stage.sh` for checksum and metadata guards.
 `bash deploy/v3/linux/test-restore.sh` uses the actual V6 migrations and Go
-identity maintenance; requires Go dependencies. Live module tests cover
+identity maintenance; requires Go dependencies. Runtime tests cover
 doctor and the local port conflict before OAuth.
 The installer test uses a private temporary HOME, fake Go build and fake systemctl;
 it checks isolation, file permissions, existing-data refusal and the local

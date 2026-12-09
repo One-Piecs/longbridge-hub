@@ -29,6 +29,23 @@ jobs:
       - run: go mod tidy -diff
       - name: Unified module and package dependency inventory
         run: python tools/architecture/check-module.py
+      - name: Compare P1 graph to fixed three-module baseline
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=7477e7eece13ce26d19ed76c8b345840c118a3a8
+          git fetch --no-tags --depth=1 origin "$base"
+          git worktree add --detach "$RUNNER_TEMP/v3-module-baseline" "$base"
+          trap 'git worktree remove --force "$RUNNER_TEMP/v3-module-baseline"' EXIT
+          python3 tools/architecture/check-module.py --baseline "$RUNNER_TEMP/v3-module-baseline" > "$RUNNER_TEMP/v3-package-graph.json"
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: v3-package-graph
+          path: ${{ runner.temp }}/v3-package-graph.json
+          if-no-files-found: error
+          retention-days: 7
       - run: go test -race -count=1 ./...
       - run: go vet ./...
       - run: go build ./cmd/hub-demo ./live ./persist/cmd/...

@@ -62,3 +62,8 @@ cancellation/reconnect and passes real account and desktop lifecycle tests.
 The runtime package is importable now; no alternate market implementation.
 Moved live tests run as `cd live && go test ./runtime`; standalone binary
 build path and module identity remain unchanged.
+
+P1 source uses a single root Go module. Existing /live executable path and
+version identity remain compatible; the production builder's temporary
+modfile replaces only the verified third-party SDKs. No tracked replacement
+or separate Hub submodule is required.
