@@ -82,6 +82,9 @@ func (c *lanConfig) handler(next http.Handler,localToken string)http.Handler{
 		auth:=r.Header.Values("Authorization")
 		if len(auth)!=1||subtle.ConstantTimeCompare([]byte(auth[0]),[]byte("Bearer "+c.token))!=1{http.Error(w,"unauthorized",http.StatusUnauthorized);return}
 		if r.Method!="GET"||r.URL.RawPath!=""||!lanReadRoutes[r.URL.Path]{http.Error(w,"forbidden",http.StatusForbidden);return}
+		// Permission packages and quotas belong to the local account owner.
+		// Remote readers keep the existing bare liveness endpoint only.
+		if r.URL.Path=="/health"&&r.URL.RawQuery!=""{http.Error(w,"forbidden",http.StatusForbidden);return}
 		req:=r.Clone(r.Context())
 		req.Header.Set("Authorization","Bearer "+localToken)
 		next.ServeHTTP(w,req)

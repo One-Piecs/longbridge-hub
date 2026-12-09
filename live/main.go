@@ -191,7 +191,7 @@ func runContext(parent context.Context) error {
 	o,e:=loadCachedOAuth(id,time.Now())
 	if e!=nil{
 		log.Print("V3 started in auth_required mode; run the independent auth command with the service stopped, then restart")
-		return serveNetwork(ctx,listener,remote,lan,authRequiredHandler(token),token)
+		return serveNetwork(ctx,listener,remote,lan,withPermissionHealth(authRequiredHandler(token),token,"auth_required",unknownPermissions("auth_required")),token)
 	}
 	// A usable cached token is not proof of provider authorization.
 	// The SDK may refresh it during normal operation. No interactive Build.
@@ -206,6 +206,7 @@ func runContext(parent context.Context) error {
 	if e != nil {
 		return fmt.Errorf("quote context failed")
 	}
+	permissions:=captureStartupPermissions(cfg.QuoteTransport,q.Profile,time.Now())
 	p := &provider{q}
 	h := hub.New(p, 480, 64)
 	defer h.Close()
@@ -253,7 +254,7 @@ func runContext(parent context.Context) error {
 		}
 		h.Publish(hub.Quote{Symbol: v.Symbol, Last: price(v.LastDone), EventAt: v.Timestamp * 1000, Source: "longbridge", Quality: "unknown", Session: session(v.TradeSession), SourceSequence: v.Sequence})
 	})
-	return serveNetwork(ctx,listener,remote,lan,withMinuteRefreshStatus(withCapabilities(handler, token, pc.enabled, factorsMounted),token,refresh),token)
+	return serveNetwork(ctx,listener,remote,lan,withPermissionHealth(withMinuteRefreshStatus(withCapabilities(handler, token, pc.enabled, factorsMounted),token,refresh),token,"running",permissions),token)
 }
 
 func serveLocal(ctx context.Context,listener net.Listener,handler http.Handler)error{

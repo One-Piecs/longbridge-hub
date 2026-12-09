@@ -64,3 +64,16 @@ distribution rights. This is not multi-tenant authorization or a public
 Internet service. Automatic local service checks still use loopback.
 Do not proxy the local listener externally. Real LAN, OAuth, proxy server
 and provider acceptance remain required.
+
+### Local market permission diagnostics
+
+Bare GET /health stays the existing liveness response. An authenticated
+GET /health?permissions=1 with the local Hub token reports SDK startup
+quote profile metadata (quote level, package and market keys, reported
+subscription and history limits). This is a cached observation, not a
+current provider probe or per-symbol access test. In auth_required mode
+or HTTP-only/unknown profile mode, permissions are explicitly unavailable.
+SDK v0.33.0 does not expose package validity dates or descriptive names;
+empty lists and zero limits do not prove absent rights. Member ID and
+credentials are never returned. Only the local owner may request this
+view; LAN readers cannot access detailed account permission metadata.
