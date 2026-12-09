@@ -33,7 +33,7 @@ jobs:
       - name: Native Windows managed OAuth registration tests
         if: runner.os == 'Windows'
         working-directory: live
-        run: go test -count=1 -run '^(TestOAuthRegistrationContract|TestEnsureManagedClient)$' .
+        run: go test -count=1 -run '^(TestOAuthRegistrationContract|TestEnsureManagedClient|TestDeploymentStatusContract)$' .
       - if: runner.os == 'Linux'
         run: go test ./realtime -run '^$' -bench '^BenchmarkStream1000$' -benchmem -benchtime=300ms -count=3
   sqlite:

@@ -98,6 +98,11 @@ func main() {
 		ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM);defer stop()
 		if err:=runAuth(ctx,os.Stdout,path);err!=nil{log.Fatal(err)};return
 	}
+	if len(os.Args)==4&&os.Args[2]=="--env-file"&&(os.Args[1]=="status"||os.Args[1]=="quiescent"){
+		if os.Args[1]=="quiescent"{if err:=managedQuiescent(os.Args[3]);err!=nil{log.Fatal(err)};return}
+		code:=managedStatus(os.Args[3],os.Stdout)
+		os.Exit(code)
+	}
 	if len(os.Args)==4&&os.Args[2]=="--env-file"&&(os.Args[1]=="serve"||os.Args[1]=="doctor"){
 		if err:=runManaged(os.Args[3],os.Args[1]=="doctor",os.Stdout);err!=nil{log.Fatal(err)};return
 	}
