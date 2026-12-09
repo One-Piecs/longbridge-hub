@@ -1,0 +1,59 @@
+name: Frozen Hub release
+on:
+  push:
+    branches: [release/market-freeze-v2.3.5]
+    paths: ['.github/workflows/freeze-release.yml']
+permissions:
+  contents: write
+concurrency:
+  group: frozen-hub-v2.3.5
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 8a4159e3b3bf7ea896a23e3ef76b153d77a4f9b6
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Verify frozen source and test
+        run: |
+          test "$(git rev-parse HEAD)" = "8a4159e3b3bf7ea896a23e3ef76b153d77a4f9b6"
+          go vet ./...
+          go test -count=1 ./...
+          go test -race -count=1 ./hub
+      - name: Build five platforms
+        env:
+          VERSION: v2.3.5
+        run: |
+          bash scripts/build-release.sh
+          (cd dist && sha256sum -c SHA256SUMS)
+      - name: Publish frozen Hub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=v2.3.5
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release already exists; refusing to replace it."
+            exit 1
+          fi
+          if [ -n "$(git ls-remote --tags origin "refs/tags/$tag")" ]; then
+            echo "::error::Tag already exists; refusing to move it."
+            exit 1
+          fi
+          cat > "$RUNNER_TEMP/notes.md" <<'EOF'
+          ## 行情可靠性冻结版本
+          - 统一美股 RTH/ETH 原生分钟线的实时聚合、官方闭合蜡烛审计及修订。
+          - 保护实时累计 OHLCV、第一笔有效成交及价格排序。
+          - 共享权威恢复查询、限流及诊断接口。
+          - 与 OpenBar 冻结基线 8742c37619e9296954a6bd65878ba26a131b0526 的内嵌 Hub 完全一致。
+          - 源码基线 8a4159e3b3bf7ea896a23e3ef76b153d77a4f9b6。实盘 OHLCV 对账及端到端延迟仍待验证。
+          EOF
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "8a4159e3b3bf7ea896a23e3ef76b153d77a4f9b6" --draft --title "Longbridge Hub v2.3.5 · 行情可靠性冻结" --notes-file "$RUNNER_TEMP/notes.md"
+          gh release upload "$tag" --repo "$GITHUB_REPOSITORY" dist/longbridge-hub-* dist/SHA256SUMS
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,tagName,isDraft
