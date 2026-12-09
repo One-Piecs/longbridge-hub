@@ -59,13 +59,13 @@ for name in ("oauth-isolated.go","oauth-isolated_test.go"):
 
 
 patch_file("quote/options.go", [
-    ('import (\n','import (\n\t"net/http"\n\t"net/url"\n'),
-    ("\treconnectCallbacks []func(resubFlag bool)\n","\treconnectCallbacks []func(resubFlag bool)\n\thubProxyExplicit bool\n\thubProxy func(*http.Request)(*url.URL,error)\n"),
+    ('import (\n','import (\n\tstdhttp "net/http"\n\t"net/url"\n'),
+    ("\treconnectCallbacks []func(resubFlag bool)\n","\treconnectCallbacks []func(resubFlag bool)\n\thubProxyExplicit bool\n\thubProxy func(*stdhttp.Request)(*url.URL,error)\n"),
 ])
 with (dst/"quote/options.go").open("a") as f:
     f.write("""
  // WithHubWSProxy is instance-local. A nil function means explicit direct.
- func WithHubWSProxy(proxy func(*http.Request)(*url.URL,error)) Option {
+ func WithHubWSProxy(proxy func(*stdhttp.Request)(*url.URL,error)) Option {
      return func(o *Options){o.hubProxyExplicit=true;o.hubProxy=proxy}
  }
 """)
