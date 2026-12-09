@@ -53,6 +53,11 @@ func TestEnsureManagedClient(t *testing.T){
 	write(original)
 	calls:=0
 	register:=func(context.Context)(string,error){calls++;return "fixture-v3-client",nil}
+	if runtime.GOOS!="windows" {
+		if err:=os.Chmod(parent,0755);err!=nil{t.Fatal(err)}
+		if _,err:=ensureManagedClient(context.Background(),path,dir,register);err==nil||calls!=0{t.Fatal("nonprivate directory admitted")}
+		if err:=os.Chmod(parent,0700);err!=nil{t.Fatal(err)}
+	}
 	if _,err:=ensureManagedClient(context.Background(),path,dir,func(context.Context)(string,error){return "",fmt.Errorf("failure")});err==nil||read()!=original{t.Fatal("failed registration modified config")}
 	id,err:=ensureManagedClient(context.Background(),path,dir,register)
 	if err!=nil||id!="fixture-v3-client"||calls!=1{t.Fatal(id,err,calls)}
