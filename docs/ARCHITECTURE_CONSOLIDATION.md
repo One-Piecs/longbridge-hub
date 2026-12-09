@@ -64,3 +64,9 @@ existing 501/429/502 wire responses. The runtime remains the assembly
 caller, with the original cross-repository fixture entry. Snapshot reads
 and construction detach nested collections and pointer fields. Direct
 service tests verify concurrent refresh admission and alias isolation.
+
+P2 diagnostics split: bounded local status/permissions reads and immutable
+SQLite schema/identity preflight move to internal/diagnostics. The runtime
+continues to validate configuration before delegating; CLI exit codes and
+wire responses stay compatible. The doctor does not acquire an owner lock
+or certify readiness; the caller must ensure database quiescence.
