@@ -581,6 +581,13 @@ func (s *candleSeriesState) trim() {
 	}
 }
 
+// A flat zero-volume seed can be a carry-forward placeholder. This is
+// not evidence of an opening trade. Restrict the exception to an untouched
+// provisional seed; vendor audit must still verify the eventual closed row.
+func flatZeroVolumeCandle(b NormalizedCandlestick) bool {
+	return b.Volume == 0 && b.Open > 0 && b.Open == b.High && b.Open == b.Low && b.Open == b.Close
+}
+
 func (s *candleSeriesState) applyTrade(halfDays map[string]struct{}, pushMode string, trade NormalizedTrade) []NormalizedPushCandlestick {
 	if s.dirty {
 		// The series crossed an interval it cannot verify; publishing anything
@@ -633,6 +640,16 @@ func (s *candleSeriesState) applyTrade(halfDays map[string]struct{}, pushMode st
 			// volume must not be added twice.
 			if pushMode == "realtime" {
 				tail.candle.Ambiguous = true
+				if s.market == MarketUS && isMinutePeriod(s.period) &&
+					tail.seedOpen && !tail.finalized && len(tail.trades)==0 &&
+					tail.candle.Quality != CandleQualityConfirmed && flatZeroVolumeCandle(tail.candle) &&
+					fields&updatePrice!=0 && fields&updateVolume!=0 && trade.Volume>0 {
+					// Replace the placeholder range with the first observed
+					// eligible trade. Do not assert that the tape is complete.
+					tail.candle.Open,tail.candle.High,tail.candle.Low,tail.candle.Close=trade.Price,trade.Price,trade.Price,trade.Price
+					tail.candle.Turnover=new(0.0)
+					tail.seedOpen=false
+				}
 				// A volume-only trade says nothing about the ordering of the
 				// seed close. Wait for an eligible price trade before establishing
 				// a price watermark, otherwise a delayed price can be suppressed.

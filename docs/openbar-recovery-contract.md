@@ -165,3 +165,14 @@ Confirmed rows and higher explicit revisions retain their existing ordering
 semantics; price-only trades may still change Close. This applies before
 broadcast to subscribers. A volume-only trade after a vendor seed no longer
 establishes a price watermark. No additional vendor requests are introduced.
+
+### Flat zero-volume minute bootstrap
+
+For an untouched US minute seed with flat positive OHLC and zero volume,
+the first locally observed trade eligible for both price and volume may
+replace the carry-forward range. This is only a provisional observation:
+Ambiguous stays true and vendor closed-bar reconciliation remains required.
+Existing traded seeds, confirmed mode and volume-only trades retain their
+previous behavior. The live ring allows this narrow zero-to-positive
+ambiguous transition without treating the placeholder extreme as a real
+trade. No additional upstream request is introduced.

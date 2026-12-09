@@ -119,3 +119,38 @@ func TestCandlestickAggregatorTradesAndQuoteDay(t *testing.T) {
 		t.Fatalf("odd-lot trade should update volume only (55), keeping High=201; got %+v", confirmedUS[0].Candlestick)
 	}
 }
+
+func TestUSFirstTradeReplacesUntouchedFlatZeroVolumeSeed(t *testing.T) {
+	for _,tc:=range []struct{hour int;session TradeSessionName}{{10,TradeSessionIntraday},{8,TradeSessionPre},{17,TradeSessionPost},{21,TradeSessionOvernight}} {
+		t.Run(string(tc.session),func(t *testing.T){
+			at:=time.Date(2026,11,25,tc.hour,15,0,0,tzNewYork).Unix()
+			seed:=NormalizedCandlestick{Time:at,Open:50.27,High:50.27,Low:50.27,Close:50.27,Session:tc.session,Quality:CandleQualityProvisional}
+			s:=newCandleSeriesState("MUU.US",MarketUS,Period1m,SessionAll,"USMain",[]NormalizedCandlestick{seed})
+			events:=s.applyTrade(nil,"realtime",NormalizedTrade{Time:at+1,Price:50.32,Volume:100,TradeSession:tc.session})
+			if len(events)!=1{t.Fatalf("first trade events=%+v",events)}
+			b:=events[0].Candlestick
+			if events[0].IsConfirmed||!b.Ambiguous||b.Open!=50.32||b.High!=50.32||b.Low!=50.32||b.Close!=50.32||b.Volume!=100{
+				t.Fatalf("placeholder entered traded range: %+v",events[0])
+			}
+			events=s.applyTrade(nil,"realtime",NormalizedTrade{Time:at+2,Price:50.30,Volume:50,TradeSession:tc.session})
+			if len(events)!=1||events[0].Candlestick.Open!=50.32||events[0].Candlestick.Low!=50.30||events[0].Candlestick.Volume!=150{
+				t.Fatalf("subsequent trade=%+v",events)
+			}
+			seed.Volume=25
+			s=newCandleSeriesState("MUU.US",MarketUS,Period1m,SessionAll,"USMain",[]NormalizedCandlestick{seed})
+			events=s.applyTrade(nil,"realtime",NormalizedTrade{Time:at+1,Price:50.32,Volume:100,TradeSession:tc.session})
+			if len(events)!=1||events[0].Candlestick.Open!=50.27||events[0].Candlestick.Low!=50.27||events[0].Candlestick.Volume!=125{
+				t.Fatalf("traded seed was reset: %+v",events)
+			}
+		})
+	}
+}
+
+func TestUSVolumeOnlyTradeDoesNotReplaceFlatSeed(t *testing.T){
+	at:=time.Date(2026,11,25,10,15,0,0,tzNewYork).Unix()
+	seed:=NormalizedCandlestick{Time:at,Open:50.27,High:50.27,Low:50.27,Close:50.27,Session:TradeSessionIntraday}
+	s:=newCandleSeriesState("MUU.US",MarketUS,Period1m,SessionIntraday,"USMain",[]NormalizedCandlestick{seed})
+	s.applyTrade(nil,"realtime",NormalizedTrade{Time:at+1,Price:50.32,Volume:100,TradeType:"I",TradeSession:TradeSessionIntraday})
+	b:=s.bars[0]
+	if b.Open!=seed.Open||b.High!=seed.High||b.Low!=seed.Low||b.Close!=seed.Close||b.Volume!=100{t.Fatalf("volume-only trade changed prices: %+v",b)}
+}

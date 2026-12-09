@@ -2478,7 +2478,10 @@ func mergeLiveCandleFrame(bars []NormalizedCandlestick,incoming NormalizedCandle
 	if isMinutePeriod(period)&&incoming.Quality==CandleQualityProvisional{
 		if i,ok:=slices.BinarySearchFunc(bars,incoming,compareCandleIdentity);ok{
 			old:=bars[i]
-			if old.Quality==CandleQualityProvisional&&old.Revision==incoming.Revision&&validAuditCandle(old)&&validAuditCandle(incoming)&&
+			// A first traded row replacing a flat zero-volume seed can
+			// legitimately lose the placeholder extreme. It remains ambiguous.
+			firstTrade := flatZeroVolumeCandle(old) && incoming.Volume>0 && incoming.Ambiguous
+			if !firstTrade&&old.Quality==CandleQualityProvisional&&old.Revision==incoming.Revision&&validAuditCandle(old)&&validAuditCandle(incoming)&&
 				(incoming.Volume<old.Volume||incoming.High<old.High||incoming.Low>old.Low){
 				return bars,candleMergeStale
 			}

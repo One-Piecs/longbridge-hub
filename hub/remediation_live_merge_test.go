@@ -161,3 +161,16 @@ func TestLiveMinuteProvisionalFrameCannotRewindAccumulatedFields(t *testing.T){
 		if got,result:=mergeLiveCandleFrame([]NormalizedCandlestick{row},next,Period1m);result!=candleMergeReplaced||got[0].Volume!=90{t.Fatal("confirmation suppressed")}
 	}
 }
+
+func TestLiveMinuteFirstTradedFrameReplacesFlatPlaceholder(t *testing.T){
+	old:=intradayRow(1795617120)
+	old.Open,old.High,old.Low,old.Close,old.Volume=50.27,50.27,50.27,50.27,0
+	old.Quality=CandleQualityProvisional
+	next:=old
+	next.Open,next.High,next.Low,next.Close,next.Volume=50.32,50.32,50.32,50.32,100
+	next.Ambiguous=true
+	got,outcome:=mergeLiveCandleFrame([]NormalizedCandlestick{old},next,Period1m)
+	if outcome!=candleMergeReplaced||got[0].Open!=50.32||got[0].Low!=50.32{t.Fatalf("first traded frame suppressed: %+v %v",got,outcome)}
+	next.Ambiguous=false
+	if _,outcome:=mergeLiveCandleFrame([]NormalizedCandlestick{old},next,Period1m);outcome!=candleMergeStale{t.Fatal("unqualified range reset accepted")}
+}
