@@ -11,13 +11,14 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
 func TestOAuthRegistrationContract(t *testing.T){
-	calls:=0
+	var calls atomic.Int32
 	server:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
-		calls++
+		calls.Add(1)
 		if r.Method!="POST"||r.URL.Path!="/oauth2/register"||r.Header.Get("Content-Type")!="application/json"||r.Header.Get("Authorization")!=""{t.Error("unexpected registration request")}
 		var v map[string]any
 		if json.NewDecoder(r.Body).Decode(&v)!=nil{t.Error("bad payload")}
@@ -29,7 +30,7 @@ func TestOAuthRegistrationContract(t *testing.T){
 	}))
 	defer server.Close()
 	id,err:=registerClient(context.Background(),server.Client(),server.URL+"/oauth2/register")
-	if err!=nil||id!="fixture-v3-client"||calls!=1{t.Fatal(id,err,calls)}
+	if err!=nil||id!="fixture-v3-client"||calls.Load()!=1{t.Fatal(id,err,calls.Load())}
 	for _,fixture:=range []struct{status int; body string}{
 		{400,"never-output-this"},{200,`{"client_id":"../bad"}`},{200,strings.Repeat("x",65537)},
 	}{

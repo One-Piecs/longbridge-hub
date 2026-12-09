@@ -35,7 +35,7 @@ func registerProductionClient(ctx context.Context) (string, error) {
 	if os.Getenv("LONGBRIDGE_ENV") == "staging" {
 		return "", fmt.Errorf("automatic registration supports production only; configure a staging client explicitly")
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport := &http.Transport{Proxy: http.ProxyFromEnvironment, TLSHandshakeTimeout: 10*time.Second}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{
 		Transport: transport, Timeout: 30 * time.Second,
@@ -94,10 +94,19 @@ func ensureManagedClient(ctx context.Context, path, dir string, register func(co
 	if err != nil || parsed["LB_CLIENT_ID"]!="" { return "",fmt.Errorf("managed config changed before registration") }
 	// Require the same config validated above (including default Linux data).
 	for k,v := range parsed {
+		if k=="LB_HUB_DATA" && v=="" { continue }
 		if values[k]!=v { return "",fmt.Errorf("managed config changed before registration") }
 	}
 	for k,v := range values {
 		if k!="LB_HUB_DATA" && parsed[k]!=v { return "",fmt.Errorf("managed config changed before registration") }
+	}
+	// Revalidate the bytes' resolved data path rather than allowing a changed
+	// explicit data path to be replaced by the installed fallback.
+	if parsed["LB_HUB_DATA"]=="" {
+		home,e:=os.UserHomeDir()
+		if runtime.GOOS!="linux"||e!=nil||filepath.Clean(path)!=filepath.Join(home,".config","longbridge-hub-v3","hub.env")||dir!=filepath.Join(home,".longbridge-hub-v3"){
+			return "",fmt.Errorf("managed data directory changed before registration")
+		}
 	}
 	id,err:=register(ctx)
 	if err!=nil{return "",err}
