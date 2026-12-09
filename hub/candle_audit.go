@@ -137,6 +137,8 @@ func (h *SubscriptionHub) auditOneCandleSeries() {
 			"type":"candle_reconcile_needed","symbol":symbol,"period":period,
 			"reason":"closed_bar_mismatch","from":first,"to":last,
 			"repairedCandles":projectAuditRows(repaired,requested),
+			"pendingTimes":target.auditTimes(requested),
+			"pendingOverflow":target.auditOverflow,
 		}})
 	}
 	h.mu.Unlock()
@@ -158,12 +160,13 @@ func (h *SubscriptionHub) noteLateRepairedCandle(key string,event NormalizedPush
 	if sub==nil || !sub.markAuditPending(barRevisionKey{time:event.Candlestick.Time,session:event.Candlestick.Session}) {h.mu.Unlock();return}
 	targets:=h.matchingClientsLocked(func(c *ClientSession)bool{
 		mode,ok:=c.candleKeys[key]
-		return c.Reliable && ok && candleSessionMatches(mode,event.Candlestick.Session) && c.candlePending[key]==nil
+		return c.Reliable && ok && candleSessionMatches(mode,event.Candlestick.Session)
 	})
 	h.mu.Unlock()
 	h.broadcastTargetsClass(targets,map[string]any{
 		"type":"candle_reconcile_needed","symbol":event.Symbol,"period":event.Period,
 		"reason":"closed_bar_mismatch","from":event.Candlestick.Time,"to":event.Candlestick.Time,
+		"pendingTimes":[]int64{event.Candlestick.Time},
 	},outboundReliable)
 }
 
@@ -217,4 +220,26 @@ func auditCandidates(live,vendor []NormalizedCandlestick,period PeriodKey,reques
 		out=append(out,b)
 	}
 	return out,compared
+}
+
+func(s *candleSubEntry)auditTimes(mode SessionMode)[]int64{
+	out:=make([]int64,0,len(s.auditPending))
+	for k:=range s.auditPending{
+		if candleSessionMatches(mode,k.session){out=append(out,k.time)}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// Caller holds the hub lock. An overflow is not an exact range.
+func(s *candleSubEntry)auditNotice(mode SessionMode)map[string]any{
+	times:=s.auditTimes(mode)
+	if len(times)==0 && !s.auditOverflow{return nil}
+	var from,to int64
+	if len(times)>0{from,to=times[0],times[len(times)-1]}
+	return map[string]any{
+		"type":"candle_reconcile_needed","symbol":s.symbol,"period":s.period,
+		"reason":"closed_bar_mismatch","from":from,"to":to,
+		"pendingTimes":times,"pendingOverflow":s.auditOverflow,
+	}
 }

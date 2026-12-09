@@ -74,3 +74,14 @@ tracked (bounded); a clean rolling page cannot clear them by omission. This
 is not a verified tick-level snapshot cut, and cannot repair a dirty or
 unknown-calendar aggregator, absent vendor rows, or gaps outside the audit
 window. Existing clients still use the same reconciliation hint.
+
+## Unverified row integrity
+
+Unified US intraday streams report ambiguous forming rows as exact pending
+bucket times on reliable reconciliation notices. This does not assert a
+vendor tick cut. New subscribers exclude marked/ambiguous rows from their
+live seed and receive a reconciliation notice for unresolved history.
+The optional pendingTimes list is Unix seconds; pendingOverflow means the
+bounded list is incomplete and must fail closed. A consumer may continue
+display, but must not treat an unresolved forming bar as a verified closed
+bar. The same mechanism covers detected short gaps and late repaired trades.

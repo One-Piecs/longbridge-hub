@@ -64,3 +64,14 @@ func TestCandleAuditSharedAndDoesNotRewriteLiveRing(t *testing.T) {
 	for _,msg:=range sock.sent { if msg["type"]=="candle_reconcile_needed" {found=true} }
 	if !found {t.Fatal("missing reconciliation hint")}
 }
+
+func TestAuditPendingProjection(t *testing.T){
+	s:=&candleSubEntry{symbol:"AAPL.US",period:Period1m}
+	s.markAuditPending(barRevisionKey{time:100,session:TradeSessionPre})
+	s.markAuditPending(barRevisionKey{time:200,session:TradeSessionIntraday})
+	s.markAuditPending(barRevisionKey{time:300,session:TradeSessionPost})
+	got:=s.auditTimes(SessionIntraday)
+	if len(got)!=1 || got[0]!=200{t.Fatalf("RTH pending=%v",got)}
+	got=s.auditTimes(SessionAll)
+	if len(got)!=3 || got[0]!=100 || got[2]!=300{t.Fatalf("ETH pending=%v",got)}
+}

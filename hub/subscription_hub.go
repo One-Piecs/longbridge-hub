@@ -1019,11 +1019,16 @@ func (h *SubscriptionHub) handleSubscribeCandlesticks(ctx context.Context, sessi
 	h.mu.Lock()
 	var snapBars []NormalizedCandlestick
 	var snapSession SessionMode
+	var auditNotice map[string]any
 	if cached, ok := h.liveCandles[key]; ok {
 		bootstrapUncertain = bootstrapUncertain || cached.uncertain
 		if !cached.uncertain && len(cached.bars) > 0 {
 			for _, bar := range cached.bars {
 				if candleSessionMatches(desiredSession, bar.Session) {
+					if entry:=h.candleSubs[key]; entry!=nil && h.unifiedUSSessions {
+						_,dirty:=entry.auditPending[barRevisionKey{time:bar.Time,session:bar.Session}]
+						if dirty || entry.auditOverflow || bar.Ambiguous {continue}
+					}
 					snapBars = append(snapBars, bar)
 				}
 			}
@@ -1039,6 +1044,11 @@ func (h *SubscriptionHub) handleSubscribeCandlesticks(ctx context.Context, sessi
 				_, inSnapshot := slices.BinarySearchFunc(snapBars, event.Candlestick, compareCandleIdentity)
 				return inSnapshot
 			})
+		}
+	}
+	if h.unifiedUSSessions && session.Reliable {
+		if entry:=h.candleSubs[key]; entry!=nil && entry.auditMismatch {
+			auditNotice=entry.auditNotice(desiredSession)
 		}
 	}
 	h.mu.Unlock()
@@ -1062,6 +1072,9 @@ func (h *SubscriptionHub) handleSubscribeCandlesticks(ctx context.Context, sessi
 		return nil
 	}
 
+	if auditNotice!=nil {
+		h.sendJSONClass(session.WS,auditNotice,outboundReliable)
+	}
 	if len(snapBars) > 0 {
 		h.sendJSON(session.WS, candleSnapshotFrame(symbol, period, snapSession, snapBars, session.Reliable))
 	}
@@ -1656,8 +1669,18 @@ func (h *SubscriptionHub) handleCandlestickPush(event NormalizedPushCandlestick)
 		return
 	}
 	h.mu.Lock()
+	var rowNotice map[string]any
 	if sub := h.candleSubs[key]; sub != nil {
 		sub.lastActivity = h.now()
+		if h.unifiedUSSessions && event.Gap==nil && event.Candlestick.Ambiguous &&
+			sub.session==SessionAll && MustDetectMarket(sub.symbol)==MarketUS && isMinutePeriod(sub.period) &&
+			event.Candlestick.Time>0 && sub.markAuditPending(barRevisionKey{time:event.Candlestick.Time,session:event.Candlestick.Session}) {
+			rowNotice=map[string]any{
+				"type":"candle_reconcile_needed","symbol":event.Symbol,"period":event.Period,
+				"reason":"closed_bar_mismatch","from":event.Candlestick.Time,"to":event.Candlestick.Time,
+				"pendingTimes":[]int64{event.Candlestick.Time},"pendingOverflow":sub.auditOverflow,
+			}
+		}
 	}
 	if event.Candlestick.Ambiguous && event.Gap != nil {
 		// A gap-bearing ambiguous event is an invalidation: the series crossed an
@@ -1715,8 +1738,18 @@ func (h *SubscriptionHub) handleCandlestickPush(event NormalizedPushCandlestick)
 		}
 		return true
 	})
+	var integrityTargets []OutboundSocket
+	if rowNotice!=nil {
+		integrityTargets=h.matchingClientsLocked(func(c *ClientSession)bool{
+			mode,ok:=c.candleKeys[key]
+			return c.Reliable && ok && candleSessionMatches(mode,event.Candlestick.Session)
+		})
+	}
 	h.mu.Unlock()
 
+	if rowNotice!=nil {
+		h.broadcastTargetsClass(integrityTargets,rowNotice,outboundReliable)
+	}
 	if len(targets) == 0 {
 		return
 	}
