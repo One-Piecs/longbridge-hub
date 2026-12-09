@@ -21,9 +21,9 @@ var ErrMemberMismatch = errors.New("provider member identity missing or mismatch
 func IsolatedSDKAvailable() bool { return isolatedSDKAvailable }
 
 type IsolatedOptions struct {
-	ClientID string
-	Home     string
-	ProxyURL string
+	ClientID         string
+	Home             string
+	ProxyURL         string
 	ExpectedMemberID string
 }
 

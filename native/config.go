@@ -26,11 +26,11 @@ type Config struct {
 	// ExpectedMemberID, when set, is verified against the authenticated quote
 	// profile before opening any history. Never derive it from ClientID.
 	ExpectedMemberID string
-	DataDir     string
-	ClientID    string
-	ProxyURL    string
-	QuotePolicy QuotePolicy
-	History     HistoryConfig
+	DataDir          string
+	ClientID         string
+	ProxyURL         string
+	QuotePolicy      QuotePolicy
+	History          HistoryConfig
 }
 
 // RetentionAllowed is an explicit owner assertion of retention rights.
