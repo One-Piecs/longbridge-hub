@@ -88,5 +88,13 @@ func runChild(parent context.Context,path string,r io.Reader)error{
 	if _,e=validateManagedValues(v);e!=nil{return e}
 	if e=ctx.Err();e!=nil{return e}
 	if e=applyManagedValues(v);e!=nil{return e}
+	// The SDK's initial context creation is not context-aware. Even if
+	// it hangs after parent death, do not leave a detached owner forever.
+	finished:=make(chan struct{});defer close(finished)
+	go func(){
+		select{case <-finished:return;case <-ctx.Done():}
+		timer:=time.NewTimer(20*time.Second);defer timer.Stop()
+		select{case <-finished:return;case <-timer.C:os.Exit(1)}
+	}()
 	return runContext(ctx)
 }
