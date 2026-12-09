@@ -299,6 +299,10 @@ func (s *HubServer) routesHandler() http.Handler {
 				"coalesced": res.Coalesced,
 			}, headOnly)
 
+		case "/v1/kline/http-diagnostic":
+			// Explicit, read-only transport probe. Never serves chart caches.
+			s.handleHTTPCandleDiagnostic(w,r,headOnly)
+
 		case "/v1/kline/history":
 			strict := false
 			if contracts, present := q["contract"]; present {

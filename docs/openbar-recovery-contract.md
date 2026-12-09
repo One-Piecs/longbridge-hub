@@ -137,3 +137,18 @@ must not replace that seeded open. High/low and the latest locally
 observed price can still update provisionally; overlap volume remains
 ambiguous until a closed vendor audit. The MUU regression is synthetic
 and does not assert the screenshot's actual vendor OHLCV.
+
+## Independent HTTP transport diagnostic
+
+The pinned Go SDK v0.31.0 already contains an official
+`examples/quote_http_compare` example. Hub's explicit read-only
+`GET /v1/kline/http-diagnostic` uses its existing authenticated SDK HTTP
+client and POST /quote/candlesticks with numeric request fields matching
+the official terminal. Use the same symbol, period, count, adjust and
+session as /v1/kline?fresh=1. It requires the normal Hub bearer token,
+uses low priority and the same wire quota, does not read or write chart
+caches, and returns decimal price strings, explicit session and transport.
+It rejects malformed or ambiguous session rows instead of defaulting to RTH.
+It is a diagnostic probe only: no automatic HTTP source selection and no
+claim that either transport matches the consumer app. Real account and
+regional HTTP availability must be checked before a production rollout.
