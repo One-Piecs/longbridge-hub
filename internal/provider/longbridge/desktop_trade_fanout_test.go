@@ -139,3 +139,86 @@ func TestTradeFanoutDisconnectRevokesAll(t *testing.T) {
 	}
 	waitTradeMembers(t, d.fanout, 0)
 }
+
+func TestTradeFanoutSlowConsumerDoesNotInterruptHealthyConsumer(t *testing.T) {
+	epoch := make(chan struct{})
+	var unsubs atomic.Int32
+	d := newTradeDispatcher(tradeWireFixture{
+		epoch: epoch,
+		sub:   func(context.Context, string) error { return nil },
+		unsub: func(context.Context, string) error {
+			unsubs.Add(1)
+			return nil
+		},
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	defer func() {
+		if !tradeEpochClosed(release) {
+			close(release)
+		}
+	}()
+	slowDone, fastDone := make(chan error, 1), make(chan error, 1)
+	fastCtx, stopFast := context.WithCancel(ctx)
+	defer stopFast()
+	fastOut := make(chan int64, 1)
+	go func() {
+		slowDone <- d.fanout.stream(ctx, "AAPL.US", func(hub.TradeBatch) error {
+			close(entered)
+			<-release
+			return nil
+		})
+	}()
+	waitTradeACK(t, d)
+	go func() {
+		fastDone <- d.fanout.stream(fastCtx, "AAPL.US", func(b hub.TradeBatch) error {
+			fastOut <- b.Sequence
+			return nil
+		})
+	}()
+	waitTradeMembers(t, d.fanout, 2)
+	for i := int64(1); i <= desktopTradeQueue+2; i++ {
+		d.push(rawTrade(i))
+		select {
+		case got := <-fastOut:
+			if got != i {
+				t.Fatal("healthy stream sequence", got, i)
+			}
+		case <-ctx.Done():
+			t.Fatal("healthy stream stopped")
+		}
+		if i == 1 {
+			select {
+			case <-entered:
+			case <-ctx.Done():
+				t.Fatal("slow consumer did not enter")
+			}
+		}
+	}
+	close(release)
+	select {
+	case err := <-slowDone:
+		if !errors.Is(err, hub.ErrTradeInterrupted) {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("slow consumer not revoked")
+	}
+	if unsubs.Load() != 0 {
+		t.Fatal("healthy subscription canceled")
+	}
+	stopFast()
+	select {
+	case err := <-fastDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("healthy consumer did not drain")
+	}
+	if unsubs.Load() != 1 {
+		t.Fatal("missing final unsubscribe")
+	}
+}

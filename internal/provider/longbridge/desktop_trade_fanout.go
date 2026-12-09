@@ -16,12 +16,18 @@ type tradeConsumer struct {
 }
 
 type sharedTradeLease struct {
-	epoch   <-chan struct{}
-	done    chan struct{}
-	cancel  context.CancelFunc
-	members map[*tradeConsumer]struct{}
-	closing bool
-	err     error
+	epoch       <-chan struct{}
+	done        chan struct{}
+	invalid     chan struct{}
+	invalidOnce sync.Once
+	cancel      context.CancelFunc
+	members     map[*tradeConsumer]struct{}
+	closing     bool
+	err         error
+}
+
+func (g *sharedTradeLease) invalidate() {
+	g.invalidOnce.Do(func() { close(g.invalid) })
 }
 
 // tradeFanout shares exactly one wire subscription per symbol. A consumer's
@@ -59,12 +65,12 @@ func (f *tradeFanout) stream(ctx context.Context, symbol string, consume func(hu
 		// The shared worker is owned by the group, not the first consumer.
 		// All admitted callers are drained by QuoteService on engine close.
 		life, cancel := context.WithCancel(context.Background())
-		g = &sharedTradeLease{epoch: epoch, done: make(chan struct{}), cancel: cancel, members: make(map[*tradeConsumer]struct{})}
+		g = &sharedTradeLease{epoch: epoch, done: make(chan struct{}), invalid: make(chan struct{}), cancel: cancel, members: make(map[*tradeConsumer]struct{})}
 		f.groups[symbol] = g
 		g.members[member] = struct{}{}
 		go f.run(life, symbol, g)
 	} else {
-		if g.closing || g.epoch != epoch || tradeEpochClosed(g.epoch) {
+		if g.closing || g.epoch != epoch || tradeEpochClosed(g.epoch) || tradeEpochClosed(g.invalid) {
 			f.mu.Unlock()
 			return hub.ErrTradeInterrupted
 		}
@@ -105,13 +111,22 @@ func (f *tradeFanout) stream(ctx context.Context, symbol string, consume func(hu
 			return hub.ErrTradeInterrupted
 		case <-g.done:
 			return g.err
+		case <-g.invalid:
+			// Invalidate buffered data before unsubscribe completes, but
+			// preserve the provider error once the worker has joined.
+			select {
+			case <-g.done:
+				return g.err
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		case <-member.failed:
 			return hub.ErrTradeInterrupted
 		case batch := <-member.queue:
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if tradeEpochClosed(g.epoch) || tradeEpochClosed(g.done) || tradeEpochClosed(member.failed) {
+			if tradeEpochClosed(g.epoch) || tradeEpochClosed(g.done) || tradeEpochClosed(g.invalid) || tradeEpochClosed(member.failed) {
 				return hub.ErrTradeInterrupted
 			}
 			if err := consume(batch); err != nil {
@@ -122,10 +137,10 @@ func (f *tradeFanout) stream(ctx context.Context, symbol string, consume func(hu
 }
 
 func (f *tradeFanout) run(ctx context.Context, symbol string, g *sharedTradeLease) {
-	err := f.source.streamEpoch(ctx, symbol, g.epoch, func(batch hub.TradeBatch) error {
+	err := f.source.streamEpoch(ctx, symbol, g.epoch, g.invalidate, func(batch hub.TradeBatch) error {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		if g.closing || tradeEpochClosed(g.epoch) {
+		if g.closing || tradeEpochClosed(g.epoch) || tradeEpochClosed(g.invalid) {
 			return hub.ErrTradeInterrupted
 		}
 		for member := range g.members {
@@ -145,6 +160,7 @@ func (f *tradeFanout) run(ctx context.Context, symbol string, g *sharedTradeLeas
 		return nil
 	})
 	f.mu.Lock()
+	g.invalidate()
 	g.err = err
 	g.closing = true
 	close(g.done)

@@ -19,11 +19,12 @@ type tradeTransport interface {
 }
 
 type tradeLease struct {
-	epoch   <-chan struct{}
-	queue   chan hub.TradeBatch
-	failed  chan struct{}
-	acked   bool
-	invalid bool
+	epoch     <-chan struct{}
+	queue     chan hub.TradeBatch
+	failed    chan struct{}
+	acked     bool
+	invalid   bool
+	onInvalid func()
 }
 
 // Only this dispatcher owns native desktop trade subscriptions. One lease
@@ -46,6 +47,9 @@ func signalTradeFailure(l *tradeLease) {
 	if !l.invalid {
 		l.invalid = true
 		close(l.failed)
+		if l.onInvalid != nil {
+			l.onInvalid()
+		}
 	}
 }
 
@@ -94,10 +98,10 @@ func (d *tradeDispatcher) push(raw *quote.PushTrade) {
 }
 
 func (d *tradeDispatcher) stream(ctx context.Context, symbol string, consume func(hub.TradeBatch) error) error {
-	return d.streamEpoch(ctx, symbol, nil, consume)
+	return d.streamEpoch(ctx, symbol, nil, nil, consume)
 }
 
-func (d *tradeDispatcher) streamEpoch(ctx context.Context, symbol string, expected <-chan struct{}, consume func(hub.TradeBatch) error) (result error) {
+func (d *tradeDispatcher) streamEpoch(ctx context.Context, symbol string, expected <-chan struct{}, onInvalid func(), consume func(hub.TradeBatch) error) (result error) {
 	if ctx == nil || consume == nil {
 		return hub.ErrInvalid
 	}
@@ -112,7 +116,7 @@ func (d *tradeDispatcher) streamEpoch(ctx context.Context, symbol string, expect
 	if err != nil || epoch == nil || tradeEpochClosed(epoch) || (expected != nil && epoch != expected) {
 		return hub.ErrTradeInterrupted
 	}
-	l := &tradeLease{epoch: epoch, queue: make(chan hub.TradeBatch, desktopTradeQueue), failed: make(chan struct{})}
+	l := &tradeLease{epoch: epoch, queue: make(chan hub.TradeBatch, desktopTradeQueue), failed: make(chan struct{}), onInvalid: onInvalid}
 	d.mu.Lock()
 	if d.active[symbol] != nil {
 		d.mu.Unlock()
