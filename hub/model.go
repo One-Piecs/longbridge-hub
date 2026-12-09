@@ -12,6 +12,8 @@ var (
 	ErrCapacity    = errors.New("subscription capacity exceeded")
 	ErrClosed      = errors.New("hub closed")
 	ErrUnsupported = errors.New("unsupported capability")
+	ErrQuotePermissionDenied = errors.New("quote permission denied")
+	ErrQuoteSymbolNotFound = errors.New("quote symbol not found")
 	us             = regexp.MustCompile(`^[A-Z0-9][A-Z0-9.\-]{0,19}$`)
 	digits         = regexp.MustCompile(`^[0-9]+$`)
 )

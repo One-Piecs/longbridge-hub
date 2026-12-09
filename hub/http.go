@@ -36,6 +36,7 @@ func guardedHandler(h *Hub,token string,g *quoteGate)http.Handler{
 		v,e:=h.Quotes(ctx,symbols)
 		respond(w,v,e)
 	})
+	m.HandleFunc("POST /v3/permissions/probe",func(w http.ResponseWriter,r *http.Request){servePermissionProbe(h,g,w,r)})
 	m.HandleFunc("GET /v3/quote-budget",func(w http.ResponseWriter,r *http.Request){
 		if r.URL.RawQuery!=""{respond(w,nil,ErrInvalid);return}
 		write(w,200,g.view())

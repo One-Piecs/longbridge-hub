@@ -90,3 +90,15 @@ not an additional authorization or readiness gate. Run independently:
 `longbridge-hub-v3 permissions --env-file ABS_PATH`.
 Exit 0 means profile reported, 2 means unknown or auth_required, 1 means
 invalid/unavailable response. No provider request or token on argv.
+
+### Explicit individual-stock quote access probe
+
+POST /v3/permissions/probe?symbol=AAPL.US (empty body, local token) uses the
+existing WS quote context and shared quote pull budget, with a five-second
+request deadline. No subscription or historical request. HTTP SDK mode is
+unsupported because its retry behavior is not a single WS request. Result
+quote_access_observed means a positive timestamped quote was returned;
+permission_denied means the explicit provider quote-permission error;
+unknown includes empty/mismatched response and transport failure. No quote
+price or raw upstream error is exposed. It never establishes realtime,
+streaming or history entitlement. Not admitted on the LAN listener.

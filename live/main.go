@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
+	protocol "github.com/longbridge/openapi-protocol/go"
 	"github.com/One-Piecs/longbridge-hub/v3/calendar"
 	"github.com/One-Piecs/longbridge-hub/v3/hub"
 	"github.com/One-Piecs/longbridge-hub/v3/historysync"
@@ -22,7 +25,7 @@ import (
 	"time"
 )
 
-type provider struct{ q *quote.QuoteContext }
+type provider struct{ q *quote.QuoteContext; probeWS bool }
 
 func price(d *decimal.Decimal) string {
 	if d == nil {
@@ -69,6 +72,19 @@ func (p *provider) Quotes(c context.Context, ss []string) ([]hub.Quote, error) {
 		}
 	}
 	return out, nil
+}
+// Restrict active diagnostics to the already connected WS transport;
+// SDK HTTP retry behavior is not covered by the one-attempt local budget.
+func(p *provider) ProbeQuote(ctx context.Context,s string)([]hub.Quote,error){
+	if !p.probeWS{return nil,hub.ErrUnsupported}
+	rows,e:=p.Quotes(ctx,[]string{s})
+	var upstream *protocol.LBError
+	if errors.As(e,&upstream){
+		switch upstream.Code{
+		case 301604:return nil,hub.ErrQuotePermissionDenied
+		}
+	}
+	return rows,e
 }
 func (p *provider) History(c context.Context, q hub.Query) (hub.Series, error) {
 	periods := map[string]quote.Period{"1m": quote.PeriodOneMinute, "5m": quote.PeriodFiveMinute, "15m": quote.PeriodFifteenMinute, "30m": quote.PeriodThirtyMinute, "1h": quote.PeriodSixtyMinute, "1d": quote.PeriodDay, "1w": quote.PeriodWeek, "1M": quote.PeriodMonth}
@@ -210,7 +226,7 @@ func runContext(parent context.Context) error {
 		return fmt.Errorf("quote context failed")
 	}
 	permissions:=newPermissionService(cfg.QuoteTransport,q,time.Now())
-	p := &provider{q}
+	p := &provider{q:q,probeWS:cfg.QuoteTransport==""||strings.EqualFold(strings.TrimSpace(cfg.QuoteTransport),"ws")}
 	h := hub.New(p, 480, 64)
 	defer h.Close()
 	handler, e := hub.HandlerWithQuotePolicy(h, token, qp)
