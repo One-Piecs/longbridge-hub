@@ -80,6 +80,15 @@ func TestNativeHTTPSharedSessionContract(t *testing.T){
  var wireView CacheView
  call("GET","/v3/history?"+qs+"&limit=10","",200,&wireView)
  if !reflect.DeepEqual(nativeView,wireView){t.Fatal(nativeView,wireView)}
+ compatQuery:=CompatQuery{Symbol:"AAPL.US",Period:"1m",Start:"2023-11-14",End:"2023-11-14",Count:10}
+ nativeCompat,err:=e.CompatDateHistory(ctx,compatQuery);if err!=nil{t.Fatal(err)}
+ var wireCompat CompatHistory
+ compatPath:="/v3/compat/v2/history?symbol=AAPL.US&period=1m&adjust=none&session=intraday&mode=date&start=2023-11-14&end=2023-11-14&contract=cache-v3"
+ call("GET",compatPath+"&count=10","",200,&wireCompat)
+ if !reflect.DeepEqual(nativeCompat,wireCompat)||len(nativeCompat.Candles)!=2||nativeCompat.Metadata.Verified||src.calls.Load()!=1{t.Fatal(nativeCompat,wireCompat)}
+ compatQuery.Count=1
+ if _,err=e.CompatDateHistory(ctx,compatQuery);!errors.Is(err,ErrCompatTruncated){t.Fatal(err)}
+ call("GET",compatPath+"&count=1","",422,nil)
  page,err:=e.HistorySnapshot(ctx,q,1,nil)
  if err!=nil||len(page.Bars)!=1||page.NextFrom==nil{t.Fatal(page,err)}
  eventToken:=fmt.Sprintf("e1.%s.%s.%d",page.Cursor.DatabaseID,page.Cursor.DatasetHash,page.Cursor.EventID)

@@ -25,6 +25,9 @@ var (
  ErrHistorySymbolBudget=historysync.ErrSymbolBudget
  ErrHistoryBusy=historysync.ErrBusy
  ErrHistoryPageBudget=historysync.ErrPageBudget
+ ErrCompatTruncated=marketcontract.ErrCompatTruncated
+ ErrCompatUnrepresentable=marketcontract.ErrCompatUnrepresentable
+ ErrCompatRead=marketcontract.ErrCompatRead
  ErrCursor=storage.ErrCursor
  ErrCursorExpired=storage.ErrCursorExpired
  ErrFactorUnavailable=adjustment.ErrFactorUnavailable

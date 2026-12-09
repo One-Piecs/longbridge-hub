@@ -49,3 +49,8 @@ StreamHistoryRevisions offers bounded synchronous revision consumption;
 return nil from the callback only after processing a page. Persist the
 applied typed cursor on the client. The shared owner limits SSE, WS and
 Native revision sessions together. Callback cancellation is mandatory.
+
+CompatDateHistory projects the existing V2 date-only cache-v3 contract using
+shared exchange-local date and candle conversion rules. It never falls back
+to upstream or offset history. HTTP retains its wire field names and status
+mapping. A typed Native call requires an explicit count.

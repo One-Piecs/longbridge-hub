@@ -272,3 +272,10 @@ their existing local slots. Native StreamHistoryRevisions is synchronous,
 page-bounded (128 rows, 16 pages, 20 seconds), consumer-acknowledged and
 owner-cancelled. No server checkpoint or background producer is introduced.
 The test checks shared admission, resume, cancellation and no upstream I/O.
+
+P4.6 extracts cache-v3 date compatibility into marketcontract, preserving
+exchange-local inclusive days (DST included), raw provenance, bounds,
+truncation and representation checks. Native CompatDateHistory exposes the
+same typed result without transport. Cross-adapter fixture checks matching
+candles and rejection of truncation. Production HTTP revision constants
+also use the shared contract values. No implicit upstream count-history.

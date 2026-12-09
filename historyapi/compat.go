@@ -1,16 +1,13 @@
 package historyapi
 
 import (
-	"net/http"
-	"net/url"
-	"strconv"
-	"strings"
-	"time"
-	_ "time/tzdata"
+ "errors"
+ "net/http"
+ "net/url"
+ "strconv"
 
-	"github.com/One-Piecs/longbridge-hub/v3/compat"
-	"github.com/One-Piecs/longbridge-hub/v3/hub"
-	"github.com/One-Piecs/longbridge-hub/v3/storage"
+ "github.com/One-Piecs/longbridge-hub/v3/hub"
+ "github.com/One-Piecs/longbridge-hub/v3/internal/marketcontract"
 )
 
 // Only the explicit cache-v3 date subset is supported. Do not implement V2's
@@ -38,73 +35,17 @@ func compatHistory(reader Reader, c Config) http.HandlerFunc {
 			fail(w, 501, "compat_unsupported")
 			return
 		}
-		switch q.Get("period") {
-		case "1m", "5m", "15m", "30m", "1h", "1d":
-		default:
-			fail(w, 501, "compat_unsupported")
-			return
-		}
-		symbol, e := hub.Normalize(q.Get("symbol"))
-		if e != nil {
-			fail(w, 400, "invalid_request")
-			return
-		}
-		market, zone := "CN", "Asia/Shanghai"
-		if strings.HasSuffix(symbol, ".US") {
-			market, zone = "US", "America/New_York"
-		} else if strings.HasSuffix(symbol, ".HK") {
-			market, zone = "HK", "Asia/Hong_Kong"
-		}
-		loc, e := time.LoadLocation(zone)
-		if e != nil {
-			fail(w, 503, "calendar_unavailable")
-			return
-		}
-		start, e1 := time.ParseInLocation("2006-01-02", q.Get("start"), loc)
-		end, e2 := time.ParseInLocation("2006-01-02", q.Get("end"), loc)
-		if e1 != nil || e2 != nil || end.Before(start) || end.Year() >= 9999 {
-			fail(w, 400, "invalid_request")
-			return
-		}
-		d, i, e := (request{Symbol: symbol, Period: q.Get("period"), Session: "regular", Adjustment: "none", From: start.UnixMilli(), To: end.AddDate(0, 0, 1).UnixMilli()}).dataset(c)
-		count := 1000
-		if q.Has("count") {
-			count, e1 = strconv.Atoi(q.Get("count"))
-		}
-		if e != nil || e1 != nil || count < 1 || count > 1000 {
-			fail(w, 400, "invalid_request")
-			return
-		}
-		v, e := reader.View(r.Context(), d, i, count)
-		if e != nil {
-			fail(w, 503, "storage_unavailable")
-			return
-		}
-		// Legacy pagination is not interchangeable with the V3 range cursor.
-		if v.NextFrom != nil || len(v.Bars) > count {
-			fail(w, 422, "compat_truncated")
-			return
-		}
-		missing, e := storage.MissingRanges(i, v.Coverage)
-		if e != nil {
-			fail(w, 503, "storage_unavailable")
-			return
-		}
-		candles := make([]compat.Candle, 0, len(v.Bars))
-		var prev int64
-		for _, o := range v.Bars {
-			if o.Bar.OpenAt <= prev || o.Bar.OpenAt < i.Start || o.Bar.OpenAt >= i.End {
-				fail(w, 503, "storage_unavailable")
-				return
-			}
-			b, e := compat.V2Candle(o)
-			if e != nil {
-				fail(w, 422, "compat_unrepresentable")
-				return
-			}
-			candles = append(candles, b)
-			prev = o.Bar.OpenAt
-		}
-		send(w, 200, map[string]any{"symbol": symbol, "market": market, "period": d.Period, "adjust": "none", "session": "intraday", "mode": "date", "contract": "cache-v3", "source": "cache", "coalesced": false, "dataset": d, "interval": i, "candles": candles, "coverage_complete": len(missing) == 0, "unverified_ranges": missing, "metadata": map[string]any{"requestedCount": count, "returnedCount": len(candles), "atCap": len(candles) == count, "truncated": false, "verified": false, "volumeUnit": "provider_raw"}})
-	}
+  count:=1000
+  if q.Has("count"){count,e=strconv.Atoi(q.Get("count"));if e!=nil{fail(w,400,"invalid_request");return}}
+  v,e:=marketcontract.ReadCompatHistory(r.Context(),reader,marketcontract.Identity{Source:c.Source,Scope:c.Scope,Basis:c.Basis},marketcontract.CompatQuery{Symbol:q.Get("symbol"),Period:q.Get("period"),Start:q.Get("start"),End:q.Get("end"),Count:count})
+  switch{
+  case e==nil:send(w,200,v)
+  case errors.Is(e,hub.ErrInvalid):fail(w,400,"invalid_request")
+  case errors.Is(e,hub.ErrUnsupported):fail(w,501,"compat_unsupported")
+  case errors.Is(e,marketcontract.ErrCalendarUnavailable):fail(w,503,"calendar_unavailable")
+  case errors.Is(e,marketcontract.ErrCompatTruncated):fail(w,422,"compat_truncated")
+  case errors.Is(e,marketcontract.ErrCompatUnrepresentable):fail(w,422,"compat_unrepresentable")
+  default:fail(w,503,"storage_unavailable")
+  }
+ }
 }
