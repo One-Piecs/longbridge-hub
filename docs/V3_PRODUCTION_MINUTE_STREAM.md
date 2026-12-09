@@ -95,3 +95,14 @@ history after quote activity (15-second tick) or a 60-second idle interval;
 period rollover reinitializes the snapshot. No weekly/monthly OHLCV is
 invented from current quotes. These paths are candidates pending CI and
 real provider permissions/label validation.
+
+Concurrent identical DesktopHistory requests now share one in-flight RPC
+within a single authorized service; each caller gets a detached copy. The
+key includes symbol, period, session, adjustment, count and end time. No
+completed result is cached. A canceled leader ends the shared RPC; waiters
+can cancel independently. A planned stream deadline with an existing
+snapshot renews rather than exhausting the retry budget during idle markets.
+When the calendar admits overnight and no recent eligible overnight trade
+arrives for ten seconds, the stream hands off to existing provider-forward
+polling via an unsupported-live-delivery error. This is a provider-history
+bridge, not the V2 sub-second quote-assisted OHLCV overlay.

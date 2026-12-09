@@ -67,7 +67,7 @@ func recoverDesktopCandles(ctx context.Context, lifetime time.Duration, attempt 
 			}
 			// A snapshot alone does not mean the stream has recovered.
 			// Only sustained live traffic resets the retry budget.
-			if event.Kind == "bar" && event.Quality == "provisional" {
+			if event.Kind == "bar" && (event.Quality == "provisional" || event.Quality == "provider_refresh") {
 				if firstLive.IsZero() {
 					firstLive = time.Now()
 				} else if time.Since(firstLive) >= 30*time.Second {
@@ -76,6 +76,7 @@ func recoverDesktopCandles(ctx context.Context, lifetime time.Duration, attempt 
 			}
 			return nil
 		})
+		plannedRenewal := snapshot && errors.Is(epoch.Err(), context.DeadlineExceeded) && errors.Is(err, context.DeadlineExceeded)
 		cancel()
 		if consumerErr != nil {
 			return consumerErr
@@ -88,6 +89,11 @@ func recoverDesktopCandles(ctx context.Context, lifetime time.Duration, attempt 
 		}
 		if !retryableCandleError(err) {
 			return err
+		}
+		if plannedRenewal {
+			// A healthy lease expiring at its configured deadline is not a
+			// failed reconnect, even when a closed market had no pushes.
+			failures = 0
 		}
 		if failures >= desktopCandleReconnectLimit {
 			return err

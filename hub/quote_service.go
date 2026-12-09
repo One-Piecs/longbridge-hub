@@ -19,6 +19,8 @@ type QuoteService struct {
 	mu      sync.Mutex
 	closed  bool
 	active  sync.WaitGroup
+
+	displayFlights desktopHistoryFlights
 }
 
 func NewQuoteService(h *Hub, p QuotePolicy) (*QuoteService, error) {

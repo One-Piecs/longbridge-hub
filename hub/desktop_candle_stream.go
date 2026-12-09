@@ -102,6 +102,7 @@ func (s *QuoteService) desktopCandleAttempt(ctx context.Context, q Query, consum
 	initial := raw
 	initial.Bars = append([]Bar(nil), raw.Bars...)
 	seedAt := time.Now()
+	lastOvernightTrade := seedAt
 	if err = consume(DesktopCandleEvent{Kind: "snapshot", Series: &seed, Source: seed.Source, Quality: "provider_history"}); err != nil {
 		return err
 	}
@@ -168,6 +169,13 @@ func (s *QuoteService) desktopCandleAttempt(ctx context.Context, q Query, consum
 				return err
 			}
 			now := time.Now()
+			for _, trade := range batch.Trades {
+				_, session, ok := state.tradeBucket(trade)
+				if ok && session == candleagg.TradeSessionOvernight && now.Sub(time.UnixMilli(trade.EventAt)) <= 10*time.Second {
+					lastOvernightTrade = now
+					break
+				}
+			}
 			if q.Adjustment == "forward" && state.tradingDate(seedAt) != state.tradingDate(now) {
 				return ErrTradeInterrupted
 			}
@@ -212,6 +220,11 @@ func (s *QuoteService) desktopCandleAttempt(ctx context.Context, q Query, consum
 				return err
 			}
 		case now := <-ticker.C:
+			if state.overnightActive(now) && now.Sub(lastOvernightTrade) >= 10*time.Second {
+				// Provider-forward polling takes over with a fresh snapshot.
+				// Do not synthesize OHLCV from an isolated overnight quote.
+				return ErrDesktopOvernightIdle
+			}
 			if q.Adjustment == "forward" && state.tradingDate(seedAt) != state.tradingDate(now) {
 				return ErrTradeInterrupted
 			}
