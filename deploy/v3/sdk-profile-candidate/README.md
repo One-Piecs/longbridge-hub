@@ -76,3 +76,10 @@ replacement or shutdown. Local WebSocket tests exercise immediate responses
 and a deliberately blocked push callback. Quote factory wiring and real
 reconnect/auth fixtures remain separate gates. Legacy socket behavior is
 unchanged unless the native lifetime option is selected.
+
+Native quote constructor candidate: NewHubCachedQuote uses the explicit
+load-only OAuth cache and bounded instance HTTP client, production endpoints,
+quiet instance logger, fixed WS transport and owner context. Startup dial,
+OTP, profile query and resubscription use that context; Close releases wsMu
+before joining protocol workers. Offline fixtures exercise cancelled OTP and
+preflight. The Hub public Native entry is still not enabled.

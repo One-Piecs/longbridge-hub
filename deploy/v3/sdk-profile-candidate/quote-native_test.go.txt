@@ -1,0 +1,56 @@
+package quote
+
+import (
+ "context"
+ "net/http"
+ "net/http/httptest"
+ "sync/atomic"
+ "testing"
+ "time"
+
+ "github.com/gorilla/websocket"
+ sdkhttp "github.com/longbridge/openapi-go/http"
+)
+
+func TestHubNativeOTPCancellation(t *testing.T){
+ entered,cancelled:=make(chan struct{}),make(chan struct{})
+ var calls atomic.Int32
+ api:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+  if r.URL.Path!="/v2/socket/token"{t.Error("unexpected OTP route",r.URL.Path);w.WriteHeader(404);return}
+  if calls.Add(1)!=1{t.Error("duplicate OTP");w.WriteHeader(500);return}
+  close(entered)
+  <-r.Context().Done()
+  close(cancelled)
+ }))
+ defer api.Close()
+ wsDone:=make(chan struct{})
+ ws:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+  u:=websocket.Upgrader{}
+  conn,err:=u.Upgrade(w,r,nil);if err!=nil{return}
+  defer conn.Close();defer close(wsDone)
+  _,_,_=conn.ReadMessage()
+ }))
+ defer ws.Close()
+ client:=api.Client();client.Timeout=5*time.Second
+ h,err:=sdkhttp.New(sdkhttp.WithClient(client),sdkhttp.WithURL(api.URL),sdkhttp.WithAppKey("fixture"),sdkhttp.WithAppSecret("fixture"),sdkhttp.WithAccessToken("fixture"),sdkhttp.WithHubQuiet())
+ if err!=nil{t.Fatal(err)}
+ ctx,cancel:=context.WithCancel(context.Background());defer cancel()
+ done:=make(chan error,1)
+ go func(){
+  q,err:=newHubQuote(ctx,h,"ws"+ws.URL[4:],nil)
+  if q!=nil{_ = q.Close()}
+  done<-err
+ }()
+ select{case <-entered:case err:=<-done:t.Fatal("startup failed before OTP",err);case <-time.After(3*time.Second):t.Fatal("OTP not reached")}
+ cancel()
+ select{case <-cancelled:case <-time.After(3*time.Second):t.Fatal("OTP context not cancelled")}
+ select{case err:=<-done:if err==nil{t.Fatal("cancelled startup succeeded")};case <-time.After(3*time.Second):t.Fatal("startup did not drain")}
+ select{case <-wsDone:case <-time.After(3*time.Second):t.Fatal("socket not closed")}
+ if calls.Load()!=1{t.Fatal(calls.Load())}
+}
+
+func TestHubNativeQuotePreflight(t *testing.T){
+ ctx,cancel:=context.WithCancel(context.Background());cancel()
+ if q,err:=NewHubCachedQuote(ctx,"fixture",t.TempDir(),nil,nil);err==nil||q!=nil{t.Fatal("cancelled constructor admitted")}
+ if q,err:=NewHubCachedQuote(context.Background(),"fixture",t.TempDir(),nil,nil);err==nil||q!=nil{t.Fatal("implicit HTTP client admitted")}
+}

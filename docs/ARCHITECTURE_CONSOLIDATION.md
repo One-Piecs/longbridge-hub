@@ -171,3 +171,10 @@ The native client uses a fixed WS dialer and explicit proxy selection.
 Local socket tests exercise immediate responses and blocked callback drain.
 Authorized Native startup remains gated on quote/OTP lifetime and the
 actual authenticated reconnect/resubscription fixture.
+
+P3 quote constructor candidate: patched SDK NewHubCachedQuote avoids
+config.New and binds production WS initialization, OTP/profile and reconnect
+resubscription to the owner context. Close cancels first, marks closed, then
+joins without holding wsMu. The builder runs an offline blocked-OTP fixture.
+The provider factory and authenticated reconnect/resubscription acceptance
+remain gated; no public Native owner is enabled.

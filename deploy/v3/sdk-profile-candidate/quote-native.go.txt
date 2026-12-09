@@ -1,0 +1,70 @@
+package quote
+
+import (
+ "context"
+ "errors"
+ stdhttp "net/http"
+ "net/url"
+ "time"
+
+ "github.com/longbridge/openapi-go"
+ sdkhttp "github.com/longbridge/openapi-go/http"
+ "github.com/longbridge/openapi-go/longbridge"
+ "github.com/longbridge/openapi-go/oauth"
+)
+
+// NewHubCachedQuote constructs one production WS quote context from an
+// existing private OAuth cache. It never uses config.New, environment
+// endpoints, the default HTTP client, an interactive OAuth flow or global logs.
+// The caller must own the provider and cache until Close returns.
+func NewHubCachedQuote(ctx context.Context,id,home string,client *stdhttp.Client,proxy func(*stdhttp.Request)(*url.URL,error))(*QuoteContext,error){
+ if ctx==nil{return nil,errors.New("native quote context required")}
+ if err:=ctx.Err();err!=nil{return nil,err}
+ auth,err:=oauth.NewHubCachedOAuth(id,home,client)
+ if err!=nil{return nil,err}
+ httpClient,err:=sdkhttp.New(sdkhttp.WithClient(client),sdkhttp.WithOAuthClient(auth),sdkhttp.WithURL(sdkhttp.DefaultHttpUrl),sdkhttp.WithLanguage(openapi.LanguageEN),sdkhttp.WithHubQuiet())
+ if err!=nil{return nil,err}
+ return newHubQuote(ctx,httpClient,DefaultQuoteUrl,proxy)
+}
+
+// Only the private fixture helper can change the WS endpoint. Production
+// constructor is pinned to the SDK's production URLs and WS transport.
+func newHubQuote(ctx context.Context,httpClient *sdkhttp.Client,wsURL string,proxy func(*stdhttp.Request)(*url.URL,error))(*QuoteContext,error){
+ if ctx==nil||httpClient==nil{return nil,errors.New("native quote context and HTTP client required")}
+ if err:=ctx.Err();err!=nil{return nil,err}
+ return New(WithHttpClient(httpClient),WithQuoteURL(wsURL),WithTransport(TransportWebSocket),WithHubWSProxy(proxy),WithLogger(hubQuietLogger{}),WithLanguage(openapi.LanguageEN),
+  WithLbOptions(&longbridge.Options{AuthTimeout:10*time.Second,Timeout:5*time.Second,WriteQueueSize:16,ReadQueueSize:16,ReadBufferSize:4096,MinGzipSize:1024}),
+  func(o *Options){o.hubLife=ctx})
+}
+
+type hubQuietLogger struct{}
+func(hubQuietLogger) SetLevel(string){}
+func(hubQuietLogger) Info(string){}
+func(hubQuietLogger) Warn(string){}
+func(hubQuietLogger) Error(string){}
+func(hubQuietLogger) Debug(string){}
+func(hubQuietLogger) Infof(string,...interface{}){}
+func(hubQuietLogger) Warnf(string,...interface{}){}
+func(hubQuietLogger) Errorf(string,...interface{}){}
+func(hubQuietLogger) Debugf(string,...interface{}){}
+
+func(c *core) hubContext()context.Context{
+ if c.hubLife!=nil{return c.hubLife}
+ return context.Background()
+}
+
+// Do not hold wsMu while joining the protocol workers: reconnect callbacks
+// may need wsMu to observe the closed flag. Cancel before taking wsMu so
+// blocked startup/OTP can return. Repeated Close joins the same operation.
+func(c *core) closeHub()error{
+ c.hubCloseOnce.Do(func(){
+  c.hubCancel()
+  c.wsMu.Lock()
+  c.closed=true
+  c.pendingHandlers=nil
+  cl:=c.client
+  c.wsMu.Unlock()
+  if cl!=nil{c.hubCloseErr=cl.Close(nil)}
+ })
+ return c.hubCloseErr
+}

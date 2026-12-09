@@ -53,7 +53,8 @@ def prepare(work):
         "-replace=github.com/longbridge/openapi-protocol/go=" + proto.as_posix())
     run("gofmt", "-w", sdk / "quote/core.go", sdk / "quote/hub_profile_extension.go",
         sdk / "quote/hub_profile_extension_test.go", sdk / "oauth/oauth.go",
-        sdk / "oauth/hub_isolated.go", sdk / "oauth/hub_isolated_test.go", sdk / "config/config.go", sdk / "quote/options.go",
+        sdk / "oauth/hub_isolated.go", sdk / "oauth/hub_isolated_test.go", sdk / "config/config.go", sdk / "quote/options.go", sdk / "quote/transport.go",
+        sdk / "quote/hub_native.go", sdk / "quote/hub_native_test.go",
         proto / "client/options.go", proto / "client/ws_conn.go", proto / "client/hub_isolated_test.go",
         proto / "client/client.go", proto / "client/hub_lifecycle.go", proto / "client/hub_lifecycle_test.go",
         proto / "client/hub_ws.go", proto / "client/hub_ws_test.go",
@@ -116,7 +117,7 @@ def main():
         mod = prepare(Path(tmp))
         if args.command == "test":
             run("go", "test", "-modfile=" + str(mod), "-mod=readonly", "-race", "-count=1",
-                "github.com/longbridge/openapi-go/quote", "-run", "^TestHubRawProfileCandidate$")
+                "github.com/longbridge/openapi-go/quote", "-run", "^TestHub(RawProfileCandidate|NativeOTPCancellation|NativeQuotePreflight)$")
             run("go", "test", "-modfile=" + str(mod), "-mod=readonly", "-race", "-count=1",
                 "github.com/longbridge/openapi-go/oauth", "-run", "^TestHubCachedOAuthIsolation$")
             run("go", "test", "-modfile=" + str(mod), "-mod=readonly", "-race", "-count=1",

@@ -126,3 +126,40 @@ func(c *core) hubErrorf(format string,args ...interface{}){
 }
 """
 path.write_text(src)
+
+# Quote construction for native use must carry the owner context into initial
+# dial, OTP, profile and reconnect/resubscription, without config.New.
+patch_file("quote/options.go", [
+    ('import (\n','import (\n\t"context"\n'),
+    ("\thubProxyExplicit bool\n","\thubProxyExplicit bool\n\thubLife context.Context\n"),
+])
+patch_file("quote/core.go", [
+    ("\tclosed          bool\n","\tclosed          bool\n\thubLife context.Context\n\thubCancel context.CancelFunc\n\thubCloseOnce sync.Once\n\thubCloseErr error\n"),
+    ("\tif core.transport == TransportHTTP {","\tif opts.hubLife != nil {\n\t\tif !opts.hubProxyExplicit || core.transport != TransportWebSocket {return nil,errors.New(\"native quote requires explicit WS transport\")}\n\t\tcore.hubLife,core.hubCancel=context.WithCancel(opts.hubLife)\n\t\tif err:=core.hubLife.Err();err!=nil{core.hubCancel();return nil,err}\n\t}\n\tif core.transport == TransportHTTP {"),
+    ("\tif _, err := core.ws(context.Background()); err != nil {\n\t\treturn nil, err\n\t}","\tif _, err := core.ws(core.hubContext()); err != nil {\n\t\tif core.hubCancel!=nil{core.hubCancel()}\n\t\treturn nil, err\n\t}"),
+    ("core.queryProfile(context.Background(), core.language)","core.queryProfile(core.hubContext(), core.language)"),
+    ("opts.httpClient.GetOTPV2(context.Background())","opts.httpClient.GetOTPV2(c.hubContext())"),
+    ("\tclientOpts := []client.ClientOption{client.WithLogger(logger)}","\tclientOpts := []client.ClientOption{client.WithLogger(logger)}\n\tif c.hubLife!=nil{clientOpts=append(clientOpts,client.WithHubLifetime(c.hubLife))}"),
+    ("c.resubscribe(context.Background())","c.resubscribe(c.hubContext())"),
+    ("c.queryProfile(context.Background(), c.language)","c.queryProfile(c.hubContext(), c.language)"),
+    ("func (c *core) Close() error {\n","func (c *core) Close() error {\n\tif c.hubLife!=nil{return c.closeHub()}\n"),
+])
+# The reconnect callback must exist before the first native dial can fail.
+path=dst/"quote/core.go"
+src=path.read_text()
+start=src.index("\tcl.AfterReconnected(func() {")
+end=src.index("\n\treturn cl, nil",start)
+callback=src[start:end]
+if not callback.endswith("\n\t})"):raise SystemExit("Pinned SDK reconnect callback anchor mismatch")
+src=src[:start]+"\tif c.hubLife==nil{cl.AfterReconnected(onReconnect)}"+src[end:]
+anchor="\tcl := client.New(clientOpts...)\n"
+if src.count(anchor)!=1:raise SystemExit("Pinned SDK client anchor mismatch")
+src=src.replace(anchor,anchor+callback.replace("\tcl.AfterReconnected(func() {","\tonReconnect := func() {",1)[:-2]+"}\n\tif c.hubLife!=nil{cl.AfterReconnected(onReconnect)}\n",1)
+path.write_text(src)
+patch_file("quote/transport.go", [
+    ("\tcl, err := c.dial(context.WithoutCancel(ctx))","\tdialCtx:=context.WithoutCancel(ctx)\n\tif c.hubLife!=nil{dialCtx=c.hubLife}\n\tcl, err := c.dial(dialCtx)"),
+])
+for name in ("quote-native.go","quote-native_test.go"):
+    target=dst/"quote"/("hub_"+name.replace("quote-",""))
+    if target.exists():raise SystemExit("SDK native quote path conflict")
+    target.write_text((here/(name+".txt")).read_text())
