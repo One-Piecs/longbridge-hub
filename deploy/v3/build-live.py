@@ -121,7 +121,7 @@ def main():
                 "github.com/longbridge/openapi-protocol/go/client", "-run", "^TestHubWSProxyIsolation$")
             run("go", "test", "-modfile=" + str(mod), "-mod=readonly", "-race", "-count=1",
                 "github.com/longbridge/openapi-go/http", "-run", "^TestHubHTTPInstanceIsolation$")
-            run("go", "test", "-modfile=" + str(mod), "-mod=readonly", "-race", "-count=1", "./live/runtime")
+            run("go", "test", "-modfile=" + str(mod), "-mod=readonly", "-race", "-count=1", "./live/runtime", "./internal/...")
         elif args.command == "build":
             build(mod, args.target, args.output, digest, "auto")
         else:

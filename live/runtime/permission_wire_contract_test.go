@@ -10,7 +10,7 @@ import(
 	"testing"
 	"time"
 
-	quotev1 "github.com/longbridge/openapi-protobufs/gen/go/quote"
+	"github.com/One-Piecs/longbridge-hub/v3/internal/entitlement"
 )
 
 // Actual handler transcript, not a hand-maintained approximation of JSON.
@@ -21,10 +21,10 @@ func TestOpenBarPermissionWireContract(t *testing.T){
 	p:=rawPermissions(fixtureRawProfile(),now)
 	p.RefreshSupported=true
 	calls:=0
-	s:=&permissionService{snapshot:p,fetch:func(context.Context)(*quotev1.UserQuoteProfileResponse,error){
+	s:=entitlement.New(p,func(context.Context)(entitlement.Snapshot,error){
 		calls++
-		return fixtureRawProfile(),nil
-	}}
+		return rawPermissions(fixtureRawProfile(),time.Now()),nil
+	})
 	active:=withPermissionService(authRequiredHandler(token),token,"running",s)
 	inactive:=withPermissionHealth(authRequiredHandler(token),token,"auth_required",unknownPermissions("auth_required"))
 	stock:=withPermissionHealth(authRequiredHandler(token),token,"running",unknownPermissions("unknown"))

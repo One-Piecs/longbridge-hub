@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"github.com/One-Piecs/longbridge-hub/v3/internal/entitlement"
 	"errors"
 	"encoding/json"
 	"net/http"
@@ -107,24 +108,22 @@ func TestPermissionRefreshBudget(t *testing.T){
 	now:=time.Now()
 	calls:=0
 	fail:=false
-	s:=&permissionService{snapshot:unknownPermissions("unknown"),fetch:func(ctx context.Context)(*quotev1.UserQuoteProfileResponse,error){
+	s:=entitlement.New(unknownPermissions("unknown"),func(ctx context.Context)(entitlement.Snapshot,error){
 		calls++
 		if _,ok:=ctx.Deadline();!ok{t.Error("no deadline")}
-		if fail{return nil,errors.New("fixture secret")}
-		return fixtureRawProfile(),nil
-	}}
-	v,code:=s.refresh(context.Background(),now)
-	if code!=200||!v.ProviderRequestPerformed||!v.RefreshSupported||calls!=1||s.read().ProviderRequestPerformed{t.Fatal(code,v,calls)}
-	if _,code=s.refresh(context.Background(),now.Add(59*time.Second));code!=429||calls!=1{t.Fatal(code,calls)}
+		if fail{return entitlement.Snapshot{},errors.New("fixture secret")}
+		return rawPermissions(fixtureRawProfile(),time.Now()),nil
+	})
+	v,e:=s.Refresh(context.Background(),now)
+	if e!=nil||!v.ProviderRequestPerformed||!v.RefreshSupported||calls!=1||s.Read().ProviderRequestPerformed{t.Fatal(e,v,calls)}
+	if _,e=s.Refresh(context.Background(),now.Add(59*time.Second));!errors.Is(e,entitlement.ErrRateLimited)||calls!=1{t.Fatal(e,calls)}
 	fail=true
-	if _,code=s.refresh(context.Background(),now.Add(time.Minute));code!=502||calls!=2||s.read().QuoteLevel!="fixture"{t.Fatal(code,calls)}
-	if _,code=s.refresh(context.Background(),now.Add(61*time.Second));code!=429||calls!=2{t.Fatal("failure retry admitted",code,calls)}
-	s.inFlight=true
-	if _,code=s.refresh(context.Background(),now.Add(2*time.Minute));code!=429||calls!=2{t.Fatal("parallel refresh admitted",code,calls)}
+	if _,e=s.Refresh(context.Background(),now.Add(time.Minute));!errors.Is(e,entitlement.ErrRefreshFailed)||calls!=2||s.Read().QuoteLevel!="fixture"{t.Fatal(e,calls)}
+	if _,e=s.Refresh(context.Background(),now.Add(61*time.Second));!errors.Is(e,entitlement.ErrRateLimited)||calls!=2{t.Fatal("failure retry admitted",e,calls)}
 }
 func TestPermissionRefreshHTTP(t *testing.T){
 	token:="fixture-private-token-123"
-	s:=&permissionService{snapshot:unknownPermissions("unknown")}
+	s:=entitlement.New(unknownPermissions("unknown"),nil)
 	h:=withPermissionService(authRequiredHandler(token),token,"running",s)
 	for _,tc:=range []struct{method,path,auth,body string;code int}{
 		{"GET","/v3/permissions/refresh",token,"",405},
@@ -139,7 +138,8 @@ func TestPermissionRefreshHTTP(t *testing.T){
 		if w.Code!=tc.code||strings.Contains(w.Body.String(),token){t.Fatal(tc,w.Code,w.Body.String())}
 	}
 	calls:=0
-	s.fetch=func(context.Context)(*quotev1.UserQuoteProfileResponse,error){calls++;return fixtureRawProfile(),nil}
+	s=entitlement.New(unknownPermissions("unknown"),func(context.Context)(entitlement.Snapshot,error){calls++;return rawPermissions(fixtureRawProfile(),time.Now()),nil})
+	h=withPermissionService(authRequiredHandler(token),token,"running",s)
 	req:=httptest.NewRequest("GET","/health?permissions=1",nil);req.Header.Set("Authorization","Bearer "+token)
 	w:=httptest.NewRecorder();h.ServeHTTP(w,req);if w.Code!=200||calls!=0{t.Fatal("GET performed provider request")}
 	req=httptest.NewRequest("POST","/v3/permissions/refresh",nil);req.Header.Set("Authorization","Bearer "+token)

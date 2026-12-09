@@ -56,3 +56,11 @@ step with current graph export and forbidden direct production import checks.
 The extracted leaves must not import other repository packages; core may not
 import runtime, CLI or the new provider/transport adapters. This is not yet
 a complete architecture DAG or an HTTP-independent Engine.
+
+P2 permission split: internal/entitlement holds detached snapshots and
+refresh admission with typed errors (no SDK or HTTP imports); provider
+maps SDK startup/raw profiles, HTTP adapter maps service errors to the
+existing 501/429/502 wire responses. The runtime remains the assembly
+caller, with the original cross-repository fixture entry. Snapshot reads
+and construction detach nested collections and pointer fields. Direct
+service tests verify concurrent refresh admission and alias isolation.

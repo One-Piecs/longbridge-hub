@@ -45,9 +45,10 @@ def check_layers(packages):
         p = full.removeprefix(MODULE + "/")
         for dep in edges["Imports"]:
             d = dep.removeprefix(MODULE + "/")
-            if p.startswith("internal/config") or p.startswith("internal/provider/longbridge") or p.startswith("internal/transport/httpapi"):
-                # Initial extracted leaves require no other repository packages.
+            if any(under(p, x) for x in ("internal/config","internal/entitlement")):
                 raise SystemExit("extracted leaf imports repository package: " + p + " -> " + d)
+            if any(under(p, x) for x in ("internal/provider/longbridge","internal/transport/httpapi")) and d != "internal/entitlement":
+                raise SystemExit("unexpected adapter dependency: " + p + " -> " + d)
             if any(under(p, x) for x in core) and not "/cmd/" in p and any(under(d, x) for x in ("live", "cmd", "internal/transport", "internal/provider", "internal/cli")):
                 raise SystemExit("forbidden core dependency: " + p + " -> " + d)
 
