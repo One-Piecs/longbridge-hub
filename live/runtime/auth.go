@@ -4,7 +4,6 @@ import(
 	"context"
 	"crypto/subtle"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -13,12 +12,11 @@ import(
 	"path/filepath"
 	"net/url"
 	hubconfig "github.com/One-Piecs/longbridge-hub/v3/internal/config"
-	"runtime"
-	"strings"
 	"time"
 
 	"github.com/One-Piecs/longbridge-hub/v3/owner"
 	"github.com/longbridge/openapi-go/oauth"
+	lbprovider "github.com/One-Piecs/longbridge-hub/v3/internal/provider/longbridge"
 )
 func validOAuthClientID(id string)bool{return hubconfig.ValidOAuthClientID(id)}
 func liveDataDir(dir string)(string,error){
@@ -26,37 +24,9 @@ func liveDataDir(dir string)(string,error){
 	base,e:=os.UserConfigDir();if e!=nil{return "",fmt.Errorf("set LB_HUB_DATA")}
 	return filepath.Join(base,"longbridge-hub-v3"),nil
 }
-var errAuthRequired=errors.New("auth_required")
-
-// SDK v0.33.0 has no load-only Build. Inspect its documented cache shape
-// without exposing token values, then use an already-canceled context for
-// Build's local, unexpired cache branch. A changed cache cannot trigger
-// an interactive authorization or refresh request with a live context.
-// In the rare race the SDK may briefly bind its callback listener, but
-// no authorization URL is emitted and the canceled flow terminates.
-func cachedOAuthUsable(home,id string,now time.Time)bool{
-	if !validOAuthClientID(id)||!filepath.IsAbs(home){return false}
-	path:=home
-	for _,part:=range []string{".longbridge","openapi","tokens"}{
-		path=filepath.Join(path,part)
-		s,e:=os.Lstat(path);if e!=nil||!s.IsDir()||s.Mode()&os.ModeSymlink!=0{return false}
-	}
-	path=filepath.Join(path,id)
-	s,e:=os.Lstat(path)
-	if e!=nil||!s.Mode().IsRegular()||s.Size()>32768||s.Size()==0||(runtime.GOOS!="windows"&&s.Mode().Perm()&0077!=0){return false}
-	f,e:=os.Open(path);if e!=nil{return false};defer f.Close()
-	b,e:=io.ReadAll(io.LimitReader(f,32769));if e!=nil||len(b)>32768{return false}
-	var v struct{AccessToken string `json:"access_token"`;ExpiresAt int64 `json:"expires_at"`}
-	return json.Unmarshal(b,&v)==nil&&strings.TrimSpace(v.AccessToken)!=""&&v.ExpiresAt>now.Unix()
-}
-func loadCachedOAuth(id string,now time.Time)(*oauth.OAuth,error){
-	home,e:=os.UserHomeDir()
-	if e!=nil||!cachedOAuthUsable(home,id,now){return nil,errAuthRequired}
-	ctx,cancel:=context.WithCancel(context.Background());cancel()
-	o:=oauth.New(id).OnOpenURL(func(string){})
-	if e=o.Build(ctx);e!=nil{return nil,errAuthRequired}
-	return o,nil
-}
+var errAuthRequired=lbprovider.ErrAuthRequired
+func cachedOAuthUsable(home,id string,now time.Time)bool{return lbprovider.CachedOAuthUsable(home,id,now)}
+func loadCachedOAuth(id string,now time.Time)(*oauth.OAuth,error){return lbprovider.LoadCachedOAuth(id,now)}
 func authRequiredHandler(token string)http.Handler{
 	return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
 		w.Header().Set("Cache-Control","no-store")

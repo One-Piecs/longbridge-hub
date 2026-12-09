@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	lbprovider "github.com/One-Piecs/longbridge-hub/v3/internal/provider/longbridge"
 	"errors"
 	"fmt"
 	"testing"
@@ -15,14 +16,14 @@ func TestPermissionProbeErrorClassification(t *testing.T){
 		{301604,hub.ErrQuotePermissionDenied},
 	}{
 		e:=fmt.Errorf("wrapped: %w",&protocol.LBError{Code:tc.code,Message:"secret"})
-		if !errors.Is(classifyPermissionProbeError(e),tc.want){t.Fatal(tc.code)}
+		if !errors.Is(lbprovider.ClassifyPermissionProbeError(e),tc.want){t.Fatal(tc.code)}
 	}
 	for _,code:=range []uint64{301601,301606,301607,0}{
 		e:=&protocol.LBError{Code:code,Message:"permission denied"}
-		if classifyPermissionProbeError(e)!=e{t.Fatal("non-permission response misclassified",code)}
+		if lbprovider.ClassifyPermissionProbeError(e)!=e{t.Fatal("non-permission response misclassified",code)}
 	}
-	if classifyPermissionProbeError(nil)!=nil{t.Fatal("nil changed")}
-	p:=&provider{}
+	if lbprovider.ClassifyPermissionProbeError(nil)!=nil{t.Fatal("nil changed")}
+	p:=&lbprovider.Provider{}
 	if p.SupportsQuoteProbe(){t.Fatal("unsupported transport")}
 	if _,e:=p.ProbeQuote(context.Background(),"AAPL.US");!errors.Is(e,hub.ErrUnsupported){t.Fatal(e)}
 }

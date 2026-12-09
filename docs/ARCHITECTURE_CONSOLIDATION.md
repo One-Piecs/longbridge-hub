@@ -77,3 +77,10 @@ SDK or storage and does not call os.Exit. The process entry still owns
 signal handling and exit. Command matrix tests cover old and new aliases,
 invalid arguments, exit codes and schema output. No production entry path
 relocation yet; deployment build identity remains /live.
+
+P2 provider extraction moves quote pull/push, subscription, date-history,
+forward capture, trading-calendar mapping and cached OAuth loading into
+internal/provider/longbridge. Runtime owns assembly only; SDK-specific
+mapping tests still exercise the same provider and their opt-in live smoke
+paths remain in runtime. Legacy OAuth cache loading is not the isolated
+native factory and remains subject to the SDK lifecycle gate.

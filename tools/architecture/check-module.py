@@ -47,7 +47,9 @@ def check_layers(packages):
             d = dep.removeprefix(MODULE + "/")
             if any(under(p, x) for x in ("internal/config","internal/entitlement","internal/cli")):
                 raise SystemExit("extracted leaf imports repository package: " + p + " -> " + d)
-            if any(under(p, x) for x in ("internal/provider/longbridge","internal/transport/httpapi","internal/diagnostics")) and d != "internal/entitlement":
+            if under(p, "internal/provider/longbridge") and d not in ("internal/entitlement", "internal/config", "calendar", "hub", "storage", "historysync"):
+                raise SystemExit("unexpected provider dependency: " + p + " -> " + d)
+            if any(under(p, x) for x in ("internal/transport/httpapi","internal/diagnostics")) and d != "internal/entitlement":
                 raise SystemExit("unexpected adapter dependency: " + p + " -> " + d)
             if any(under(p, x) for x in core) and not "/cmd/" in p and any(under(d, x) for x in ("live", "cmd", "internal/transport", "internal/provider", "internal/cli", "internal/diagnostics")):
                 raise SystemExit("forbidden core dependency: " + p + " -> " + d)

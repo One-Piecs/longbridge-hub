@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	lbprovider "github.com/One-Piecs/longbridge-hub/v3/internal/provider/longbridge"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -21,7 +22,7 @@ import (
 // only with LB_HUB_LIVE=1 and LB_CLIENT_ID. Stop any other process that owns
 // the account's quote connection first. The SDK keeps the OAuth token under
 // ~/.longbridge/openapi/tokens; this test never prints or copies it.
-func liveProvider(t *testing.T, ctx context.Context) *provider {
+func liveProvider(t *testing.T, ctx context.Context) *lbprovider.Provider {
 	t.Helper()
 	id := os.Getenv("LB_CLIENT_ID")
 	if os.Getenv("LB_HUB_LIVE") != "1" || id == "" {
@@ -39,7 +40,7 @@ func liveProvider(t *testing.T, ctx context.Context) *provider {
 	if e != nil {
 		t.Fatalf("quote context: %v", e)
 	}
-	return &provider{q:q}
+	return lbprovider.NewProvider(q,false)
 }
 
 // TestLiveSubscribeSmoke checks that repeating Subscribe for the same symbol
@@ -51,12 +52,10 @@ func TestLiveSubscribeSmoke(t *testing.T) {
 	p := liveProvider(t, ctx)
 	defer p.Close()
 	pushed := make(chan string, 64)
-	p.q.OnQuote(func(v *quote.PushQuote) {
-		if v != nil {
-			select {
-			case pushed <- v.Symbol:
-			default:
-			}
+	p.OnQuote(func(v hub.Quote) {
+		select {
+		case pushed <- v.Symbol:
+		default:
 		}
 	})
 	symbols := []string{"700.HK", "600519.SH"}
@@ -137,7 +136,7 @@ func TestLiveCalendarSnapshot(t *testing.T) {
 		m    openapi.Market
 		zone string
 	}{{openapi.MarketUS, "America/New_York"}, {openapi.MarketHK, "Asia/Hong_Kong"}, {openapi.MarketCN, "Asia/Shanghai"}} {
-		snap, e := calendarSnapshot(ctx, p.q, m.m, m.zone, from, to)
+		snap, e := p.CalendarSnapshot(ctx, m.m, m.zone, from, to)
 		if e != nil {
 			t.Fatalf("%s: %v", m.m, e)
 		}

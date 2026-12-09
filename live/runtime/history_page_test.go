@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	lbprovider "github.com/One-Piecs/longbridge-hub/v3/internal/provider/longbridge"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,16 +23,16 @@ func TestHistoryObservations(t *testing.T) {
 	v := decimal.RequireFromString("10.125")
 	b := &quote.Candlestick{Timestamp: 1796072400, Open: &v, High: &v, Low: &v, Close: &v, Volume: 5}
 	received := int64(1796076000000)
-	got, err := historyObservations([]*quote.Candlestick{b}, received)
+	got, err := lbprovider.HistoryObservations([]*quote.Candlestick{b}, received)
 	if err != nil || len(got) != 1 || got[0].Bar.OpenAt != b.Timestamp*1000 || got[0].Bar.Close != "10.125" || got[0].Bar.Confirmed != nil || got[0].Bar.CloseAt != nil || got[0].ReceivedAt != received {
 		t.Fatalf("%+v %v", got, err)
 	}
 	for _, invalid := range []*quote.Candlestick{nil, {Timestamp: math.MaxInt64}, {Timestamp: 1796072400}} {
-		if _, err := historyObservations([]*quote.Candlestick{b, invalid}, received); !errors.Is(err, historysync.ErrInvalidPage) {
+		if _, err := lbprovider.HistoryObservations([]*quote.Candlestick{b, invalid}, received); !errors.Is(err, historysync.ErrInvalidPage) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := (&provider{}).historyPageSource("test", "v1"); !errors.Is(err, hub.ErrInvalid) {
+	if _, err := (&lbprovider.Provider{}).HistoryPageSource("test", "v1"); !errors.Is(err, hub.ErrInvalid) {
 		t.Fatal(err)
 	}
 }
@@ -47,7 +48,7 @@ func TestLiveHistoryDatePage(t *testing.T) {
 	defer cancel()
 	p := liveProvider(t, ctx)
 	defer p.Close()
-	source, err := p.historyPageSource("smoke", "date-v1")
+	source, err := p.HistoryPageSource("smoke", "date-v1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +56,7 @@ func TestLiveHistoryDatePage(t *testing.T) {
 		symbol, zone string
 		market       calendar.Market
 	}{{"AAPL.US", "America/New_York", calendar.US}, {"700.HK", "Asia/Hong_Kong", calendar.HK}, {"600519.SH", "Asia/Shanghai", calendar.CN}} {
-		raw, err := os.ReadFile(filepath.Join("..", "calendar", "testdata", string(tc.market)+"-2026.json"))
+		raw, err := os.ReadFile(filepath.Join("..", "..", "calendar", "testdata", string(tc.market)+"-2026.json"))
 		if err != nil {
 			t.Fatal(err)
 		}

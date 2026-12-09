@@ -1,4 +1,4 @@
-package runtime
+package longbridge
 
 import (
 	"context"
@@ -12,39 +12,39 @@ import (
 	"github.com/longbridge/openapi-go/quote"
 )
 
-// historyPageSource reuses the existing owner QuoteContext. It does not open
+// HistoryPageSource reuses the existing owner QuoteContext. It does not open
 // another connection or turn on extended sessions. Scope and basis are
 // assigned by the owner, not by clients.
-func (p *provider) historyPageSource(scope, basis string) (*historysync.DateSource, error) {
+func (p *Provider) HistoryPageSource(scope, basis string) (*historysync.DateSource, error) {
 	if p == nil || p.q == nil {
 		return nil, hub.ErrInvalid
 	}
 	return historysync.NewDateSource(p.fetchHistoryDates, scope, basis)
 }
 
-// forwardCapture is an explicit owner-side factory, not a startup hook or HTTP route.
-func (p *provider) forwardCapture(cfg historysync.GuardConfig, ledger historysync.BudgetLedger) (*historysync.ForwardCapture, error) {
+// ForwardCapture is an explicit owner-side factory, not a startup hook or HTTP route.
+func (p *Provider) ForwardCapture(cfg historysync.GuardConfig, ledger historysync.BudgetLedger) (*historysync.ForwardCapture, error) {
 	if p == nil || p.q == nil {
 		return nil, hub.ErrInvalid
 	}
 	return historysync.NewForwardCapture(p.fetchForwardDates, cfg, ledger)
 }
 
-func (p *provider) fetchForwardDates(ctx context.Context, d storage.Dataset, from, to time.Time) ([]storage.Observation, error) {
+func (p *Provider) fetchForwardDates(ctx context.Context, d storage.Dataset, from, to time.Time) ([]storage.Observation, error) {
 	if d.Adjustment != "forward" {
 		return nil, hub.ErrUnsupported
 	}
 	return p.fetchHistoryDatesAdjusted(ctx, d, from, to, quote.AdjustTypeForward)
 }
 
-func (p *provider) fetchHistoryDates(ctx context.Context, d storage.Dataset, from, to time.Time) ([]storage.Observation, error) {
+func (p *Provider) fetchHistoryDates(ctx context.Context, d storage.Dataset, from, to time.Time) ([]storage.Observation, error) {
 	if d.Adjustment != "none" {
 		return nil, hub.ErrUnsupported
 	}
 	return p.fetchHistoryDatesAdjusted(ctx, d, from, to, quote.AdjustTypeNo)
 }
 
-func (p *provider) fetchHistoryDatesAdjusted(ctx context.Context, d storage.Dataset, from, to time.Time, adjust quote.AdjustType) ([]storage.Observation, error) {
+func (p *Provider) fetchHistoryDatesAdjusted(ctx context.Context, d storage.Dataset, from, to time.Time, adjust quote.AdjustType) ([]storage.Observation, error) {
 	periods := map[string]quote.Period{
 		"1m": quote.PeriodOneMinute, "5m": quote.PeriodFiveMinute,
 		"15m": quote.PeriodFifteenMinute, "30m": quote.PeriodThirtyMinute,
@@ -58,18 +58,18 @@ func (p *provider) fetchHistoryDatesAdjusted(ctx context.Context, d storage.Data
 	if err != nil {
 		return nil, err
 	}
-	return historyObservations(rows, time.Now().UnixMilli())
+	return HistoryObservations(rows, time.Now().UnixMilli())
 }
 
-func historyObservations(rows []*quote.Candlestick, received int64) ([]storage.Observation, error) {
+func HistoryObservations(rows []*quote.Candlestick, received int64) ([]storage.Observation, error) {
 	out := make([]storage.Observation, 0, len(rows))
 	for i, b := range rows {
 		if b == nil || b.Timestamp <= 0 || b.Timestamp > math.MaxInt64/1000 {
 			return nil, fmt.Errorf("%w: invalid SDK row %d", historysync.ErrInvalidPage, i)
 		}
 		o := storage.Observation{Bar: hub.Bar{
-			OpenAt: b.Timestamp * 1000, Open: price(b.Open), High: price(b.High),
-			Low: price(b.Low), Close: price(b.Close), Volume: b.Volume,
+			OpenAt: b.Timestamp * 1000, Open: Price(b.Open), High: Price(b.High),
+			Low: Price(b.Low), Close: Price(b.Close), Volume: b.Volume,
 		}, ReceivedAt: received}
 		if err := o.Validate(); err != nil {
 			return nil, fmt.Errorf("%w: invalid SDK observation %d", historysync.ErrInvalidPage, i)
