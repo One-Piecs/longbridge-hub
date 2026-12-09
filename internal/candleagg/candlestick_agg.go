@@ -847,7 +847,7 @@ func (s *candleSeriesState) mergeQuoteDay(pushMode string, q NormalizedPushQuote
 	}
 	var turnoverPtr *float64
 	if q.Turnover != nil {
-		turnoverPtr = new(math.Round(*q.Turnover*1e6) / 1e6)
+		turnoverPtr = valuePtr(math.Round(*q.Turnover*1e6) / 1e6)
 	}
 	bar := NormalizedCandlestick{
 		Time:      barTime,
@@ -954,7 +954,7 @@ func (s *candleSeriesState) mergeTick(
 			if bar.Turnover != nil {
 				prevTurn = *bar.Turnover
 			}
-			bar.Turnover = new(prevTurn + turnoverDelta)
+			bar.Turnover = valuePtr(prevTurn + turnoverDelta)
 		}
 		if revising {
 			bar.Revision++
@@ -973,14 +973,14 @@ func (s *candleSeriesState) mergeTick(
 		bar := NormalizedCandlestick{
 			Time:      barTime,
 			Timestamp: unixToISOUTC(barTime),
-			Turnover:  new(0.0),
+			Turnover:  valuePtr(0.0),
 			Session:   ts,
 		}
 		if fields&updatePrice != 0 {
 			bar.Open, bar.High, bar.Low, bar.Close = price, price, price, price
 		}
 		if fields&updateVolume != 0 {
-			bar.Volume, bar.Turnover = volume, new(turnoverDelta)
+			bar.Volume, bar.Turnover = volume, valuePtr(turnoverDelta)
 		}
 		events := s.appendNewBar(pushMode, ts, bar, fields&updatePrice != 0, nil)
 		if tail := s.tails[ts]; fields&updatePrice != 0 && tail != nil && tail.candle.Time == barTime {
@@ -997,17 +997,17 @@ func (s *candleSeriesState) mergeTick(
 		// ambiguous row: silence would look like a closed gap to a collector.
 		var unpriced *NormalizedCandlestick
 		if tail.openUpdated && tail.priceTimeKnown && !tail.candle.Ambiguous && !tail.finalized {
-			confirmed = new(tail.candle)
+			confirmed = valuePtr(tail.candle)
 		} else if !tail.openUpdated || !tail.priceTimeKnown || tail.candle.Ambiguous {
 			// The bucket is abandoned exactly once: its tail is replaced below,
 			// so this notice cannot repeat for the same bar identity.
-			unpriced = new(tail.candle)
+			unpriced = valuePtr(tail.candle)
 		}
 		bar := NormalizedCandlestick{
 			Time:      barTime,
 			Timestamp: unixToISOUTC(barTime),
 			Volume:    0,
-			Turnover:  new(0.0),
+			Turnover:  valuePtr(0.0),
 			Session:   ts,
 		}
 		openUpdated := false
@@ -1020,7 +1020,7 @@ func (s *candleSeriesState) mergeTick(
 		}
 		if fields&updateVolume != 0 {
 			bar.Volume = volume
-			bar.Turnover = new(turnoverDelta)
+			bar.Turnover = valuePtr(turnoverDelta)
 		}
 		events := s.appendNewBar(pushMode, ts, bar, openUpdated, confirmed)
 		if unpriced != nil && s.sessionAllowed(ts) {
@@ -1717,3 +1717,6 @@ func (a *candlestickAggregator) onTrades(symbol string, market MarketCode, trade
 	}
 	return out
 }
+
+// valuePtr is the Go 1.24 equivalent of Go 1.26 new(expression).
+func valuePtr[T any](v T) *T { return &v }
