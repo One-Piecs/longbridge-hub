@@ -39,7 +39,7 @@ func liveProvider(t *testing.T, ctx context.Context) *provider {
 	if e != nil {
 		t.Fatalf("quote context: %v", e)
 	}
-	return &provider{q}
+	return &provider{q:q}
 }
 
 // TestLiveSubscribeSmoke checks that repeating Subscribe for the same symbol

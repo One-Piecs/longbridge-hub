@@ -79,14 +79,17 @@ func(p *provider) SupportsQuoteProbe()bool{return p.probeWS}
 func(p *provider) ProbeQuote(ctx context.Context,s string)([]hub.Quote,error){
 	if !p.probeWS{return nil,hub.ErrUnsupported}
 	rows,e:=p.Quotes(ctx,[]string{s})
+	return rows,classifyPermissionProbeError(e)
+}
+func classifyPermissionProbeError(e error)error{
 	var upstream *protocol.LBError
 	if errors.As(e,&upstream){
 		switch upstream.Code{
-		case 301603:return nil,hub.ErrQuoteSymbolNotFound
-		case 301604:return nil,hub.ErrQuotePermissionDenied
+		case 301603:return hub.ErrQuoteSymbolNotFound
+		case 301604:return hub.ErrQuotePermissionDenied
 		}
 	}
-	return rows,e
+	return e
 }
 func (p *provider) History(c context.Context, q hub.Query) (hub.Series, error) {
 	periods := map[string]quote.Period{"1m": quote.PeriodOneMinute, "5m": quote.PeriodFiveMinute, "15m": quote.PeriodFifteenMinute, "30m": quote.PeriodThirtyMinute, "1h": quote.PeriodSixtyMinute, "1d": quote.PeriodDay, "1w": quote.PeriodWeek, "1M": quote.PeriodMonth}
