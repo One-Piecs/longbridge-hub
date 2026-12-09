@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/binary"
 	"io"
@@ -20,7 +21,7 @@ import (
 
 func TestUpstreamProxyValidation(t *testing.T){
 	for _,tc:=range []struct{a,b,want string}{
-		{"","",""},{"127.0.0.1:1080","","socks5://127.0.0.1:1080"},{"socks5h://localhost:1080","socks5://localhost:1080","socks5://localhost:1080"},{"","https://proxy.test:8443","https://proxy.test:8443"},{"","socks5://user:secret@proxy.test:1080","socks5://user:secret@proxy.test:1080"},
+		{"","",""},{"127.0.0.1:1080","","socks5://127.0.0.1:1080"},{"socks5h://localhost:1080","socks5://localhost:1080","socks5://localhost:1080"},{"","http://proxy.test:8080","http://proxy.test:8080"},{"","https://proxy.test:8443","bad"},{"","socks5://user:secret@proxy.test:1080","socks5://user:secret@proxy.test:1080"},
 		{"http://proxy.test:80","","bad"},{"localhost:0","","bad"},{"localhost:1080","other:1080","bad"},{"","socks5://user:secret@host:1080/path","bad"},{"","socks5://host:1080?x=1","bad"},{"","socks5://host","bad"},
 	}{
 		u,e:=readUpstreamProxy(func(k string)string{if k=="LB_HUB_SOCKS5_PROXY"{return tc.a};return tc.b})
@@ -75,5 +76,32 @@ func TestProxySDKTransport(t *testing.T){
 	if out,e:=cmd.CombinedOutput();e!=nil{t.Fatal(e,string(out))}
 	for _,want:=range []string{"proxy-http.invalid","proxy-oauth.invalid","proxy-ws.invalid"}{
 		select{case got:=<-seen:if got!=want{t.Fatal(got,want)};default:t.Fatal("missing proxy observation",want)}
+	}
+}
+
+
+func TestHTTPConnectSDKTransport(t *testing.T){
+	ln,e:=net.Listen("tcp4","127.0.0.1:0");if e!=nil{t.Fatal(e)};defer ln.Close()
+	seen:=make(chan string,3)
+	go func(){
+		for i:=0;i<3;i++{
+			c,e:=ln.Accept();if e!=nil{return}
+			func(){
+				defer c.Close();c.SetDeadline(time.Now().Add(5*time.Second))
+				req,e:=http.ReadRequest(bufio.NewReader(c))
+				if e!=nil{return}
+				if req.Body!=nil{req.Body.Close()}
+				if req.Method!="CONNECT"{return}
+				seen<-req.Host
+				io.WriteString(c,"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+			}()
+		}
+	}()
+	ctx,cancel:=context.WithTimeout(context.Background(),20*time.Second);defer cancel()
+	cmd:=exec.CommandContext(ctx,os.Args[0],"-test.run=^TestProxySDKChild$")
+	cmd.Env=append(os.Environ(),"V3_TEST_PROXY_CHILD=1","V3_TEST_PROXY_URL=http://"+ln.Addr().String(),"NO_PROXY=*","no_proxy=*")
+	if out,e:=cmd.CombinedOutput();e!=nil{t.Fatal(e,string(out))}
+	for _,want:=range []string{"proxy-http.invalid:443","proxy-oauth.invalid:443","proxy-ws.invalid:443"}{
+		select{case got:=<-seen:if got!=want{t.Fatal(got,want)};default:t.Fatal("missing CONNECT proxy observation",want)}
 	}
 }

@@ -11,9 +11,9 @@ LB_HUB_SOCKS5_PROXY=socks5://127.0.0.1:1080
 
 The V2 aliases LB_HUB_SOCKS5_PROXY and LB_HUB_UPSTREAM_PROXY are supported.
 Bare host:port and socks5h normalize to socks5; the general key also allows
-http/https proxy URLs. If both are set they must normalize identically.
+HTTP CONNECT proxy URLs (http://). HTTPS-to-proxy URLs are rejected because the pinned WebSocket implementation cannot use them. If both are set they must normalize identically.
 Use a DNS or IPv4 proxy host with explicit port and, optionally, simple
-alphanumeric/._~- username and password. No path/query/fragment, IPv6 or
+alphanumeric/._- username and password. No path/query/fragment, IPv6 or
 arbitrary credential syntax in this revision. Keep config private. Doctor
 reports only a boolean, never the proxy URL or credentials.
 

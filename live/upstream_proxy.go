@@ -15,7 +15,7 @@ import (
 )
 
 var proxyHost = regexp.MustCompile(`^[A-Za-z0-9.-]+$`)
-var proxyCredential = regexp.MustCompile(`^[A-Za-z0-9._~-]{1,128}$`)
+var proxyCredential = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 
 // V2 key aliases, with an explicit conflict check. Never include input in errors.
 func readUpstreamProxy(getenv func(string)string)(*url.URL,error){
@@ -28,7 +28,9 @@ func readUpstreamProxy(getenv func(string)string)(*url.URL,error){
 		if e!=nil||u.Opaque!=""||u.Path!=""||u.RawQuery!=""||u.ForceQuery||u.Fragment!=""||u.Hostname()==""{return nil,fmt.Errorf("invalid upstream proxy")}
 		u.Scheme=strings.ToLower(u.Scheme)
 		if u.Scheme=="socks5h"{u.Scheme="socks5"}
-		if u.Scheme!="socks5"&&u.Scheme!="http"&&u.Scheme!="https"{return nil,fmt.Errorf("unsupported upstream proxy scheme")}
+		// Gorilla WebSocket v1.5.0 supports HTTP CONNECT and SOCKS5,
+		// not a TLS connection to an HTTPS proxy itself.
+		if u.Scheme!="socks5"&&u.Scheme!="http"{return nil,fmt.Errorf("upstream proxy requires SOCKS5 or HTTP CONNECT")}
 		// V3 deployment files use simple literal values. IPv4/DNS proxy hosts
 		// and simple username/password are portable across all wrappers.
 		if !proxyHost.MatchString(u.Hostname()){return nil,fmt.Errorf("invalid upstream proxy host")}
