@@ -417,3 +417,5 @@ python3 deploy/v3/linux/paired-backup.py restore --permit-restore "$HOME/v3-pair
 ```
 
 Both snapshots are taken under one cooperating owner lock. Format 2 records both file sizes, schemas and SHA-256; a successful restore preserves the backed-up factor bytes and rotates the market identity (clients must resync). Only new offline destinations are allowed. Missing completion markers mean failure; leave incomplete destinations for inspection. The caller must trust the backup provenance and keep all other writers stopped. SQLite integrity and schema checks do not validate economic factor authority or every factor record. Credentials, research state, cross-host ownership, active cutover and power-loss recovery are outside this gate. The old market-only backup and offline deployment entry explicitly refuse factor registries; managed same-schema paired switching uses the joint backup and verifies both database hashes.
+
+See [V3 network options](../NETWORK.md) for explicit upstream proxy and TLS-only LAN read access.

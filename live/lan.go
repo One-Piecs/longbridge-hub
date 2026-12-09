@@ -70,6 +70,7 @@ var lanReadRoutes = map[string]bool{
 	"/v3/capabilities":true,"/v3/deployment-capabilities":true,"/v3/factors":true,
 	"/v3/quota":true,"/v3/cache":true,"/v3/sync-plan":true,"/v3/snapshot":true,
 	"/v3/revisions":true,"/v3/revision-stream":true,"/v3/revision-ws":true,
+	"/v3/candle-quality":true,"/v3/repairs":true,"/v3/minute-refresh-status":true,
 }
 
 func (c *lanConfig) handler(next http.Handler,localToken string)http.Handler{

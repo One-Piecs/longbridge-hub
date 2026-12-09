@@ -33,7 +33,7 @@ jobs:
       - name: Native Windows managed OAuth registration tests
         if: runner.os == 'Windows'
         working-directory: live
-        run: go test -count=1 -run '^(TestOAuthRegistrationContract|TestEnsureManagedClient|TestDeploymentStatusContract)$' .
+        run: go test -count=1 -run '^(TestOAuthRegistrationContract|TestEnsureManagedClient|TestDeploymentStatusContract|TestUpstreamProxyValidation|TestProxySDKTransport|TestLANConfig|TestLANAccessBoundary|TestLANActualTLSAndShutdown)$' .
       - name: Native Windows prebuilt identity verification
         if: runner.os == 'Windows'
         shell: powershell

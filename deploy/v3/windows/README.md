@@ -33,3 +33,5 @@ Uninstall removes only the validated V3 task. Config, data, binary and
 credentials are retained. No automatic upgrade, backup or data adoption.
 The existing low-level install.ps1 and register-task.ps1 remain available.
 Native scheduler/ACL/shutdown and real OAuth remain release gates.
+
+See [V3 network options](../NETWORK.md) for explicit upstream proxy and TLS-only LAN read access.

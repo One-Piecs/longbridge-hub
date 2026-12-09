@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -74,4 +75,34 @@ func TestLANAccessBoundary(t *testing.T){
 		if w.Code!=tc.code||strings.Contains(w.Body.String(),local)||strings.Contains(w.Body.String(),c.token){t.Fatal(tc.path,w.Code,tc.code)}
 	}
 	if calls!=3{t.Fatal("unexpected admission",calls)}
+}
+
+
+func TestLANActualTLSAndShutdown(t *testing.T){
+	// Loopback is used only in this fixture to test real TLS and both
+	// HTTP listeners without configuring a CI host's private interfaces.
+	fixture:=httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){}))
+	cert:=fixture.TLS.Certificates[0]
+	fixture.Close()
+	local,e:=net.Listen("tcp4","127.0.0.1:0");if e!=nil{t.Fatal(e)};defer local.Close()
+	raw,e:=net.Listen("tcp4","127.0.0.1:0");if e!=nil{t.Fatal(e)};defer raw.Close()
+	remote:=tls.NewListener(raw,&tls.Config{Certificates:[]tls.Certificate{cert},MinVersion:tls.VersionTLS12,NextProtos:[]string{"http/1.1"}})
+	c:=&lanConfig{token:strings.Repeat("r",32),allowed:netip.MustParsePrefix("127.0.0.0/8")}
+	token:=strings.Repeat("l",32)
+	ctx,cancel:=context.WithCancel(context.Background());defer cancel()
+	done:=make(chan error,1)
+	go func(){done<-serveNetwork(ctx,local,remote,c,authRequiredHandler(token),token)}()
+	leaf,e:=x509.ParseCertificate(cert.Certificate[0]);if e!=nil{t.Fatal(e)}
+	pool:=x509.NewCertPool();pool.AddCert(leaf)
+	client:=&http.Client{Transport:&http.Transport{TLSClientConfig:&tls.Config{RootCAs:pool,MinVersion:tls.VersionTLS12}},Timeout:3*time.Second}
+	defer client.CloseIdleConnections()
+	req,_:=http.NewRequest("GET","https://"+remote.Addr().String()+"/v3/status",nil)
+	req.Header.Set("Authorization","Bearer "+c.token)
+	resp,e:=client.Do(req);if e!=nil{t.Fatal(e)}
+	resp.Body.Close();if resp.StatusCode!=200{t.Fatal(resp.StatusCode)}
+	req,_=http.NewRequest("GET","https://"+remote.Addr().String()+"/health",nil)
+	resp,e=client.Do(req);if e!=nil{t.Fatal(e)}
+	resp.Body.Close();if resp.StatusCode!=401{t.Fatal(resp.StatusCode)}
+	cancel()
+	select{case e:=<-done:if e!=nil{t.Fatal(e)};case <-time.After(7*time.Second):t.Fatal("network shutdown did not finish")}
 }

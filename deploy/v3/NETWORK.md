@@ -1,0 +1,66 @@
+# V3 network options (development candidate)
+
+Default remains HTTP 127.0.0.1:44131. Use the platform's private hub.env;
+run offline doctor then restart. No proxy or LAN key is needed by default.
+
+## Upstream proxy
+
+```ini
+LB_HUB_SOCKS5_PROXY=socks5://127.0.0.1:1080
+```
+
+The V2 aliases LB_HUB_SOCKS5_PROXY and LB_HUB_UPSTREAM_PROXY are supported.
+Bare host:port and socks5h normalize to socks5; the general key also allows
+http/https proxy URLs. If both are set they must normalize identically.
+Use a DNS or IPv4 proxy host with explicit port and, optionally, simple
+alphanumeric/._~- username and password. No path/query/fragment, IPv6 or
+arbitrary credential syntax in this revision. Keep config private. Doctor
+reports only a boolean, never the proxy URL or credentials.
+
+Explicit proxy mode injects the SDK HTTP client, sets SDK WebSocket proxy
+environment before first use, and routes OAuth registration/code exchange/
+refresh through a proxy client. It clears NO_PROXY for this process and
+refuses a cached conflicting proxy or non-HTTPS/WSS SDK endpoint. The
+browser authorization page itself uses the browser's network settings;
+the local callback and Hub status are not proxied. Empty managed proxy
+keys preserve the SDK's existing behavior (environment HTTP proxy may
+still apply to registration, refresh or WS). No automatic direct fallback.
+Trade probe honors the same environment keys. Local mock SOCKS tests are
+not real upstream or reconnect acceptance. The SDK may emit its own logs;
+keep logs private.
+
+## Optional LAN listener
+
+```ini
+LB_HUB_LAN_LISTEN=192.168.4.5:44431
+LB_HUB_LAN_CIDR=192.168.4.0/24
+LB_HUB_LAN_TOKEN=REPLACE_WITH_INDEPENDENT_RANDOM_TOKEN
+LB_HUB_LAN_CERT=/absolute/path/server-chain.pem
+LB_HUB_LAN_KEY=/absolute/path/server-key.pem
+```
+
+All five fields are required together. Generate an independent token
+(at least 32 characters, e.g. openssl rand -hex 32); do not use the local
+Hub or factor-admin token. Choose an actual private IPv4 interface and
+a canonical RFC1918 client CIDR, ideally a single client /32. Public,
+wildcard, loopback and IPv6 listener addresses are rejected. Use TLS 1.2+
+with a current certificate containing the listener IP as an IP SAN and
+a private key readable only by the installed user (Windows: verify ACL).
+No automatic certificate issuance/rotation. Linux wrapper uses simple
+literal env values: place TLS files in paths without spaces/escaping.
+Install a trusted CA on the client or explicitly configure its CA file.
+Never disable certificate validation. Restrict the host firewall as well.
+No reverse proxy trust or forwarding header support.
+
+The fixed loopback listener and owner lock remain the single local service
+gate, even when a second TLS listener is enabled. The LAN address must
+bind before provider initialization. Every remote request, including
+health, requires the LAN token and an allowed actual transport peer.
+Only allowlisted GET market/cache/status/SSE/revision WebSocket and quality
+routes are forwarded to the same handlers; sync POST and factor import/admin
+are denied. Read access may consume existing quote/history budgets and
+exposes market data: grant it only to authorized users under retention and
+distribution rights. This is not multi-tenant authorization or a public
+Internet service. Automatic local service checks still use loopback.
+Do not proxy the local listener externally. Real LAN, OAuth, proxy server
+and provider acceptance remain required.

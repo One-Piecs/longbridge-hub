@@ -34,3 +34,5 @@ only the plist, retaining all data, credentials and config. Keep logs private.
 No automatic restart policy, same-schema upgrade or backup on macOS yet.
 Native launchd/ACL/shutdown and actual OAuth acceptance remain release gates;
 Linux mock tests and cross-build are not native validation.
+
+See [V3 network options](../NETWORK.md) for explicit upstream proxy and TLS-only LAN read access.
