@@ -27,7 +27,7 @@ type DesktopCandleMetadataProvider interface {
 // provider confirmation. Never persist these float-derived display rows
 // as exact research observations.
 type DesktopCandleEvent struct {
-	Kind        string // snapshot, bar, bootstrap
+	Kind        string // snapshot, bar, bootstrap, reconnecting
 	Series      *Series
 	Bar         *Bar
 	Source      string
@@ -35,13 +35,14 @@ type DesktopCandleEvent struct {
 	LocalClosed bool
 	Ambiguous   bool
 	BoundaryMS  int64
+	Generation  uint64 // owner-local reconnect generation; zero is unset
 }
 
 // DesktopCandleStream joins the shared native trade stream to the ported V2
 // aggregation core. The initial supported scope is raw USMain regular 1m.
 // Adjusted history, ETH and quote-driven periods must not silently enter
 // this raw regular series. The caller reconnects after a discontinuity.
-func (s *QuoteService) DesktopCandleStream(ctx context.Context, q Query, consume func(DesktopCandleEvent) error) error {
+func (s *QuoteService) desktopCandleAttempt(ctx context.Context, q Query, consume func(DesktopCandleEvent) error) error {
 	q, err := Validate(q)
 	if err != nil || consume == nil {
 		return ErrInvalid
@@ -91,6 +92,7 @@ func (s *QuoteService) DesktopCandleStream(ctx context.Context, q Query, consume
 	life, stop := context.WithCancel(call)
 	batches := make(chan TradeBatch, 32)
 	done := make(chan struct{})
+	invalid := make(chan struct{})
 	var streamErr error
 	go func() {
 		defer close(done)
@@ -101,6 +103,7 @@ func (s *QuoteService) DesktopCandleStream(ctx context.Context, q Query, consume
 			case batches <- batch:
 				return nil
 			default:
+				close(invalid)
 				return ErrTradeInterrupted
 			}
 		})
@@ -116,6 +119,8 @@ func (s *QuoteService) DesktopCandleStream(ctx context.Context, q Query, consume
 			select {
 			case <-done:
 				return ErrTradeInterrupted
+			case <-invalid:
+				return ErrTradeInterrupted
 			default:
 			}
 			if err := consume(event); err != nil {
@@ -128,6 +133,8 @@ func (s *QuoteService) DesktopCandleStream(ctx context.Context, q Query, consume
 		select {
 		case <-life.Done():
 			return life.Err()
+		case <-invalid:
+			return ErrTradeInterrupted
 		case <-done:
 			if streamErr != nil {
 				return streamErr
@@ -222,6 +229,7 @@ type desktopCandleState struct {
 	seeded   bool
 	pending  map[int64]candleRepair
 	repaired map[int64]bool
+	ledger   candleBatchLedger
 }
 
 func newDesktopCandleState(q Query, m DesktopCandleMetadata, now time.Time) (*desktopCandleState, error) {
@@ -297,6 +305,10 @@ func (s *desktopCandleState) seed(series Series) error {
 func (s *desktopCandleState) apply(batch TradeBatch, now time.Time) ([]DesktopCandleEvent, error) {
 	if !s.seeded {
 		return nil, ErrInvalid
+	}
+	duplicate, err := s.ledger.accept(batch)
+	if err != nil || duplicate {
+		return nil, err
 	}
 	trades := make([]candleagg.NormalizedTrade, 0, len(batch.Trades))
 	for _, t := range batch.Trades {

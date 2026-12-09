@@ -24,3 +24,12 @@ Calendar failure or an aggregator gap ends the stream; automatic reconnect,
 sequence replay validation, extended sessions,
 other markets/periods, quote-driven candles, forward adjustment,
 per-series coalescing and OpenBar integration are follow-up work.
+
+Recovery now wraps each fully drained attempt in a new generation. A
+reconnecting/stale event precedes replacement of the entire provider
+snapshot. Capacity, explicit discontinuity and lifetime expiry retry with
+1/2/4-second backoff, at most three retries without sustained live traffic.
+Permission, unsupported scope and invalid requests are terminal. A bounded
+packet replay ledger excludes identical repeats and rejects conflicting or
+unrecognized older packets; sequence jumps do not establish completeness.
+The chart adapter must replace on generation changes, not append snapshots.
