@@ -155,6 +155,8 @@ func runContext(parent context.Context) error {
 
 	proxy,e:=readUpstreamProxy(os.Getenv)
 	if e!=nil{return e}
+	lan,e:=readLAN(os.Getenv)
+	if e!=nil{return e}
 	qp, e := readQuotePolicy(os.Getenv)
 	if e != nil {
 		return e
@@ -180,11 +182,16 @@ func runContext(parent context.Context) error {
 		return fmt.Errorf("cannot reserve V3 loopback port: %w", e)
 	}
 	defer listener.Close()
+	var remote net.Listener
+	if lan!=nil{
+		remote,e=lan.listen();if e!=nil{return e}
+		defer remote.Close()
+	}
 	if e=applyUpstreamProxy(proxy);e!=nil{return e}
 	o,e:=loadCachedOAuth(id,time.Now())
 	if e!=nil{
 		log.Print("V3 started in auth_required mode; run the independent auth command with the service stopped, then restart")
-		return serveLocal(ctx,listener,authRequiredHandler(token))
+		return serveNetwork(ctx,listener,remote,lan,authRequiredHandler(token),token)
 	}
 	// A usable cached token is not proof of provider authorization.
 	// The SDK may refresh it during normal operation. No interactive Build.
@@ -246,13 +253,13 @@ func runContext(parent context.Context) error {
 		}
 		h.Publish(hub.Quote{Symbol: v.Symbol, Last: price(v.LastDone), EventAt: v.Timestamp * 1000, Source: "longbridge", Quality: "unknown", Session: session(v.TradeSession), SourceSequence: v.Sequence})
 	})
-	return serveLocal(ctx,listener,withMinuteRefreshStatus(withCapabilities(handler, token, pc.enabled, factorsMounted),token,refresh))
+	return serveNetwork(ctx,listener,remote,lan,withMinuteRefreshStatus(withCapabilities(handler, token, pc.enabled, factorsMounted),token,refresh),token)
 }
 
 func serveLocal(ctx context.Context,listener net.Listener,handler http.Handler)error{
 	ctx,stop:=context.WithCancel(ctx);defer stop()
 	srv := &http.Server{
-		Addr: "127.0.0.1:44131", Handler: handler,
+		Addr: listener.Addr().String(), Handler: handler,
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
 		IdleTimeout: 60 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx },
