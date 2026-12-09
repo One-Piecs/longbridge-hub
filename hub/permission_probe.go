@@ -33,6 +33,7 @@ func servePermissionProbe(h *Hub,g *quoteGate,w http.ResponseWriter,r *http.Requ
 	}
 	s,e:=Normalize(q.Get("symbol"));if e!=nil{respond(w,nil,e);return}
 	p,ok:=h.p.(permissionProber);if !ok{respond(w,nil,ErrUnsupported);return}
+	if support,ok:=h.p.(interface{SupportsQuoteProbe()bool});ok&&!support.SupportsQuoteProbe(){respond(w,nil,ErrUnsupported);return}
 	h.mu.Lock();closed:=h.closed||h.uncertain;h.mu.Unlock()
 	if closed{respond(w,nil,ErrClosed);return}
 	if r.Context().Err()!=nil{return}

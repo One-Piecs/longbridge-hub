@@ -75,12 +75,14 @@ func (p *provider) Quotes(c context.Context, ss []string) ([]hub.Quote, error) {
 }
 // Restrict active diagnostics to the already connected WS transport;
 // SDK HTTP retry behavior is not covered by the one-attempt local budget.
+func(p *provider) SupportsQuoteProbe()bool{return p.probeWS}
 func(p *provider) ProbeQuote(ctx context.Context,s string)([]hub.Quote,error){
 	if !p.probeWS{return nil,hub.ErrUnsupported}
 	rows,e:=p.Quotes(ctx,[]string{s})
 	var upstream *protocol.LBError
 	if errors.As(e,&upstream){
 		switch upstream.Code{
+		case 301603:return nil,hub.ErrQuoteSymbolNotFound
 		case 301604:return nil,hub.ErrQuotePermissionDenied
 		}
 	}

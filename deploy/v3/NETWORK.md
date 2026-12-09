@@ -99,6 +99,7 @@ request deadline. No subscription or historical request. HTTP SDK mode is
 unsupported because its retry behavior is not a single WS request. Result
 quote_access_observed means a positive timestamped quote was returned;
 permission_denied means the explicit provider quote-permission error;
+symbol_not_found means the explicit provider unknown-security error;
 unknown includes empty/mismatched response and transport failure. No quote
 price or raw upstream error is exposed. It never establishes realtime,
 streaming or history entitlement. Not admitted on the LAN listener.
