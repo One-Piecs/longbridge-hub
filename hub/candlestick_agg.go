@@ -468,6 +468,7 @@ type candleTail struct {
 	candle         NormalizedCandlestick
 	openUpdated    bool
 	priceTimeKnown bool
+	seedOpen bool // vendor opening price; tick cut is not available
 	firstPriceTime int64
 	lastPriceTime  int64
 	trades         map[tradeFingerprint]struct{}
@@ -524,6 +525,7 @@ func newCandleSeriesState(symbol string, market MarketCode, period PeriodKey, se
 			index:       i,
 			candle:      bar,
 			openUpdated: true,
+			seedOpen: bar.Open > 0,
 		}
 	}
 	return &candleSeriesState{
@@ -936,7 +938,10 @@ func (s *candleSeriesState) mergeTick(
 				tail.firstPriceTime, tail.lastPriceTime = tickTime, tickTime
 			} else if tail.priceTimeKnown {
 				if tickTime < tail.firstPriceTime {
-					bar.Open = price
+					// A vendor seed already describes the opening trade. The
+					// first locally observed event is not the first trade of
+					// the bucket. A delayed event cannot rewrite that open.
+					if !tail.seedOpen { bar.Open = price }
 					tail.firstPriceTime = tickTime
 				} else if tickTime == tail.firstPriceTime && bar.Open != price {
 					bar.Ambiguous = true

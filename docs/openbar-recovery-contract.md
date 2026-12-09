@@ -127,3 +127,13 @@ on the fresh path. The audit checks the actual fetch start against its
 local repair cut and discards a result that started before that cut.
 An overlapping active request may therefore defer an audit until its
 next scheduled attempt; it cannot rebase a closed row with an old cut.
+
+## Vendor seed open preservation
+
+A seeded forming candle has a vendor opening price but no verified
+tick cut. The first local trade establishes local event-time ordering,
+not the bucket's original opening trade. Subsequent out-of-order trades
+must not replace that seeded open. High/low and the latest locally
+observed price can still update provisionally; overlap volume remains
+ambiguous until a closed vendor audit. The MUU regression is synthetic
+and does not assert the screenshot's actual vendor OHLCV.
