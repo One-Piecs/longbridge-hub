@@ -68,6 +68,13 @@ done
 deny env MOCK_FAILURE=1 bash "$guard"
 MOCK_V2_STATE=inactive bash "$guard"
 MOCK_V2_STATE=failed bash "$guard"
+# A pending transaction blocks raw startup even if V2 is stopped.
+touch "$app/upgrade.pending"
+deny bash "$guard"
+printf 'invalid stale permit\n' > "$app/upgrade.start-permit"
+deny bash "$guard"
+rm "$app/upgrade.pending" "$app/upgrade.start-permit"
+bash "$guard"
 # Explicit adoption in a fresh HOME: held lock rejects, successful adoption
 # preserves the existing market and WAL bytes and leaves persistence off.
 export HOME="$tmp/adopt" XDG_CONFIG_HOME="$tmp/adopt/.config"

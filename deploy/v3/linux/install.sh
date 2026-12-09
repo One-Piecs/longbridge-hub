@@ -72,16 +72,7 @@ LB_HUB_PERSIST_ALLOWED=0
 EOF
 unset token
 install -m 644 "$root/deploy/v3/linux/longbridge-hub-v3.service" "$stage/longbridge-hub-v3.service"
-cat > "$stage/check-v2-stopped.sh" <<'EOF'
-#!/usr/bin/env bash
-# Local default user-unit check only; cannot detect remote/manual owners.
-set -euo pipefail
-state=$(systemctl --user show longbridge-hub.service --property=ActiveState --value)
-case "$state" in
-  inactive|failed) ;;
-  *) printf 'Refusing V3 start: V2 unit state is %s\n' "$state" >&2; exit 1 ;;
-esac
-EOF
+install -m 700 "$root/deploy/v3/linux/check-v2-stopped.sh" "$stage/check-v2-stopped.sh"
 mkdir -p -- "$(dirname "$app")" "$(dirname "$cfg")" "$units"
 # Atomic mkdir reserves the private destinations; never replace existing files.
 # On partial failure preserve the created paths for operator inspection.

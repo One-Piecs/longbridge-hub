@@ -15,10 +15,14 @@ quiescent market bytes still match the pre-switch snapshot; any changed or new
 database, sidecars, or changed factor registry blocks automatic rollback. No database
 is overwritten or restored in place. A durable private upgrade.pending journal
 blocks subsequent managed operations except stop and explicit recovery; recovery
-returns to the previous binary/state, not the interrupted target. Raw systemctl
-and internal offline scripts bypass this wrapper; do not invoke them concurrently
-or reboot during an unresolved transaction. Inspect the journal and stop the unit
-before operator intervention. No release discovery/download, signature verification,
+returns to the previous binary/state, not the interrupted target. The installed pre-start guard blocks systemd startup while an upgrade is
+pending, including after reboot. A managed activation uses a short-lived permit
+bound to the boot ID, live lock-holder PID/start time and journal digest. Exact
+older installer-owned guards are atomically updated on managed switch/recovery;
+custom guards are refused. A stale permit cannot authorize startup. Direct
+binary execution and internal offline scripts still bypass the wrapper; do not
+invoke them concurrently. Inspect the journal and stop the unit before operator
+intervention. This is not full power-loss recovery certification. No release discovery/download, signature verification,
 cross-schema switch. Managed paired switches require explicit Market V6 and Factor V1 declarations from both binaries, a verified paired backup outside the data tree, and exact hashes of both databases before rollback. Old binaries without the factor declaration cannot switch a populated pair. --offline retains the previous market-only stopped-only
 mode. Service liveness is not proof of market readiness.
 

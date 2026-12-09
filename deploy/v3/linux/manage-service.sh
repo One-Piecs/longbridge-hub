@@ -54,6 +54,32 @@ fragment=$(ctl show "$name" --property=FragmentPath --value) || fail 'cannot ins
 [[ "$fragment" == "$unit" ]] || fail 'unexpected effective unit path'
 dropins=$(ctl show "$name" --property=DropInPaths --value) || fail 'cannot inspect effective drop-ins'
 [[ -z "$dropins" ]] || fail 'effective unit has drop-ins'
+# Upgrade the exact old installer-owned pre-start guard in place. Never
+# overwrite a customized file. Both legacy and current units invoke it.
+startup_guard="$app/check-v2-stopped.sh"
+if [[ "$op" == switch || "$op" == recover-upgrade ]]; then
+  [[ ! -L "$startup_guard" ]] && private "$startup_guard" 700 || fail 'invalid installed startup guard'
+  if ! cmp -s "$startup_guard" "$here/check-v2-stopped.sh"; then
+    cmp -s "$startup_guard" "$here/check-v2-stopped.legacy.sh" || fail 'custom startup guard refused'
+    python3 - "$here/check-v2-stopped.sh" "$startup_guard" <<'PY'
+import os, pathlib, sys, tempfile
+src,dst=map(pathlib.Path,sys.argv[1:])
+fd,tmp=tempfile.mkstemp(prefix=".guard.",dir=dst.parent)
+try:
+    with os.fdopen(fd,"wb") as f:
+        f.write(src.read_bytes())
+        os.fchmod(f.fileno(),0o700)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp,dst)
+    fd=os.open(dst.parent,os.O_RDONLY|os.O_DIRECTORY)
+    try: os.fsync(fd)
+    finally: os.close(fd)
+finally:
+    if os.path.exists(tmp): os.unlink(tmp)
+PY
+  fi
+fi
 state(){ ctl show "$name" --property=ActiveState --value; }
 stopped(){ local s; s=$(state) || return 1; [[ "$s" == inactive || "$s" == failed ]]; }
 stop_service(){
@@ -92,13 +118,37 @@ ready(){
   fi
   return 1
 }
+controlled_start(){
+  local permit="$app/upgrade.start-permit" rc=0
+  if [[ ! -e "$journal" && ! -L "$journal" ]]; then ctl start "$name"; return; fi
+  # Only the actual managed transaction can issue a start permit. It is
+  # invalid after a reboot, PID exit/reuse, journal change or lock release.
+  python3 - "$journal" "$permit" "$" <<'PY' || return 1
+import hashlib,os,pathlib,sys,tempfile
+journal,permit=map(pathlib.Path,sys.argv[1:3])
+pid=sys.argv[3]
+boot=pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+ticks=pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")",1)[1].split()[19]
+digest=hashlib.sha256(journal.read_bytes()).hexdigest()
+fd,tmp=tempfile.mkstemp(prefix=".permit.",dir=permit.parent)
+try:
+    with os.fdopen(fd,"w") as f:
+        f.write(f"{boot} {pid} {ticks} {digest}\n")
+    os.replace(tmp,permit)
+finally:
+    if os.path.exists(tmp): os.unlink(tmp)
+PY
+  ctl start "$name" || rc=$?
+  rm -f -- "$permit" || return 1
+  return "$rc"
+}
 start_service(){
   local s
   s=$(state) || fail 'cannot inspect V3 state'
   if [[ "$s" == active ]]; then ready "${1:-}" || fail 'already active but authenticated check failed'; return; fi
   stopped || fail 'V3 service transitioning'
   preflight
-  if ! ctl start "$name"; then stop_service || fail 'start failed and stop not confirmed'; fail 'service start failed; left stopped'; fi
+  if ! controlled_start; then stop_service || fail 'start failed and stop not confirmed'; fail 'service start failed; left stopped'; fi
   # Total readiness window bounded separately from command timeout.
   local deadline=$((SECONDS+25))
   while (( SECONDS < deadline )); do

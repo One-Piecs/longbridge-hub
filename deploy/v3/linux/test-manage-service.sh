@@ -19,6 +19,7 @@ case "$*" in
   '--user show longbridge-hub.service --property=ActiveState --value') echo "${MOCK_V2_STATE:-inactive}";;
   '--user show longbridge-hub-v3.service --property=ActiveState --value') cat "$HOME/state";;
   '--user start longbridge-hub-v3.service')
+    bash "$HOME/.local/lib/longbridge-hub-v3/check-v2-stopped.sh"
     echo active > "$HOME/state"
     [[ ${MOCK_START_FAIL:-0} == 0 ]] || exit 1
     if [[ -n ${MOCK_FAIL_DIGEST:-} ]]; then
@@ -138,6 +139,11 @@ try:
     assert state.read_text().strip()=="inactive"
     journal.write_text(f"{old} {digest} inactive 0 absent\n"); journal.chmod(0o600)
     call("--start",ok=False)
+    guard=app/"check-v2-stopped.sh"
+    assert subprocess.run(["bash",str(guard)],capture_output=True).returncode!=0
+    (app/"upgrade.start-permit").write_text("stale permit")
+    (app/"upgrade.start-permit").chmod(0o600)
+    assert subprocess.run(["bash",str(guard)],capture_output=True).returncode!=0
     call("--recover-upgrade")
     assert active.read_bytes()==candidate.read_bytes() and not journal.exists()
     assert state.read_text().strip()=="inactive"
