@@ -203,3 +203,12 @@ raw history pins the owner identity and requires explicit retention rights.
 Only auth-required offline startup is enabled while authorized SDK acceptance
 is pending; nonempty ClientID fails closed. The preview does not expose raw
 SDK/storage handles, factor writes, cursor/audit or legacy count history.
+
+P3.8 authorized native composition: native.New captures the same user
+home as the provider lock and validates explicit proxy configuration offline.
+A nonempty ClientID selects OpenIsolated only with the verified SDK build;
+stock builds fail closed. Missing/expired/unsafe cache maps the provider
+sentinel to engine.ErrAuthRequired; no upstream connection or database is
+created. The factory runs after owner acquisition, reuses the provider for
+history/permissions/push and transfers cleanup to engine.Run. Missing-cache
+contract is exercised by stock and verified CI, not live authorization.

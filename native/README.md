@@ -5,10 +5,14 @@ transport-free and single-use. New validates configuration offline;
 Start owns its context until Close/Done. A deadline on Close does not
 imply the provider or data owner has been released.
 
-This commit deliberately enables only the auth-required offline path.
-Nonempty ClientID fails closed until authorized SDK integration is accepted.
-The production factory will use the shared OS user owner location and
-explicit instance configuration. The internal test seam is not exported.
+An empty ClientID starts the offline auth-required path. A nonempty ClientID
+requires the checksum-verified SDK build with hub_native_sdk. Stock builds
+return ErrAuthorizedUnavailable; a missing, unsafe or expired private token
+cache in a verified build reports auth_required from Start, with no browser
+or provider I/O. The factory runs only under the shared OS user/data owner
+locks and captures the same home for the cache. Proxy choice is explicit.
+The internal test seam is not exported. This is a development API, not
+live-account or release certification.
 
 Public operations share the Engine session and its admission/budgets.
 Persistent history requires explicit RetentionAllowed and an opaque scope.

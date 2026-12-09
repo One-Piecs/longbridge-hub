@@ -6,6 +6,7 @@ import (
  "github.com/One-Piecs/longbridge-hub/v3/hub"
  "github.com/One-Piecs/longbridge-hub/v3/internal/engine"
  "github.com/One-Piecs/longbridge-hub/v3/internal/entitlement"
+ lbprovider "github.com/One-Piecs/longbridge-hub/v3/internal/provider/longbridge"
  "github.com/One-Piecs/longbridge-hub/v3/owner"
 )
 
@@ -18,7 +19,7 @@ var (
  ErrAuthRequired=engine.ErrAuthRequired
  ErrNotReady=errors.New("native engine not ready")
  ErrAlreadyUsed=errors.New("native engine already used")
- ErrAuthorizedUnavailable=errors.New("authorized native startup not yet enabled")
+ ErrAuthorizedUnavailable=lbprovider.ErrIsolatedSDKUnavailable
  ErrPermissionRefreshUnavailable=entitlement.ErrUnavailable
  ErrPermissionRefreshRateLimited=entitlement.ErrRateLimited
  ErrPermissionRefreshFailed=entitlement.ErrRefreshFailed

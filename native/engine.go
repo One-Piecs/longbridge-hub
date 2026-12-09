@@ -41,14 +41,14 @@ type Engine struct{
 }
 
 // New validates configuration without creating files or contacting upstream.
-// This preview supports auth-required offline startup. Authorized startup is
-// deliberately refused until the isolated SDK acceptance gate is complete.
+// Authorized startup requires a verified isolated SDK build. Missing cached
+// authorization is reported by Start as auth_required, never interactive login.
 func New(c Config)(*Engine,error){
  o,err:=options(c);if err!=nil{return nil,err}
- if c.ClientID!=""{return nil,ErrAuthorizedUnavailable}
  lock,err:=owner.DefaultProviderLockDir();if err!=nil{return nil,err}
  o.ProviderLockDir=lock
- return newEngine(o,func(context.Context)(engine.Connection,error){return engine.Connection{},engine.ErrAuthRequired}),nil
+ factory,err:=providerFactory(c,lock);if err!=nil{return nil,err}
+ return newEngine(o,factory),nil
 }
 
 // The factory seam is private: application code cannot bypass ownership,

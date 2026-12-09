@@ -12,6 +12,7 @@ import (
  "github.com/One-Piecs/longbridge-hub/v3/hub"
  "github.com/One-Piecs/longbridge-hub/v3/internal/engine"
  "github.com/One-Piecs/longbridge-hub/v3/internal/entitlement"
+ lbprovider "github.com/One-Piecs/longbridge-hub/v3/internal/provider/longbridge"
 )
 
 func TestNativeOfflineLifecycle(t *testing.T){
@@ -48,7 +49,7 @@ func TestNativeConfigPreflight(t *testing.T){
  for _,c:=range []Config{{DataDir:"relative"},{DataDir:dir,History:h},{DataDir:dir,ClientID:"../bad"},{DataDir:dir,QuotePolicy:QuotePolicy{MaxSymbols:1}}}{
   if _,err:=New(c);!errors.Is(err,ErrInvalid){t.Fatal(err)}
  }
- if _,err:=New(Config{DataDir:dir,ClientID:"fixture"});!errors.Is(err,ErrAuthorizedUnavailable){t.Fatal(err)}
+ if _,err:=New(Config{DataDir:dir,ClientID:"fixture",ProxyURL:"invalid proxy"});!errors.Is(err,ErrInvalid){t.Fatal(err)}
  if _,err:=os.Stat(dir);!os.IsNotExist(err){t.Fatal("preflight created directory")}
 }
 
@@ -84,4 +85,31 @@ func TestNativeCloseTimeoutRetainsOwner(t *testing.T){
  select{case err:=<-pull:if !errors.Is(err,context.Canceled){t.Fatal(err)};case <-ctx.Done():t.Fatal("pull not joined")}
  if err:=e.Close(ctx);err!=nil{t.Fatal(err)}
  if !p.closed.Load(){t.Fatal("provider not closed")}
+}
+
+func TestNativeAuthorizedMissingCache(t *testing.T){
+ home:=t.TempDir()
+ t.Setenv("HOME",home);t.Setenv("USERPROFILE",home)
+ t.Setenv("LB_CLIENT_ID","unrelated");t.Setenv("LONGBRIDGE_ENV","staging")
+ t.Setenv("HTTPS_PROXY","http://host-proxy.invalid:8080")
+ dir:=filepath.Join(home,"market")
+ h:=DefaultHistoryConfig("fixture");h.RetentionAllowed=true
+ e,err:=New(Config{DataDir:dir,ClientID:"fixture",History:h})
+ if !lbprovider.IsolatedSDKAvailable(){
+  if e!=nil||!errors.Is(err,ErrAuthorizedUnavailable){t.Fatal("stock build must fail closed",err)}
+  if _,err=os.Stat(dir);!os.IsNotExist(err){t.Fatal("stock constructor created files")}
+  return
+ }
+ if err!=nil{t.Fatal(err)}
+ // Constructor remains entirely offline even for a nonempty ClientID.
+ if _,err=os.Stat(dir);!os.IsNotExist(err){t.Fatal("constructor created files")}
+ ctx,cancel:=context.WithTimeout(context.Background(),5*time.Second);defer cancel()
+ defer e.Close(context.Background())
+ if err=e.Start(ctx);err!=nil{t.Fatal(err)}
+ if e.Status().State!=StateAuthRequired||e.Status().HistoryAvailable{t.Fatal(e.Status())}
+ p,err:=e.Permissions(ctx);if err!=nil||p.State!="auth_required"||p.ProviderRequestPerformed{t.Fatal(p,err)}
+ if _,err=e.PullQuotes(ctx,[]string{"AAPL.US"});!errors.Is(err,ErrAuthRequired){t.Fatal(err)}
+ if _,err=os.Stat(filepath.Join(dir,"market.db"));!os.IsNotExist(err){t.Fatal("unauthorized persistence")}
+ if os.Getenv("LONGBRIDGE_ENV")!="staging"||os.Getenv("HTTPS_PROXY")!="http://host-proxy.invalid:8080"{t.Fatal("host environment changed")}
+ if err=e.Close(ctx);err!=nil{t.Fatal(err)}
 }
