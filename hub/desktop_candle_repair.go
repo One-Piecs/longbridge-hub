@@ -55,13 +55,9 @@ func (s *desktopCandleState) observeMinute(open int64) error {
 	if open <= s.lastMinute {
 		return nil
 	}
-	loc, err := time.LoadLocation("America/New_York")
-	if err != nil {
-		return err
-	}
 	previous := s.lastMinute
 	s.lastMinute = open
-	if time.UnixMilli(previous).In(loc).Format("2006-01-02") != time.UnixMilli(open).In(loc).Format("2006-01-02") {
+	if s.tradingDate(time.UnixMilli(previous)) != s.tradingDate(time.UnixMilli(open)) {
 		return nil
 	}
 	previousSession, previousOK := s.labelSession(previous)

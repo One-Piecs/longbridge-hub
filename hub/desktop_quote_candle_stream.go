@@ -110,10 +110,10 @@ func (s *QuoteService) desktopQuoteCandleAttempt(ctx context.Context, q Query, s
 					return ErrInvalid
 				}
 				now := time.Now()
-				if !sameCandleDay(seedAt, now) {
+				if state.tradingDate(seedAt) != state.tradingDate(now) {
 					return ErrTradeInterrupted
 				}
-				normalized, err := quoteCandleInput(push, candleagg.MarketUS, q.Period == "1d", now)
+				normalized, err := quoteCandleInput(push, state.market(), q.Period == "1d", now)
 				if err != nil {
 					return err
 				}
@@ -125,16 +125,16 @@ func (s *QuoteService) desktopQuoteCandleAttempt(ctx context.Context, q Query, s
 					continue
 				}
 				period := state.period()
-				bucket, ok := state.agg.Bucket(candleagg.MarketUS, state.board, candleagg.TradeSessionIntraday, period, normalized.Time)
+				bucket, ok := state.agg.Bucket(state.market(), state.board, candleagg.TradeSessionIntraday, period, normalized.Time)
 				if !ok {
 					continue
 				}
 				open := bucket * 1000
-				if state.agg.CalendarSkipReason(candleagg.MarketUS, candleagg.TradeSessionIntraday, time.UnixMilli(push.EventAt), now) != "" {
+				if state.agg.CalendarSkipReason(state.market(), candleagg.TradeSessionIntraday, time.UnixMilli(push.EventAt), now) != "" {
 					return ErrTradeInterrupted
 				}
 				if !state.seeded {
-					if !sameCandleDay(time.UnixMilli(open), now) {
+					if state.tradingDate(time.UnixMilli(open)) != state.tradingDate(now) {
 						continue
 					}
 					state.boundary = open
@@ -170,7 +170,7 @@ func (s *QuoteService) desktopQuoteCandleAttempt(ctx context.Context, q Query, s
 					}
 				}
 			case now := <-ticker.C:
-				if !sameCandleDay(seedAt, now) {
+				if state.tradingDate(seedAt) != state.tradingDate(now) {
 					return ErrTradeInterrupted
 				}
 				if !state.seeded {
@@ -216,7 +216,8 @@ func dailySeedOpen(series Series, now time.Time) (Bar, bool) {
 		return Bar{}, false
 	}
 	b := series.Bars[len(series.Bars)-1]
-	loc, err := time.LoadLocation("America/New_York")
+	_, zone, _ := desktopMarket(series.Symbol)
+	loc, err := time.LoadLocation(zone)
 	if err != nil {
 		return Bar{}, false
 	}

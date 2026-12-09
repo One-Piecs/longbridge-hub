@@ -108,3 +108,27 @@ func (a *Aggregator) DailyCloseAt(market MarketCode, board string, open int64) (
 	midnight := time.Date(at.Year(), at.Month(), at.Day(), 0, 0, 0, 0, sched.location)
 	return midnight.Add(time.Duration(last.endSec+last.timeoutSec) * time.Second), true
 }
+
+// DesktopBoardSupported is the conservative subset of the V2 board table
+// with a known regular session schedule. Reject mismatched market/board.
+func DesktopBoardSupported(market MarketCode, raw string) bool {
+	board := canonicalSecurityBoard(raw)
+	switch market {
+	case MarketUS:
+		switch board {
+		case "USMain", "USDJI", "USNSDQ", "USSector", "SPXIndex", "VIXIndex":
+			return true
+		}
+	case MarketHK:
+		switch board {
+		case "HKEquity", "HKHS", "HKSector":
+			return true
+		}
+	case MarketCN:
+		switch board {
+		case "SHMainConnect", "SHMainNonConnect", "SHSTAR", "SZMainConnect", "SZMainNonConnect", "SZGEMConnect", "SZGEMNonConnect", "CNIX", "CNSector":
+			return true
+		}
+	}
+	return false
+}

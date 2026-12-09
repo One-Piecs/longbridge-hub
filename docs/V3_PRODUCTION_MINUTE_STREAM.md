@@ -87,3 +87,11 @@ use provider polling. Repair remains provider history based. The path is
 not live-verified; quote decoder errors that do not close the socket are
 not yet a proven loss signal. Extended index sessions and non-US markets
 are not admitted by this candidate.
+
+Batch A extends the display-only stock/index session classifier to supported
+HK/CN boards with exchange-local calendar dates and V2 lunch breaks. ETH
+remains US only. Calendar week/month bars are refreshed from exact provider
+history after quote activity (15-second tick) or a 60-second idle interval;
+period rollover reinitializes the snapshot. No weekly/monthly OHLCV is
+invented from current quotes. These paths are candidates pending CI and
+real provider permissions/label validation.

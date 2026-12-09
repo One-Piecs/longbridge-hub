@@ -13,11 +13,13 @@ import (
 // completeness, or authoritative finality. An empty amount is missing,
 // not zero. Value fields avoid aliasing between shared quote listeners.
 type DesktopQuoteFields struct {
-	Open, High, Low  string
-	Volume           int64
-	Turnover         string
-	CurrentVolume    int64
-	CurrentTurnover  string
+	Open, High, Low string
+	Volume          int64
+	Turnover        string
+
+	CurrentVolume   int64
+	CurrentTurnover string
+
 	TradeStatus, Tag int32
 	Native           bool
 }

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"math"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/One-Piecs/longbridge-hub/v3/internal/candleagg"
@@ -50,14 +49,24 @@ func (s *QuoteService) desktopCandleAttempt(ctx context.Context, q Query, consum
 	if err != nil || consume == nil {
 		return ErrInvalid
 	}
-	if (desktopCandlePeriod(q.Period) == 0 && q.Period != "1d") || !strings.HasSuffix(q.Symbol, ".US") {
+	market, _, supported := desktopMarket(q.Symbol)
+	if !supported || (q.Session == "all" && market != candleagg.MarketUS) {
+		return ErrUnsupported
+	}
+	if q.Period == "1w" || q.Period == "1M" {
+		if q.Session != "regular" {
+			return ErrUnsupported
+		}
+		return s.desktopCalendarCandleAttempt(ctx, q, consume)
+	}
+	if desktopCandlePeriod(q.Period) == 0 && q.Period != "1d" {
 		return ErrUnsupported
 	}
 	p, ok := s.hub.p.(DesktopCandleMetadataProvider)
 	if !ok {
 		return ErrUnsupported
 	}
-		call, finish, err := s.admit(ctx)
+	call, finish, err := s.admit(ctx)
 	if err != nil {
 		return err
 	}
@@ -159,7 +168,7 @@ func (s *QuoteService) desktopCandleAttempt(ctx context.Context, q Query, consum
 				return err
 			}
 			now := time.Now()
-			if q.Adjustment == "forward" && candleTradingDate(q.Session, seedAt) != candleTradingDate(q.Session, now) {
+			if q.Adjustment == "forward" && state.tradingDate(seedAt) != state.tradingDate(now) {
 				return ErrTradeInterrupted
 			}
 			if !state.seeded {
@@ -203,7 +212,7 @@ func (s *QuoteService) desktopCandleAttempt(ctx context.Context, q Query, consum
 				return err
 			}
 		case now := <-ticker.C:
-			if q.Adjustment == "forward" && candleTradingDate(q.Session, seedAt) != candleTradingDate(q.Session, now) {
+			if q.Adjustment == "forward" && state.tradingDate(seedAt) != state.tradingDate(now) {
 				return ErrTradeInterrupted
 			}
 			if !state.seeded {
@@ -253,10 +262,11 @@ type desktopCandleState struct {
 }
 
 func newDesktopCandleState(q Query, m DesktopCandleMetadata, now time.Time) (*desktopCandleState, error) {
-	if m.Board != "USMain" && m.Board != "1" && !candleagg.IsIndexBoard(m.Board) {
+	market, zone, ok := desktopMarket(q.Symbol)
+	if !ok || !candleagg.DesktopBoardSupported(market, m.Board) || (market != candleagg.MarketUS && q.Session == "all") {
 		return nil, ErrUnsupported
 	}
-	loc, err := time.LoadLocation("America/New_York")
+	loc, err := time.LoadLocation(zone)
 	if err != nil {
 		return nil, err
 	}
@@ -282,7 +292,7 @@ func newDesktopCandleState(q Query, m DesktopCandleMetadata, now time.Time) (*de
 	}
 	a := candleagg.New()
 	a.SetOvernightSynthesis(q.Session == "all")
-	a.SetCalendar(candleagg.MarketUS, m.From, m.To, m.TradeDays, m.HalfDays, m.FetchedAt, time.Hour)
+	a.SetCalendar(market, m.From, m.To, m.TradeDays, m.HalfDays, m.FetchedAt, time.Hour)
 	return &desktopCandleState{q: q, board: m.Board, agg: a}, nil
 }
 
@@ -321,7 +331,7 @@ func (s *desktopCandleState) seed(series Series) error {
 			Volume: bar.Volume, Session: session,
 		})
 	}
-	s.agg.Subscribe(s.q.Symbol, candleagg.MarketUS, s.period(), s.sessionMode(), s.board, rows)
+	s.agg.Subscribe(s.q.Symbol, s.market(), s.period(), s.sessionMode(), s.board, rows)
 	s.seeded = true
 	s.pending = make(map[int64]candleRepair)
 	s.repaired = make(map[int64]bool)
@@ -353,7 +363,7 @@ func (s *desktopCandleState) apply(batch TradeBatch, now time.Time) ([]DesktopCa
 			continue
 		}
 		at := time.UnixMilli(t.EventAt)
-		if s.agg.CalendarSkipReason(candleagg.MarketUS, session, at, now) != "" {
+		if s.agg.CalendarSkipReason(s.market(), session, at, now) != "" {
 			return nil, ErrTradeInterrupted
 		}
 		if err := s.observeMinute(minute); err != nil {
@@ -373,7 +383,7 @@ func (s *desktopCandleState) apply(batch TradeBatch, now time.Time) ([]DesktopCa
 			TradeSession: session,
 		})
 	}
-	updates := s.agg.OnTrades(s.q.Symbol, candleagg.MarketUS, trades)
+	updates := s.agg.OnTrades(s.q.Symbol, s.market(), trades)
 	updates = append(updates, s.agg.FinalizeDue(now)...)
 	return s.events(updates)
 }

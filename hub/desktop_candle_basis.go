@@ -48,7 +48,7 @@ func compareForwardDisplay(raw, forward Series, now time.Time, required []int64,
 		if len(closeAt) > 0 {
 			end = closeAt[0](open)
 		}
-		return candleTradingDate(raw.Session, at) == candleTradingDate(raw.Session, now) && !now.Before(end.Add(5*time.Second))
+		return desktopTradingDate(raw.Symbol, raw.Session, at) == desktopTradingDate(raw.Symbol, raw.Session, now) && !now.Before(end.Add(5*time.Second))
 	}
 	rawRows := make(map[int64]Bar, len(raw.Bars))
 	for _, b := range raw.Bars {

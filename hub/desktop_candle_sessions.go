@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"strings"
 	"time"
 
 	"github.com/One-Piecs/longbridge-hub/v3/internal/candleagg"
@@ -69,11 +70,11 @@ func (s *desktopCandleState) tradeBucket(t BatchTrade) (int64, candleagg.TradeSe
 	default:
 		return 0, "", false
 	}
-	session = s.agg.ResolveSession(candleagg.MarketUS, s.board, session, t.EventAt/1000)
+	session = s.agg.ResolveSession(s.market(), s.board, session, t.EventAt/1000)
 	if s.q.Session != "all" && session != candleagg.TradeSessionIntraday {
 		return 0, "", false
 	}
-	open, ok := s.agg.Bucket(candleagg.MarketUS, s.board, session, s.period(), t.EventAt/1000)
+	open, ok := s.agg.Bucket(s.market(), s.board, session, s.period(), t.EventAt/1000)
 	return open * 1000, session, ok
 }
 
@@ -82,7 +83,8 @@ func (s *desktopCandleState) tradeBucket(t BatchTrade) (int64, candleagg.TradeSe
 // Earlier provider rows remain untouched in the display snapshot.
 func (s *desktopCandleState) labelSession(open int64) (candleagg.TradeSessionName, bool) {
 	if s.q.Period == "1d" {
-		loc, err := time.LoadLocation("America/New_York")
+		_, zone, _ := desktopMarket(s.q.Symbol)
+		loc, err := time.LoadLocation(zone)
 		if err != nil {
 			return "", false
 		}
@@ -98,7 +100,7 @@ func (s *desktopCandleState) labelSession(open int64) (candleagg.TradeSessionNam
 	}
 	var result candleagg.TradeSessionName
 	for _, session := range candidates {
-		if label, ok := s.agg.Bucket(candleagg.MarketUS, s.board, session, s.period(), open/1000); ok && label*1000 == open {
+		if label, ok := s.agg.Bucket(s.market(), s.board, session, s.period(), open/1000); ok && label*1000 == open {
 			if result != "" {
 				return "", false
 			}
@@ -111,12 +113,12 @@ func (s *desktopCandleState) labelSession(open int64) (candleagg.TradeSessionNam
 func (s *desktopCandleState) bucketClose(open int64) time.Time {
 	if s.agg != nil {
 		if s.q.Period == "1d" {
-			if end, ok := s.agg.DailyCloseAt(candleagg.MarketUS, s.board, open/1000); ok {
+			if end, ok := s.agg.DailyCloseAt(s.market(), s.board, open/1000); ok {
 				return end
 			}
 		}
 		if session, ok := s.labelSession(open); ok {
-			if end, ok := s.agg.CloseAt(candleagg.MarketUS, s.board, s.period(), session, open/1000); ok {
+			if end, ok := s.agg.CloseAt(s.market(), s.board, s.period(), session, open/1000); ok {
 				return end
 			}
 		}
@@ -136,7 +138,7 @@ func (s *desktopCandleState) bootstrapBoundary(batch TradeBatch) (int64, bool) {
 		if !ok {
 			continue
 		}
-		received, ok := s.agg.Bucket(candleagg.MarketUS, s.board, session, s.period(), batch.ReceivedAt/1000)
+		received, ok := s.agg.Bucket(s.market(), s.board, session, s.period(), batch.ReceivedAt/1000)
 		if ok && received*1000 == open {
 			return open, true
 		}
@@ -162,4 +164,43 @@ func candleTradingDate(session string, at time.Time) string {
 		}
 	}
 	return at.Format("2006-01-02")
+}
+
+// desktopMarket selects the exchange clock from the normalized symbol.
+// The provider's static board is verified independently before aggregation.
+func desktopMarket(symbol string) (candleagg.MarketCode, string, bool) {
+	switch {
+	case strings.HasSuffix(symbol, ".US"):
+		return candleagg.MarketUS, "America/New_York", true
+	case strings.HasSuffix(symbol, ".HK"):
+		return candleagg.MarketHK, "Asia/Hong_Kong", true
+	case strings.HasSuffix(symbol, ".SH"), strings.HasSuffix(symbol, ".SZ"):
+		return candleagg.MarketCN, "Asia/Shanghai", true
+	default:
+		return "", "", false
+	}
+}
+
+func (s *desktopCandleState) market() candleagg.MarketCode {
+	m, _, _ := desktopMarket(s.q.Symbol)
+	return m
+}
+
+func desktopTradingDate(symbol, session string, at time.Time) string {
+	m, zone, ok := desktopMarket(symbol)
+	if !ok {
+		return ""
+	}
+	if m == candleagg.MarketUS {
+		return candleTradingDate(session, at)
+	}
+	loc, err := time.LoadLocation(zone)
+	if err != nil {
+		return ""
+	}
+	return at.In(loc).Format("2006-01-02")
+}
+
+func (s *desktopCandleState) tradingDate(at time.Time) string {
+	return desktopTradingDate(s.q.Symbol, s.q.Session, at)
 }
