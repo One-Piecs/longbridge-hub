@@ -295,3 +295,9 @@ consumer does not unsubscribe the remaining consumer. Final cancellation
 releases the single upstream subscription. HTTP server exists only in tests.
 P4 completion requires passing development and installer CI at the final
 revision. P5 build integration and live-account release remain separate.
+
+P4 formatting baseline: 80baed2 is a pure Go 1.24 gofmt commit over all
+tracked Go files (178 changed). The formatter verified idempotence and
+whitespace before publishing its temporary ref. Development and release
+CI now require canonical gofmt on all tracked Go files. The one-shot
+formatting workflow is removed after adoption; ordinary CI is read-only.
