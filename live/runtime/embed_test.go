@@ -85,7 +85,7 @@ func TestEmbeddedPersistentRuntimeOffline(t *testing.T){
 		q,e:=quote.NewFromCfg(&config.Config{Client:client,QuoteTransport:"http",AppKey:"fixture",AppSecret:"fixture",AccessToken:"fixture"})
 		return q,"http",func(){cleaned.Store(true)},e
 	}
-	cfg:=Config{Values:map[string]string{"LB_HUB_DATA":dir,"LB_HUB_TOKEN":"persistent-fixture-token","LB_HUB_CLIENT_ID":"fixture","LB_HUB_PERSIST":"1","LB_HUB_PERSIST_ALLOWED":"1","LB_HUB_DATA_SCOPE":"embedded-fixture"},QuoteFactory:factory}
+	cfg:=Config{Values:map[string]string{"LB_HUB_DATA":dir,"LB_HUB_TOKEN":"persistent-fixture-token","LB_CLIENT_ID":"fixture","LB_HUB_PERSIST":"1","LB_HUB_PERSIST_ALLOWED":"1","LB_HUB_DATA_SCOPE":"embedded-fixture"},QuoteFactory:factory}
 	r,e:=New(cfg);if e!=nil{t.Fatal(e)}
 	ctx,cancel:=context.WithTimeout(context.Background(),20*time.Second);defer cancel()
 	defer r.Close(ctx)
