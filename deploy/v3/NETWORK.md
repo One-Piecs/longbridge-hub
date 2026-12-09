@@ -103,3 +103,15 @@ symbol_not_found means the explicit provider unknown-security error;
 unknown includes empty/mismatched response and transport failure. No quote
 price or raw upstream error is exposed. It never establishes realtime,
 streaming or history entitlement. Not admitted on the LAN listener.
+
+### Explicit OpenBar-managed child owner (development)
+
+serve-child --env-file ABS_PATH is a dedicated parent-pipe protocol, not
+an interactive command. It accepts only the standard installed V3 config
+and owner directory, refuses a pending upgrade and LAN settings, and uses
+an independent ephemeral local token received via stdin. EOF cancels the
+child; the fixed 44131 listener and data lock still precede SDK startup.
+No OAuth registration or config modification. Stop and disable all
+competing standalone/V2 owners before explicitly selecting this mode.
+This does not prove cross-host or arbitrary V2 owner exclusion. Parent
+must supervise startup and bound shutdown. Native validation remains due.

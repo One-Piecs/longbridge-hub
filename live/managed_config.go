@@ -121,6 +121,12 @@ func runManaged(path string, diagnostic bool, out io.Writer) error {
 	if diagnostic {
 		return doctor(func(k string) string { return values[k] }, out)
 	}
+	if err=applyManagedValues(values);err!=nil{return err}
+	return run()
+}
+
+func applyManagedValues(values map[string]string)error{
+	var err error
 	// Managed keys absent from the file cannot be inherited accidentally.
 	for _, k := range managedKeys {
 		if v, ok := values[k]; ok {
@@ -132,5 +138,5 @@ func runManaged(path string, diagnostic bool, out io.Writer) error {
 			return fmt.Errorf("cannot apply managed configuration")
 		}
 	}
-	return run()
+	return nil
 }

@@ -113,6 +113,12 @@ func (p *provider) History(c context.Context, q hub.Query) (hub.Series, error) {
 	return r, nil
 }
 func main() {
+	if len(os.Args)>=2&&os.Args[1]=="serve-child"{
+		if len(os.Args)!=4||os.Args[2]!="--env-file"{log.Fatal("usage: serve-child --env-file ABS_PATH")}
+		ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM);defer stop()
+		if err:=runChild(ctx,os.Args[3],os.Stdin);err!=nil{log.Fatal(err)}
+		return
+	}
 	if len(os.Args)>=2&&os.Args[1]=="auth"{
 		path:=""
 		if len(os.Args)==4&&os.Args[2]=="--env-file"{path=os.Args[3];if !filepath.IsAbs(path){log.Fatal("auth requires an absolute env-file path")}}else if len(os.Args)!=2{log.Fatal("usage: longbridge-hub-v3 auth [--env-file ABS_PATH]")}
@@ -173,6 +179,7 @@ func run() error {
 }
 func runContext(parent context.Context) error {
 	ctx,stop:=context.WithCancel(parent);defer stop()
+	if e:=ctx.Err();e!=nil{return e}
 	token, id := os.Getenv("LB_HUB_TOKEN"), os.Getenv("LB_CLIENT_ID")
 	if len(token)<16 {return fmt.Errorf("set LB_HUB_TOKEN of at least 16 characters")}
 	if id!=""&&!validOAuthClientID(id){return fmt.Errorf("invalid LB_CLIENT_ID")}
@@ -211,6 +218,7 @@ func runContext(parent context.Context) error {
 		remote,e=lan.listen();if e!=nil{return e}
 		defer remote.Close()
 	}
+	if e=ctx.Err();e!=nil{return e}
 	if e=applyUpstreamProxy(proxy);e!=nil{return e}
 	o,e:=loadCachedOAuth(id,time.Now())
 	if e!=nil{
@@ -226,6 +234,7 @@ func runContext(parent context.Context) error {
 	}
 	if e=configureSDKProxy(cfg,proxy);e!=nil{return e}
 	if cfg.Client!=nil{defer cfg.Client.CloseIdleConnections()}
+	if e=ctx.Err();e!=nil{return e}
 	q, e := quote.NewFromCfg(cfg)
 	if e != nil {
 		return fmt.Errorf("quote context failed")
