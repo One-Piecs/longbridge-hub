@@ -167,7 +167,7 @@ func rawPermissions(p *quotev1.UserQuoteProfileResponse,now time.Time) permissio
 		}
 	}
 	for _,rate:=range p.GetRateLimit(){
-		if rate!=nil{v.RateLimits=append(v.RateLimits,permissionRate{Command:rate.GetCmd(),Limit:rate.GetLimit(),Burst:rate.GetBurst()})}
+		if rate!=nil{v.RateLimits=append(v.RateLimits,permissionRate{Command:uint32(rate.GetCommand()),Limit:rate.GetLimit(),Burst:rate.GetBurst()})}
 	}
 	sort.Slice(v.Packages,func(i,j int)bool{return v.Packages[i].Key<v.Packages[j].Key})
 	sort.Slice(v.Markets,func(i,j int)bool{return v.Markets[i].Key<v.Markets[j].Key})

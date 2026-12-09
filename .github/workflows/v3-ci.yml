@@ -33,7 +33,7 @@ jobs:
       - name: Native Windows managed OAuth registration tests
         if: runner.os == 'Windows'
         working-directory: live
-        run: go test -count=1 -run '^(TestOAuthRegistrationContract|TestEnsureManagedClient|TestDeploymentStatusContract|TestUpstreamProxyValidation|TestProxySDKTransport|TestLANConfig|TestLANAccessBoundary|TestLANActualTLSAndShutdown|TestHTTPConnectSDKTransport|TestPermissionProfileSnapshot|TestPermissionHealthContract)$' .
+        run: go test -count=1 -run '^(TestOAuthRegistrationContract|TestEnsureManagedClient|TestDeploymentStatusContract|TestUpstreamProxyValidation|TestProxySDKTransport|TestLANConfig|TestLANAccessBoundary|TestLANActualTLSAndShutdown|TestHTTPConnectSDKTransport|TestPermissionProfileSnapshot|TestPermissionHealthContract|TestRawPermissionProfile|TestPermissionRefreshBudget|TestPermissionRefreshHTTP)$' .
       - name: Native Windows prebuilt identity verification
         if: runner.os == 'Windows'
         shell: powershell
@@ -91,6 +91,8 @@ jobs:
       - run: go test -race -count=1 ./...
       - run: go vet ./...
       - run: go build -o /dev/null .
+      - name: Isolated raw quote profile SDK candidate
+        run: bash ../deploy/v3/sdk-profile-candidate/test.sh
   macos-release-validation:
     name: Native macOS release validation
     if: github.event_name == 'workflow_dispatch' && inputs.release_validation

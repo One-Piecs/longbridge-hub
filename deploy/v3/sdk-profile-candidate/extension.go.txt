@@ -1,0 +1,53 @@
+// Development-only extension for pinned openapi-go v0.33.0.
+// Installed into an isolated copy of the upstream module, not the Go cache.
+package quote
+
+import (
+	"context"
+	"fmt"
+
+	quotev1 "github.com/longbridge/openapi-protobufs/gen/go/quote"
+	"github.com/longbridge/openapi-protocol/go/client"
+	"google.golang.org/protobuf/proto"
+)
+
+// RawQuoteProfile returns a detached copy of the original startup response.
+// It never dials or queries the provider.
+func (c *QuoteContext) RawQuoteProfile() *quotev1.UserQuoteProfileResponse {
+	c.core.profileMu.Lock()
+	defer c.core.profileMu.Unlock()
+	if c.core.rawStartupProfile==nil{return nil}
+	return proto.Clone(c.core.rawStartupProfile).(*quotev1.UserQuoteProfileResponse)
+}
+
+// RefreshQuoteProfile only uses the existing WS client. In HTTP-only or
+// closed contexts, refuse rather than calling ws() and creating a session.
+func (c *QuoteContext) RefreshQuoteProfile(ctx context.Context)(*quotev1.UserQuoteProfileResponse,error){
+	core:=c.core
+	core.wsMu.Lock()
+	cl:=core.client
+	closed:=core.closed
+	core.wsMu.Unlock()
+	if closed||cl==nil||core.transport!=TransportWebSocket{return nil,fmt.Errorf("existing WS client required")}
+	if err:=ctx.Err();err!=nil{return nil,err}
+	packet,err:=cl.Do(ctx,&client.Request{Cmd:uint32(quotev1.Command_QueryUserQuoteProfile),Body:&quotev1.UserQuoteProfileRequest{Language:core.language}})
+	if err!=nil{return nil,err}
+	if packet==nil{return nil,fmt.Errorf("missing profile response")}
+	var ret quotev1.UserQuoteProfileResponse
+	if err=packet.Unmarshal(&ret);err!=nil{return nil,err}
+	return &ret,nil
+}
+
+// The upstream SDK's generic copier uses incompatible nested map types.
+// Preserve the public legacy fields explicitly, without inventing nested
+// rate-limit values. Full provider metadata is available from the raw view.
+func legacyProfile(ret *quotev1.UserQuoteProfileResponse)*UserProfile{
+	v:=&UserProfile{MemberId:ret.GetMemberId(),QuoteLevel:ret.GetQuoteLevel(),SubscribeLimit:ret.GetSubscribeLimit(),HistoryCandlestickLimit:ret.GetHistoryCandlestickLimit()}
+	for _,r:=range ret.GetRateLimit(){if r!=nil{v.RateLimit=append(v.RateLimit,&RateLimit{Cmd:uint32(r.GetCommand()),Limit:r.GetLimit(),Burst:r.GetBurst()})}}
+	if d:=ret.GetQuoteLevelDetail();d!=nil{
+		v.QuoteLevelDetail=&UserQuoteLevelDetail{ByPackageKey:map[string]*PackageDetail{},ByMarketCode:map[string]*MarketPackageDetail{}}
+		for k,p:=range d.GetByPackageKey(){if p!=nil{v.QuoteLevelDetail.ByPackageKey[k]=&PackageDetail{PackageKey:k}}}
+		for k,p:=range d.GetByMarketCode(){if p!=nil{v.QuoteLevelDetail.ByMarketCode[k]=&MarketPackageDetail{MarketCode:k}}}
+	}
+	return v
+}
