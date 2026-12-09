@@ -22,24 +22,26 @@ func HandlerWithQuotePolicy(h *Hub,token string,p QuotePolicy)(http.Handler,erro
 }
 
 func guardedHandler(h *Hub,token string,g *quoteGate)http.Handler{
-	m := http.NewServeMux()
+ return HandlerWithQuoteService(&QuoteService{hub:h,gate:g},token)
+}
+
+// HandlerWithQuoteService borrows the session's shared admission boundary.
+func HandlerWithQuoteService(service *QuoteService,token string)http.Handler{
+ h,g:=service.hub,service.gate
+ m := http.NewServeMux()
 	m.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) { write(w, 200, map[string]string{"status": "running"}) })
 	m.HandleFunc("GET /v3/status", func(w http.ResponseWriter, r *http.Request) { write(w, 200, h.Status()) })
 	m.HandleFunc("GET /v3/quote", func(w http.ResponseWriter, r *http.Request) {
 		symbols,e:=quoteRequest(r,g.policy.MaxSymbols)
 		if e!=nil{respond(w,nil,e);return}
 		if r.Context().Err()!=nil{return}
-		if !g.take(false){respond(w,nil,ErrCapacity);return}
-		defer g.release(false)
-		ctx,cancel:=context.WithTimeout(r.Context(),5*time.Second)
-		defer cancel()
-		v,e:=h.Quotes(ctx,symbols)
+		v,e:=service.Pull(r.Context(),symbols)
 		respond(w,v,e)
 	})
 	m.HandleFunc("POST /v3/permissions/probe",func(w http.ResponseWriter,r *http.Request){servePermissionProbe(h,g,w,r)})
 	m.HandleFunc("GET /v3/quote-budget",func(w http.ResponseWriter,r *http.Request){
 		if r.URL.RawQuery!=""{respond(w,nil,ErrInvalid);return}
-		write(w,200,g.view())
+		write(w,200,service.Budget())
 	})
 	m.HandleFunc("GET /v3/kline", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -69,48 +71,41 @@ func guardedHandler(h *Hub,token string,g *quoteGate)http.Handler{
 			if e!=nil{respond(w,nil,e);return}
 		}
 		if r.Context().Err()!=nil{return}
-		if !g.takeUnits(true,len(symbols)){respond(w,nil,ErrCapacity);return}
-		defer g.release(true)
-		ctx,cancel:=context.WithTimeout(r.Context(),g.policy.StreamLifetime)
-		defer cancel()
-		ch, stop, e := h.SubscribeMany(ctx,symbols)
-		if e != nil {
-			respond(w, nil, e)
-			return
-		}
-		defer stop()
+		e=service.Stream(r.Context(),symbols,func(ctx context.Context,ch <-chan Event)error{
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-store")
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(5*time.Second))
 		w.WriteHeader(200)
-		if !flushEvent(w){return}
+		if !flushEvent(w){return nil}
 		tick := time.NewTicker(15 * time.Second)
 		defer tick.Stop()
 		for {
 			select {
 			case <-ctx.Done():
-				return
+				return nil
 			case <-tick.C:
 				_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(5*time.Second))
 				if _, e := fmt.Fprint(w, ": heartbeat\n\n"); e != nil {
-					return
+					return nil
 				}
-				if !flushEvent(w){return}
+				if !flushEvent(w){return nil}
 			case ev, ok := <-ch:
 				_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(5*time.Second))
 				if !ok {
-					return
+					return nil
 				}
 				b, e := json.Marshal(ev)
 				if e != nil {
-					return
+					return nil
 				}
 				if _, e = fmt.Fprintf(w, "id: %d\ndata: %s\n\n", ev.Sequence, b); e != nil {
-					return
+					return nil
 				}
-				if !flushEvent(w){return}
+				if !flushEvent(w){return nil}
 			}
 		}
+		})
+		if e!=nil{respond(w,nil,e)}
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/health" && (token == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1) {

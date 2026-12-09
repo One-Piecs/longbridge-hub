@@ -31,17 +31,25 @@ func servePermissionProbe(h *Hub,g *quoteGate,w http.ResponseWriter,r *http.Requ
 	if e!=nil||len(r.URL.RawQuery)>128||len(q)!=1||len(q["symbol"])!=1||r.URL.RawPath!=""||r.ContentLength!=0||len(r.TransferEncoding)!=0{
 		respond(w,nil,ErrInvalid);return
 	}
-	s,e:=Normalize(q.Get("symbol"));if e!=nil{respond(w,nil,e);return}
-	p,ok:=h.p.(permissionProber);if !ok{respond(w,nil,ErrUnsupported);return}
-	if support,ok:=h.p.(interface{SupportsQuoteProbe()bool});ok&&!support.SupportsQuoteProbe(){respond(w,nil,ErrUnsupported);return}
-	h.mu.Lock();closed:=h.closed||h.uncertain;h.mu.Unlock()
-	if closed{respond(w,nil,ErrClosed);return}
-	if r.Context().Err()!=nil{return}
-	if !g.take(false){respond(w,nil,ErrCapacity);return}
-	defer g.release(false)
-	ctx,cancel:=context.WithTimeout(r.Context(),5*time.Second);defer cancel()
-	rows,e:=p.ProbeQuote(ctx,s)
-	if errors.Is(e,ErrUnsupported){respond(w,nil,ErrUnsupported);return}
+ if r.Context().Err()!=nil{return}
+ v,e:=(&QuoteService{hub:h,gate:g}).Probe(r.Context(),q.Get("symbol"))
+ respond(w,v,e)
+}
+
+// Probe uses the ordinary pull budget, independent of its caller's transport.
+func(svc *QuoteService) Probe(parent context.Context,symbol string)(PermissionProbe,error){
+ s,e:=Normalize(symbol);if e!=nil{return PermissionProbe{},e}
+ h,g:=svc.hub,svc.gate
+ p,ok:=h.p.(permissionProber);if !ok{return PermissionProbe{},ErrUnsupported}
+ if support,ok:=h.p.(interface{SupportsQuoteProbe()bool});ok&&!support.SupportsQuoteProbe(){return PermissionProbe{},ErrUnsupported}
+ h.mu.Lock();closed:=h.closed||h.uncertain;h.mu.Unlock()
+ if closed{return PermissionProbe{},ErrClosed}
+ if e=parent.Err();e!=nil{return PermissionProbe{},e}
+ if !g.take(false){return PermissionProbe{},ErrCapacity}
+ defer g.release(false)
+ ctx,cancel:=context.WithTimeout(parent,5*time.Second);defer cancel()
+ rows,e:=p.ProbeQuote(ctx,s)
+ if errors.Is(e,ErrUnsupported){return PermissionProbe{},ErrUnsupported}
 	v:=PermissionProbe{Symbol:s,State:"unknown",ObservedAt:time.Now().UTC().Format(time.RFC3339Nano),ProviderAttempted:true}
 	switch{
 	case ctx.Err()!=nil: // canceled/timed out: never report a denial
@@ -58,5 +66,5 @@ func servePermissionProbe(h *Hub,g *quoteGate,w http.ResponseWriter,r *http.Requ
 	}
 	// A successful quote may be delayed or historical; it is not proof
 	// of realtime, historical or streaming entitlement. No prices returned.
-	write(w,200,v)
+	return v,nil
 }

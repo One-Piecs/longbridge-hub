@@ -98,7 +98,7 @@ func runRuntime(parent context.Context,getenv func(string)string,factory QuoteFa
   }
   return c,e
  }
- options:=engine.Options{DataDir:dir,HistoryEnabled:pc.enabled,
+ options:=engine.Options{DataDir:dir,QuotePolicy:qp,HistoryEnabled:pc.enabled,
   HistoryOptions:engine.HistoryOptions{Guard:pc.guard,FactorSource:pc.factorSource,AllowFactorWrite:pc.factorAdminToken!=""},
   Source:pc.api.Source,Scope:pc.api.Scope,Basis:pc.api.Basis,Minute:mc}
  return engine.Run(ctx,options,prepare,connect,func(ctx context.Context,s engine.Session)error{
@@ -106,7 +106,7 @@ func runRuntime(parent context.Context,getenv func(string)string,factory QuoteFa
    if ready!=nil{ready(s.State)}
    return serveNetwork(ctx,listener,remote,lan,withPermissionService(authRequiredHandler(token),token,s.State,s.Entitlement),token)
   }
-  handler,e:=hub.HandlerWithQuotePolicy(s.Market,token,qp);if e!=nil{return e}
+  handler:=hub.HandlerWithQuoteService(s.Quotes,token)
   factorsMounted:=false
   if s.History!=nil{
    history,e:=httpapi.HistoryHandler(s.History,pc.api,pc.factorSource,pc.factorAdminToken)
@@ -115,7 +115,7 @@ func runRuntime(parent context.Context,getenv func(string)string,factory QuoteFa
    factorsMounted=s.History.Factors()!=nil
    log.Printf("persistent history enabled: %s",filepath.Join(dir,"market.db"))
   }
-  if e=ctx.Err();e!=nil{return e}
+  if e:=ctx.Err();e!=nil{return e}
   if ready!=nil{ready("ok")}
   return serveNetwork(ctx,listener,remote,lan,withPermissionService(withMinuteRefreshStatus(withCapabilities(handler,token,pc.enabled,factorsMounted),token,s.Minute),token,"running",s.Entitlement),token)
  })

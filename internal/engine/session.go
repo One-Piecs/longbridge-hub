@@ -18,6 +18,7 @@ var ErrAuthRequired=errors.New("auth_required")
 // Options are engine policy only. No listener, HTTP token or SDK types.
 type Options struct{
  DataDir string
+ QuotePolicy hub.QuotePolicy
  HistoryEnabled bool
  HistoryOptions HistoryOptions
  Source,Scope,Basis string
@@ -43,6 +44,7 @@ type Factory func(context.Context)(Connection,error)
 type Session struct{
  State string
  Market *hub.Hub
+ Quotes *hub.QuoteService
  History *History
  Entitlement *entitlement.Service
  Minute *historysync.MinuteRunner
@@ -83,10 +85,13 @@ func Run(parent context.Context,o Options,prepare func()(func(),error),factory F
   return use(ctx,Session{State:"auth_required",Entitlement:entitlement.New(entitlement.Unknown("auth_required"),nil)})
  }
  if e!=nil{return e}
- if conn.Provider==nil||conn.Permissions==nil||conn.BindQuotes==nil{return fmt.Errorf("incomplete provider connection")}
  if e=ctx.Err();e!=nil{return e}
+ if conn.Provider==nil||conn.Permissions==nil||conn.BindQuotes==nil{return fmt.Errorf("incomplete provider connection")}
  market=hub.New(conn.Provider,480,64)
- session:=Session{State:"ok",Market:market,Entitlement:conn.Permissions}
+ policy:=o.QuotePolicy
+ if policy==(hub.QuotePolicy{}){policy=hub.DefaultQuotePolicy()}
+ quotes,e:=hub.NewQuoteService(market,policy);if e!=nil{return e}
+ session:=Session{State:"ok",Market:market,Quotes:quotes,Entitlement:conn.Permissions}
  if o.HistoryEnabled{
   if conn.HistorySource==nil{return fmt.Errorf("history source unavailable")}
   src,e:=conn.HistorySource(o.Scope,o.Basis);if e!=nil{return e}

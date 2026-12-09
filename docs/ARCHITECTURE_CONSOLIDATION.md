@@ -115,3 +115,9 @@ native market API. Direct quote admission/limits, cross-directory owner
 exclusion, isolated SDK initialization and reconnect cancellation remain
 required before exposing authorized native mode. Legacy HTTP CLI remains
 unchanged. No database or protocol migration.
+
+P3 quote admission: hub.QuoteService owns the same rolling pull budget,
+probe admission, per-symbol stream churn, concurrency and stream lifetime
+for direct callers and HTTP handlers. Engine constructs exactly one service
+per active session, and HTTP borrows it. No new public native owner is
+exposed yet; shared service lifetime/drain and history API parity remain.

@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// QuotePolicy bounds HTTP-originated provider work for one live Hub process.
+// QuotePolicy bounds client-originated provider work for one live Hub session.
 // These are local safety limits, not provider entitlements. Internal
 // reconciliation remains independent so cleanup is never denied by a budget.
 type QuotePolicy struct {
@@ -73,12 +73,5 @@ func quoteRequest(r *http.Request,max int)([]string,error){
 	q,e:=url.ParseQuery(r.URL.RawQuery)
 	if e!=nil||len(q)!=1||len(q["symbols"])!=1{return nil,ErrInvalid}
 	ss:=strings.Split(q.Get("symbols"),",")
-	if len(ss)<1||len(ss)>max{return nil,ErrInvalid}
-	seen:=map[string]bool{}
-	for i,s:=range ss{
-		n,e:=Normalize(s)
-		if e!=nil||seen[n]{return nil,ErrInvalid}
-		seen[n]=true;ss[i]=n
-	}
-	return ss,nil
+	return normalizeQuoteSymbols(ss,max)
 }
