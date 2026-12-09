@@ -58,3 +58,12 @@ The instance transport constructor in live/runtime never uses ambient proxy
 settings, and the patched SDK HTTP client has an opt-in quiet mode that
 bypasses global SDK debug logging. Quote error logging uses its own logger
 when instance WS proxy selection is explicit. Legacy logging is preserved.
+
+P3 reconnect candidate adds an explicit protocol lifetime option and a joined
+reconnect scheduler. Initial authentication gates reconnect admission;
+retry delay, reconnect dial and protocol auth requests observe cancellation.
+Close cancels and joins tracked reconnect/keepalive work. Synthetic tests
+cover pending/duplicate admission and blocked reconnect cancellation. This
+option is deliberately not wired to the quote factory yet: OTP lifetime,
+WS reader/writer/packet draining, callback synchronization and actual
+socket reconnect fixtures must pass before authorized native startup.

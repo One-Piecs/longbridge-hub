@@ -156,3 +156,10 @@ legacy HTTP port exclusion are unchanged. Synthetic internal sessions can
 omit the OS lock, not the process gate. This is cooperating same-user/home
 exclusion, not protection against legacy binaries, other OS users, different
 home configurations, other hosts or account-wide concurrent access.
+
+P3 SDK isolation (reconnect candidate): the verified pinned protocol patch
+adds opt-in lifetime-bound reconnect admission, cancellable retry delay,
+joined reconnect/keepalive work and idempotent Close. Legacy callers do not
+select this option. Synthetic worker tests are not proof of full socket
+shutdown. Quote OTP/constructor lifetime and WS callback/queue draining
+remain gates; the authorized Native factory is still disabled.

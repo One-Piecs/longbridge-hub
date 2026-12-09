@@ -1,0 +1,137 @@
+package client
+
+import (
+ "context"
+ "sync"
+ "time"
+
+ "github.com/pkg/errors"
+)
+
+// WithHubLifetime opts into cancellation-aware, joined reconnect scheduling.
+// This is an integration candidate, not a complete native WS shutdown
+// contract: connection reader/writer/packet draining is a separate gate.
+func WithHubLifetime(parent context.Context) ClientOption {
+ return func(c *client){
+  if parent==nil{return}
+  life,cancel:=context.WithCancel(parent)
+  c.Context=life
+  c.hubLife=&hubLifecycle{ctx:life,cancel:cancel}
+ }
+}
+
+// hubLifecycle prevents Add/Wait races and serializes reconnect scheduling.
+// Reconnect callbacks never block the caller of request (a socket callback).
+type hubLifecycle struct{
+ ctx context.Context
+ cancel context.CancelFunc
+ mu sync.Mutex
+ wg sync.WaitGroup
+ closed,initialized,pending,running bool
+}
+
+func(h *hubLifecycle) start(fn func()){
+ h.mu.Lock()
+ defer h.mu.Unlock()
+ if h.closed||h.ctx.Err()!=nil{return}
+ h.wg.Add(1)
+ go func(){defer h.wg.Done();fn()}()
+}
+
+func(h *hubLifecycle) ready(fn func()){
+ h.mu.Lock()
+ defer h.mu.Unlock()
+ h.initialized=true
+ if h.pending{h.pending=false;h.launch(fn)}
+}
+func(h *hubLifecycle) request(fn func()){
+ h.mu.Lock()
+ defer h.mu.Unlock()
+ if h.closed||h.ctx.Err()!=nil{return}
+ if !h.initialized{h.pending=true;return}
+ h.launch(fn)
+}
+// launch requires mu. Signals caused by closing the old connection during
+// reconnect are coalesced into the current attempt.
+func(h *hubLifecycle) launch(fn func()){
+ if h.closed||h.running||h.ctx.Err()!=nil{return}
+ h.running=true
+ h.wg.Add(1)
+ go func(){
+  defer h.wg.Done()
+  defer func(){h.mu.Lock();h.running=false;h.mu.Unlock()}()
+  if h.ctx.Err()==nil{fn()}
+ }()
+}
+func(h *hubLifecycle) stop(){
+ h.mu.Lock()
+ h.closed=true
+ h.cancel()
+ h.mu.Unlock()
+}
+func(h *hubLifecycle) wait(){h.wg.Wait()}
+
+// Retry delay observes cancellation rather than sleeping unconditionally.
+// Attempt must itself use the supplied lifetime (including OTP and dial).
+func hubRetry(ctx context.Context,delay time.Duration,attempt func()error)error{
+ for {
+  if err:=ctx.Err();err!=nil{return err}
+  err:=attempt()
+  if err==nil||err==ErrHitMaxReconnect{return err}
+  timer:=time.NewTimer(delay)
+  select{
+  case <-ctx.Done():timer.Stop();return ctx.Err()
+  case <-timer.C:
+  }
+ }
+}
+
+func(c *client) hubReconnectLoop(){
+ c.Lock()
+ c.doReconnectting=true
+ c.Unlock()
+ defer func(){c.Lock();c.doReconnectting=false;c.Unlock()}()
+ err:=hubRetry(c.Context,time.Second,c.hubReconnectOnce)
+ if err==nil&&c.Context.Err()==nil&&c.afterReconnected!=nil{c.afterReconnected()}
+ // Do not call Close from a tracked worker: Close joins that worker.
+ if err==ErrHitMaxReconnect{c.hubLife.stop()}
+}
+
+// Unlike the legacy reconnect path, do not close receiver channels from
+// another goroutine. Each Do owns its receiver. Its RLock excludes replacing
+// the connection while an admitted request is still active.
+func(c *client) hubReconnectOnce()error{
+ if err:=c.Context.Err();err!=nil{return err}
+ if c.dialOptions.MaxReconnect>0&&c.reconnectCount>=c.dialOptions.MaxReconnect{return ErrHitMaxReconnect}
+ c.reconnectCount++
+ c.Lock()
+ old:=c.conn
+ c.conn=nil
+ c.Unlock()
+ if old!=nil{old.Close(errors.New("close old conn for reconnect"))}
+ if err:=c.Context.Err();err!=nil{return err}
+ // Native mode explicitly uses the instance WS transport, not a mutable
+ // process-wide dialer registry. The initial dial has a separate gate.
+ if c.addr.Scheme!="ws"&&c.addr.Scheme!="wss"{return errors.New("native WS required")}
+ ctx,cancel:=context.WithTimeout(c.Context,c.dialOptions.Timeout)
+ defer cancel()
+ if err:=c.dial(ctx,dialWSConn);err!=nil{return err}
+ if c.authInfo==nil{return nil}
+ if c.isAuthExpired(){return c.auth()}
+ return c.reconnectDial()
+}
+
+func(c *client) hubClose(err error)error{
+ c.hubCloseOnce.Do(func(){
+  c.hubLife.stop()
+  close(c.closeCh)
+  c.hubLife.wait()
+  c.Lock()
+  conn:=c.conn
+  c.conn=nil
+  c.Unlock()
+  if conn!=nil{conn.Close(errors.New("close by client"))}
+  if c.onClose!=nil{c.onClose(err)}
+ })
+ return nil
+}

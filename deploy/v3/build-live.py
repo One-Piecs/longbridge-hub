@@ -55,6 +55,7 @@ def prepare(work):
         sdk / "quote/hub_profile_extension_test.go", sdk / "oauth/oauth.go",
         sdk / "oauth/hub_isolated.go", sdk / "oauth/hub_isolated_test.go", sdk / "config/config.go", sdk / "quote/options.go",
         proto / "client/options.go", proto / "client/ws_conn.go", proto / "client/hub_isolated_test.go",
+        proto / "client/client.go", proto / "client/hub_lifecycle.go", proto / "client/hub_lifecycle_test.go",
         sdk / "http/options.go", sdk / "http/client.go", sdk / "http/hub_isolated_test.go")
     return mod
 
@@ -118,7 +119,7 @@ def main():
             run("go", "test", "-modfile=" + str(mod), "-mod=readonly", "-race", "-count=1",
                 "github.com/longbridge/openapi-go/oauth", "-run", "^TestHubCachedOAuthIsolation$")
             run("go", "test", "-modfile=" + str(mod), "-mod=readonly", "-race", "-count=1",
-                "github.com/longbridge/openapi-protocol/go/client", "-run", "^TestHubWSProxyIsolation$")
+                "github.com/longbridge/openapi-protocol/go/client", "-run", "^TestHub(WSProxyIsolation|ReconnectLifecycle|ReconnectRetryCancellation)$")
             run("go", "test", "-modfile=" + str(mod), "-mod=readonly", "-race", "-count=1",
                 "github.com/longbridge/openapi-go/http", "-run", "^TestHubHTTPInstanceIsolation$")
             run("go", "test", "-modfile=" + str(mod), "-mod=readonly", "-race", "-count=1", "./live/runtime", "./internal/...")

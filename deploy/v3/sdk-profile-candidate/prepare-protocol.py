@@ -46,3 +46,24 @@ for name in ("protocol-isolated_test.go",):
     target=dst/"client/hub_isolated_test.go"
     if target.exists():raise SystemExit("Protocol extension path conflict")
     target.write_text((here/(name+".txt")).read_text())
+
+# Opt-in lifecycle for native integration. Legacy callers do not select it.
+patch("client/client.go", [
+    ("\tdoReconnectting bool\n","\tdoReconnectting bool\n\thubLife *hubLifecycle\n\thubCloseOnce sync.Once\n"),
+    ("\tif c.dialOptions.Keepalive != 0 {\n\t\tgo c.keepalive()\n\t}\n\n\treturn c.auth()",
+     "\tif c.hubLife != nil {\n\t\tif err := c.auth(); err != nil { return err }\n\t\tif err := c.Context.Err(); err != nil { return err }\n\t\tif c.dialOptions.Keepalive != 0 { c.hubLife.start(c.keepalive) }\n\t\tc.hubLife.ready(c.hubReconnectLoop)\n\t\treturn nil\n\t}\n\tif c.dialOptions.Keepalive != 0 {\n\t\tgo c.keepalive()\n\t}\n\n\treturn c.auth()"),
+    ("\tres, err := c.Do(context.Background(), &Request{",
+     "\tauthCtx := context.Background()\n\tif c.hubLife != nil { authCtx = c.Context }\n\tres, err := c.Do(authCtx, &Request{"),
+    ("func (c *client) reconnecting() {\n","func (c *client) reconnecting() {\n\tif c.hubLife != nil { c.hubLife.request(c.hubReconnectLoop); return }\n"),
+    ("func (c *client) Close(err error) error {\n","func (c *client) Close(err error) error {\n\tif c.hubLife != nil { return c.hubClose(err) }\n"),
+    ("\tt := time.NewTicker(c.dialOptions.Keepalive)\n","\tt := time.NewTicker(c.dialOptions.Keepalive)\n\tdefer t.Stop()\n"),
+    ("\trp, e := protocol.NewRequest(c.conn.Context(), req.Cmd, req.Body)",
+     "\tif c.hubLife != nil {\n\t\tif err := c.Context.Err(); err != nil { return nil, err }\n\t\tif c.conn == nil { return nil, errConnClosed }\n\t}\n\trp, e := protocol.NewRequest(c.conn.Context(), req.Cmd, req.Body)"),
+    ("\terr = res.Err()\n","\tif c.hubLife != nil && res == nil { return nil, errConnClosed }\n\terr = res.Err()\n"),
+    ("\tselect {\n\tcase res = <-ch:\n\tcase <-ctx.Done():",
+     "\tvar hubDone <-chan struct{}\n\tif c.hubLife != nil { hubDone = c.Context.Done() }\n\tselect {\n\tcase res = <-ch:\n\tcase <-hubDone:\n\t\terr = c.Context.Err()\n\tcase <-ctx.Done():"),
+])
+for name in ("protocol-lifecycle.go", "protocol-lifecycle_test.go"):
+    target=dst/"client"/("hub_"+name.replace("protocol-",""))
+    if target.exists():raise SystemExit("Protocol lifecycle extension path conflict")
+    target.write_text((here/(name+".txt")).read_text())

@@ -1,0 +1,46 @@
+package client
+
+import (
+ "context"
+ "errors"
+ "sync/atomic"
+ "testing"
+ "time"
+)
+
+func TestHubReconnectLifecycle(t *testing.T){
+ c:=New(WithHubLifetime(context.Background())).(*client)
+ h:=c.hubLife
+ entered,cancelled,release,done:=make(chan struct{}),make(chan struct{}),make(chan struct{}),make(chan struct{})
+ defer func(){select{case <-release:default:close(release)}}()
+ var calls atomic.Int32
+ work:=func(){
+  calls.Add(1);close(entered)
+  <-c.Context.Done();close(cancelled);<-release
+ }
+ h.request(work)
+ if calls.Load()!=0{t.Fatal("reconnect before initial auth")}
+ h.ready(work)
+ select{case <-entered:case <-time.After(2*time.Second):t.Fatal("reconnect not admitted")}
+ h.request(work)
+ go func(){_ = c.Close(nil);close(done)}()
+ select{case <-cancelled:case <-time.After(2*time.Second):t.Fatal("lifetime not cancelled")}
+ h.request(work)
+ select{case <-done:t.Fatal("Close returned before reconnect");default:}
+ close(release)
+ select{case <-done:case <-time.After(2*time.Second):t.Fatal("Close did not join reconnect")}
+ if err:=c.Close(nil);err!=nil{t.Fatal(err)}
+ if calls.Load()!=1{t.Fatal("duplicate reconnect",calls.Load())}
+}
+
+func TestHubReconnectRetryCancellation(t *testing.T){
+ ctx,cancel:=context.WithCancel(context.Background())
+ defer cancel()
+ entered,done:=make(chan struct{}),make(chan error,1)
+ var calls atomic.Int32
+ go func(){done<-hubRetry(ctx,time.Hour,func()error{calls.Add(1);close(entered);return errors.New("fixture")})}()
+ select{case <-entered:case <-time.After(2*time.Second):t.Fatal("attempt not started")}
+ cancel()
+ select{case err:=<-done:if !errors.Is(err,context.Canceled){t.Fatal(err)};case <-time.After(2*time.Second):t.Fatal("retry delay not cancelled")}
+ if calls.Load()!=1{t.Fatal(calls.Load())}
+}
