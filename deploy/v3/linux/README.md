@@ -127,8 +127,7 @@ V3 live module, Linux architecture, CGO and schema. It is not signature verifica
 Candidates must be trusted and built with the new version command. Old builds may
 use the original source/Go staging path. Upgrade stages and switches using existing
 checks, automatically chooses a private local backup destination when explicitly
-permitted. All binary switches occur stopped and exact-schema V6, without factor
-registries or sidecars. See unified service management above; uninstall retires the
+permitted. All binary switches occur stopped and exact-schema V6, without sidecars. Managed paired switches also require factor V1; the legacy offline entry remains market-only. See unified service management above; uninstall retires the
 unit and preserves data/config/binary. This is not a production release. The older
 maintenance scripts below remain supported internal tools.
 
@@ -338,8 +337,7 @@ curl --fail --max-time 3 http://127.0.0.1:44131/health
 
 The default V2 unit must be inactive or failed; if systemctl cannot report
 its state the guard refuses startup. Missing-unit behavior must be verified
-on the target system. There is no automatic restart or enable (no Install
-section). Do not weaken the guard to bypass an unexplained failure.
+on the target system. Current managed units support bounded restart and explicit user-level enable; the oldest static units do not. Do not weaken the guard to bypass an unexplained failure.
 A successful /health is process liveness only. Validate authenticated
 /v3/status and a separately authorized limited provider smoke test before
 adopting this endpoint in OpenBar. Never print credentials in logs or shell
@@ -418,4 +416,4 @@ python3 deploy/v3/linux/paired-backup.py backup --permit-backup "$HOME/v3-paired
 python3 deploy/v3/linux/paired-backup.py restore --permit-restore "$HOME/v3-paired-001" "$HOME/v3-restored-001"
 ```
 
-Both snapshots are taken under one cooperating owner lock. Format 2 records both file sizes, schemas and SHA-256; a successful restore preserves the backed-up factor bytes and rotates the market identity (clients must resync). Only new offline destinations are allowed. Missing completion markers mean failure; leave incomplete destinations for inspection. The caller must trust the backup provenance and keep all other writers stopped. SQLite integrity and schema checks do not validate economic factor authority or every factor record. Credentials, research state, cross-host ownership, active cutover and power-loss recovery are outside this gate. The old market-only backup and binary switch explicitly refuse factor registries; automatic factor-aware switching remains unsupported.
+Both snapshots are taken under one cooperating owner lock. Format 2 records both file sizes, schemas and SHA-256; a successful restore preserves the backed-up factor bytes and rotates the market identity (clients must resync). Only new offline destinations are allowed. Missing completion markers mean failure; leave incomplete destinations for inspection. The caller must trust the backup provenance and keep all other writers stopped. SQLite integrity and schema checks do not validate economic factor authority or every factor record. Credentials, research state, cross-host ownership, active cutover and power-loss recovery are outside this gate. The old market-only backup and offline deployment entry explicitly refuse factor registries; managed same-schema paired switching uses the joint backup and verifies both database hashes.

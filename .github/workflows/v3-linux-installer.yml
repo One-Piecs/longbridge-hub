@@ -85,6 +85,8 @@ jobs:
           digest=$(sha256sum < "$candidate"); digest=${digest%% *}
           bash deploy/v3/linux/verify-prebuilt.sh "$digest" "$candidate" "$RUNNER_TEMP/verified-prebuilt"
           cmp "$candidate" "$RUNNER_TEMP/verified-prebuilt"
+          chmod 700 "$RUNNER_TEMP/verified-prebuilt"
+          bash deploy/v3/linux/factor-compatible.sh "$RUNNER_TEMP/verified-prebuilt" "$RUNNER_TEMP/verified-prebuilt"
       - uses: actions/upload-artifact@v4
         with:
           name: longbridge-hub-v3-alpha-candidates

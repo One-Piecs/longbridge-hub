@@ -9,11 +9,11 @@ Both histories are retained. No release, provider request, or default-route chan
   successfully mounted. The limits describe routes, not actual data readiness.
 - Managed config accepts and clears the factor and quote policy keys explicitly;
   both doctor and live startup validate quote policy before provider work.
-- Existing offline backup/restore and installer acceptance is market.db-only;
-  factors.db lifecycle, secure adoption, schema/owner migration, native desktop
-  acceptance, actual factor authority, and continuous bar acquisition remain
-  release blockers. Do not deploy this candidate to production or treat the old
-  market-only backup as a complete recovery point.
+- Market-only and paired offline backup/restore are distinct. Factor adoption,
+  cross-schema/owner migration, native desktop acceptance, actual factor
+  authority, and continuous bar acquisition remain release blockers. Do not
+  deploy this candidate to production or treat a market-only backup as a
+  complete paired recovery point.
 - Managed Linux paired upgrades support exact market V6 and factor V1 only,
   with explicit declarations on both binaries and verified paired backups.
   Cross-schema migration and automatic data restore remain blocked.

@@ -123,7 +123,7 @@ controlled_start(){
   if [[ ! -e "$journal" && ! -L "$journal" ]]; then ctl start "$name"; return; fi
   # Only the actual managed transaction can issue a start permit. It is
   # invalid after a reboot, PID exit/reuse, journal change or lock release.
-  python3 - "$journal" "$permit" "$" <<'PY' || return 1
+  python3 - "$journal" "$permit" "$$" <<'PY' || return 1
 import hashlib,os,pathlib,sys,tempfile
 journal,permit=map(pathlib.Path,sys.argv[1:3])
 pid=sys.argv[3]

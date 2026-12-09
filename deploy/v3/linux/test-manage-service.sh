@@ -126,8 +126,8 @@ try:
     digest=hashlib.sha256(new.read_bytes()).hexdigest()
     call("--upgrade","--binary",str(new),"--sha256","0"*64,ok=False)
     assert active.read_bytes()==candidate.read_bytes() and state.read_text().strip()=="active"
-    call("--upgrade","--binary",str(new),"--sha256",digest,ok=False,env={"MOCK_FAIL_DIGEST":digest})
-    assert active.read_bytes()==candidate.read_bytes() and state.read_text().strip()=="active" and not journal.exists()
+    failure=call("--upgrade","--binary",str(new),"--sha256",digest,ok=False,env={"MOCK_FAIL_DIGEST":digest})
+    assert active.read_bytes()==candidate.read_bytes() and state.read_text().strip()=="active" and not journal.exists(),(failure.stdout,failure.stderr)
     call("--upgrade","--binary",str(new),"--sha256",digest)
     assert active.read_bytes()==new.read_bytes() and state.read_text().strip()=="active" and not journal.exists()
     call("--rollback","--sha256",old)
