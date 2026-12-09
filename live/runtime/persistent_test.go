@@ -76,11 +76,10 @@ func TestPersistentHistoryBootstrapAndGuardedRoutes(t *testing.T) {
 			Bars: []storage.Observation{{Bar: hub.Bar{OpenAt: 10, Open: "10", High: "12", Low: "9", Close: "11", Volume: 1}, ReceivedAt: time.Now().UnixMilli()}},
 		}, nil
 	})
-	s, history, err := openPersistentHistory(dir, c, src)
+	history, err := openPersistentHistory(context.Background(),dir, c, src)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
 	defer history.Close()
 	if _, err = os.Stat(filepath.Join(dir, "market.db")); err != nil || calls != 0 {
 		t.Fatalf("startup database: %v, calls=%d", err, calls)
@@ -125,15 +124,13 @@ func TestPersistentHistoryBootstrapAndGuardedRoutes(t *testing.T) {
 	if w := call("POST", "/v3/sync", post, token); w.Code != 429 || calls != 1 {
 		t.Fatalf("%d %s calls=%d", w.Code, w.Body, calls)
 	}
-	history.Close()
-	if err = s.Close(); err != nil {
+	if err = history.Close(); err != nil {
 		t.Fatal(err)
 	}
-	s2, history2, err := openPersistentHistory(dir, c, src)
+	history2, err := openPersistentHistory(context.Background(),dir,c,src)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s2.Close()
 	defer history2.Close()
 	h = combineHandlers(fallback, history2)
 	if v := read(call("GET", get, "", token)); len(v.Bars) != 1 || v.Bars[0].Revision != 1 || calls != 1 {

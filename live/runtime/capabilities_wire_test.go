@@ -43,14 +43,13 @@ func TestOpenBarCapabilitiesWireContract(t *testing.T) {
 	env["LB_HUB_FACTOR_SOURCE"] = "synthetic"
 	pc, err := readPersistenceConfig(func(k string) string { return env[k] }, token)
 	if err != nil { t.Fatal(err) }
-	store, history, err := openPersistentHistory(dir, pc, bootstrapSource(func(context.Context, storage.Dataset, storage.Interval, int)(historysync.Page,error){
+	history, err := openPersistentHistory(context.Background(),dir,pc, bootstrapSource(func(context.Context, storage.Dataset, storage.Interval, int)(historysync.Page,error){
 		t.Fatal("unexpected provider call")
 		return historysync.Page{},nil
 	}))
 	if err != nil { t.Fatal(err) }
-	defer store.Close()
 	defer history.Close()
-	h := withCapabilities(combineHandlers(http.NotFoundHandler(),history),token,pc.enabled,history.factors!=nil)
+	h := withCapabilities(combineHandlers(http.NotFoundHandler(),history),token,pc.enabled,history.Factors()!=nil)
 	for _, tc := range []struct{name,path string}{{"registered","/v3/deployment-capabilities"},{"history","/v3/capabilities"}} {
 		r := httptest.NewRequest("GET",tc.path,nil)
 		r.Header.Set("Authorization","Bearer "+token)

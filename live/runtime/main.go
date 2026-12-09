@@ -118,16 +118,16 @@ func runRuntime(parent context.Context,getenv func(string)string,factory QuoteFa
 		if e != nil {
 			return e
 		}
-		store, history, e := openPersistentHistory(dir, pc, source)
+		history, e := openPersistentHistory(ctx, dir, pc, source)
 		if e != nil {
 			return fmt.Errorf("initialize market database: %w", e)
 		}
-		defer func(){result=errors.Join(result,store.Close())}()
-		defer history.Close()
+		defer func(){result=errors.Join(result,history.Close())}()
+		store:=history.Store()
 		handler = withCandleQuality(combineHandlers(handler, history),token,store)
-		factorsMounted = history.factors != nil
+		factorsMounted = history.Factors() != nil
 		if len(mc.Targets)>0 {
-			refresh,e=historysync.NewMinuteRunnerWithRepair(mc,history.coalescer,store)
+			refresh,e=historysync.NewMinuteRunnerWithRepair(mc,history.Coalescer(),store)
 			if e!=nil{return e}
 			refreshCtx,cancelRefresh:=context.WithCancel(ctx)
 			refreshDone:=make(chan struct{})

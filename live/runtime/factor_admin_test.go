@@ -43,11 +43,11 @@ func TestOnlineFactorImportOwnerIsolation(t *testing.T){
 	f:=adjustment.FactorSet{Raw:d,Interval:i,KnownAt:i.End+1,Source:"fixture",Evidence:"synthetic",Bands:[]adjustment.Band{{Interval:i,Factor:"1"}}}
 	old,e:=reg.Register(ctx,f);if e!=nil{t.Fatal(e)}
 	if e=reg.Close();e!=nil{t.Fatal(e)}
-	s,h,e:=openPersistentHistory(dir,c,bootstrapSource(func(context.Context,storage.Dataset,storage.Interval,int)(historysync.Page,error){
+	h,e:=openPersistentHistory(ctx,dir,c,bootstrapSource(func(context.Context,storage.Dataset,storage.Interval,int)(historysync.Page,error){
 		t.Fatal("provider request");return historysync.Page{},nil
 	}))
 	if e!=nil{t.Fatal(e)}
-	defer s.Close();defer h.Close()
+	defer h.Close()
 	handler:=combineHandlers(http.NotFoundHandler(),h)
 	if other,e:=owner.Acquire(dir);e==nil{other.Release();t.Fatal("owner lock bypass")}
 	f.KnownAt++
@@ -91,12 +91,11 @@ func TestOnlineFactorImportOwnerIsolation(t *testing.T){
 	if w:=call("POST",path,admin,"1",hash(body),body);w.Code!=409{t.Fatal(w.Code)}
 	if read().ID!=rec.ID{t.Fatal("conflict mutated registry")}
 	// Existing read-only configuration is unchanged and cannot import.
-	h.Close()
+	if e=h.Close();e!=nil{t.Fatal(e)}
 	c.factorAdminToken=""
-	s.Close()
-	s2,h2,e:=openPersistentHistory(dir,c,bootstrapSource(func(context.Context,storage.Dataset,storage.Interval,int)(historysync.Page,error){t.Fatal("provider request");return historysync.Page{},nil}))
+	h2,e:=openPersistentHistory(ctx,dir,c,bootstrapSource(func(context.Context,storage.Dataset,storage.Interval,int)(historysync.Page,error){t.Fatal("provider request");return historysync.Page{},nil}))
 	if e!=nil{t.Fatal(e)}
-	defer s2.Close();defer h2.Close()
+	defer h2.Close()
 	handler=combineHandlers(http.NotFoundHandler(),h2)
 	if w:=call("POST",path,reader,"1",hash(raw),raw);w.Code==200{t.Fatal("disabled import admitted")}
 	if read().ID!=rec.ID{t.Fatal("committed record not durable")}

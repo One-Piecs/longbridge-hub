@@ -84,3 +84,12 @@ internal/provider/longbridge. Runtime owns assembly only; SDK-specific
 mapping tests still exercise the same provider and their opt-in live smoke
 paths remain in runtime. Legacy OAuth cache loading is not the isolated
 native factory and remains subject to the SDK lifecycle gate.
+
+P2 persistence assembly: internal/engine.History owns the store, guarded
+source, historysync engine/coalescer and optional factor registry. It has no
+HTTP or provider imports, no bearer token, and accepts a caller-owned context
+and source. The existing runtime retains authorization and owner exclusion.
+The HTTP history adapter borrows resources; a single idempotent Close drains
+flights and closes both stores before returning. Existing wire routes and
+budgets remain unchanged. This is a resource boundary, not yet the public
+transport-independent Engine API.

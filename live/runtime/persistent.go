@@ -2,19 +2,17 @@ package runtime
 
 import (
 	"context"
+	"errors"
+	"github.com/One-Piecs/longbridge-hub/v3/internal/engine"
+	"github.com/One-Piecs/longbridge-hub/v3/internal/transport/httpapi"
 	"fmt"
 	"net/http"
-	"path/filepath"
-	"sync"
 
-	"github.com/One-Piecs/longbridge-hub/v3/adjustment"
 	"strconv"
 	"time"
 
 	"github.com/One-Piecs/longbridge-hub/v3/historyapi"
 	"github.com/One-Piecs/longbridge-hub/v3/historysync"
-	"github.com/One-Piecs/longbridge-hub/v3/persist"
-	"github.com/One-Piecs/longbridge-hub/v3/storage"
 )
 
 const historyBasis = "date-v1"
@@ -67,89 +65,19 @@ func readPersistenceConfig(getenv func(string) string, token string) (persistenc
 	return c, nil
 }
 
-type persistentHistory struct {
-	http.Handler
-	coalescer *historysync.Coalescer
-	factors *adjustment.Registry
-	closeOnce sync.Once
+type persistentHistory struct{
+ http.Handler
+ *engine.History
 }
 
-func (h *persistentHistory) Close() { h.closeOnce.Do(func(){h.coalescer.Close();if h.factors!=nil{_ = h.factors.Close()}}) }
-
-// Caller must hold the owner lock for dir for the lifetime of the returned
-// store. Startup performs no source fetch. Close history before store and SDK.
-func openPersistentHistory(dir string, c persistenceConfig, src historysync.Source) (*storage.Store, *persistentHistory, error) {
-	s, err := persist.Open(filepath.Join(dir, "market.db"))
-	if err != nil {
-		return nil, nil, err
-	}
-	guard, err := historysync.NewPersistentGuardedSource(src, c.guard, s)
-	if err != nil {
-		s.Close()
-		return nil, nil, err
-	}
-	engine, err := historysync.New(s, guard, historysync.Config{PageSize: 1000, MaxPages: 32, MaxPending: 16})
-	if err != nil {
-		s.Close()
-		return nil, nil, err
-	}
-	flights, err := historysync.NewCoalescer(engine, 30*time.Second)
-	if err != nil {
-		s.Close()
-		return nil, nil, err
-	}
-	var registry *adjustment.Registry
-	var factors historyapi.FactorReader
-	if c.factorSource!=""{
-		ctx,cancel:=context.WithTimeout(context.Background(),10*time.Second)
-		path:=filepath.Join(dir,"factors.db")
-		registry,err=persist.OpenExistingFactorRegistryReadOnly(ctx,path)
-		if err==nil&&c.factorAdminToken!=""{
-			// Require an existing valid registry before reopening for writes.
-			// The caller retains the same owner lock throughout.
-			err=registry.Close()
-			registry=nil
-			if err==nil{registry,err=persist.OpenFactorRegistry(ctx,path,1024)}
-		}
-		cancel()
-		if err!=nil{flights.Close();s.Close();return nil,nil,err}
-		factors=registry
-	}
-	h, err := historyapi.NewWithFactors(s, flights, c.api, func(ctx context.Context) (storage.BudgetView, error) {
-		return s.HistoryBudgetView(ctx, storage.HistoryBudget(c.guard), time.Now())
-	},factors,c.factorSource)
-	if err != nil {
-		if registry!=nil{registry.Close()}
-		flights.Close()
-		s.Close()
-		return nil, nil, err
-	}
-	if c.factorAdminToken!=""{
-		h,err=historyapi.WithFactorImport(h,c.api,c.factorSource,c.factorAdminToken,registry)
-		if err!=nil{registry.Close();flights.Close();s.Close();return nil,nil,err}
-	}
-	return s, &persistentHistory{Handler: h, coalescer: flights,factors:registry}, nil
+// The runtime retains the data owner. Engine owns persistent resources;
+// HTTP adaptation is separate and borrows the same resources.
+func openPersistentHistory(ctx context.Context,dir string,c persistenceConfig,src historysync.Source)(*persistentHistory,error){
+ h,e:=engine.OpenHistory(ctx,dir,engine.HistoryOptions{Guard:c.guard,FactorSource:c.factorSource,AllowFactorWrite:c.factorAdminToken!=""},src)
+ if e!=nil{return nil,e}
+ handler,e:=httpapi.HistoryHandler(h,c.api,c.factorSource,c.factorAdminToken)
+ if e!=nil{return nil,errors.Join(e,h.Close())}
+ return &persistentHistory{Handler:handler,History:h},nil
 }
 
-func combineHandlers(realtime, history http.Handler) http.Handler {
-	mux := http.NewServeMux()
-	mux.Handle("/v3/compat/v2/history", history)
-	mux.Handle("/v3/history", history)
-	mux.Handle("/v3/capabilities", history)
-	mux.Handle("/v3/factors",history)
-	mux.Handle("/v3/admin/factors/import",history)
-	mux.Handle("/v3/sync", history)
-	mux.Handle("/v3/sync-plan", history)
-	mux.Handle("/v3/quota", history)
-	mux.Handle("/v3/cache", history)
-	mux.Handle("/v3/audit", history)
-	mux.Handle("/v3/repairs", history)
-	mux.Handle("/v3/snapshot", history)
-	mux.Handle("/v3/revisions", history)
-	mux.Handle("/v3/revision-stream", history)
-	mux.Handle("/v3/revision-ws", history)
-	// Do not allow the legacy unguarded history pull to bypass local budgets.
-	mux.Handle("/v3/kline", history)
-	mux.Handle("/", realtime)
-	return mux
-}
+func combineHandlers(realtime,history http.Handler)http.Handler{return httpapi.CombineHandlers(realtime,history)}
