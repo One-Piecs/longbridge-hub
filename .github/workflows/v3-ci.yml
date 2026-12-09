@@ -1,9 +1,9 @@
 name: V3 development CI
 on:
   push:
-    branches: [v3, feat/v3-factor-export, feat/v3-unified-deployment]
+    branches: [v3, feat/v3-factor-export, feat/v3-unified-deployment, fix/v3-production-trade-boundary]
   pull_request:
-    branches: [v3]
+    branches: [v3, feat/v3-unified-deployment]
   workflow_dispatch:
     inputs:
       release_validation:
