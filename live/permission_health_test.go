@@ -24,8 +24,8 @@ func TestPermissionProfileSnapshot(t *testing.T){
 	v:=captureStartupPermissions("ws",func()*quote.UserProfile{calls++;return p},at)
 	if calls!=1||v.State!="profile_reported"||v.Source!="sdk_startup_profile"||v.ObservedAt!=at.Format(time.RFC3339Nano)||v.QuoteLevel!="fixture-level"||*v.SubscribeLimit!=100||*v.HistoryCandlestickLimit!=200||len(v.Packages)!=2||v.Packages[0].Key!="a"||v.Markets[0].Key!="HK"{t.Fatal(v)}
 	if v.MarketDataVerified||v.ProviderRequestPerformed||v.PackageValidityAvailable{t.Fatal("false verification claim")}
-	p.SubscribeLimit=999;p.QuoteLevelDetail.ByPackageKey["a"].Limit=999
-	if *v.SubscribeLimit!=100||v.Packages[0].Limit!=1{t.Fatal("snapshot mutated")}
+	p.SubscribeLimit=999;delete(p.QuoteLevelDetail.ByPackageKey,"a")
+	if *v.SubscribeLimit!=100||v.Packages[0].Key!="a"{t.Fatal("snapshot mutated")}
 	raw,e:=json.Marshal(v);if e!=nil||strings.Contains(string(raw),"987654321"){t.Fatal("member ID exposed")}
 	for _,transport:=range []string{"http","invalid"}{
 		x:=captureStartupPermissions(transport,func()*quote.UserProfile{calls++;return p},at)

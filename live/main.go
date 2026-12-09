@@ -206,7 +206,7 @@ func runContext(parent context.Context) error {
 	if e != nil {
 		return fmt.Errorf("quote context failed")
 	}
-	permissions:=captureStartupPermissions(cfg.QuoteTransport,q.Profile,time.Now())
+	permissions:=newPermissionService(cfg.QuoteTransport,q,time.Now())
 	p := &provider{q}
 	h := hub.New(p, 480, 64)
 	defer h.Close()
@@ -254,7 +254,7 @@ func runContext(parent context.Context) error {
 		}
 		h.Publish(hub.Quote{Symbol: v.Symbol, Last: price(v.LastDone), EventAt: v.Timestamp * 1000, Source: "longbridge", Quality: "unknown", Session: session(v.TradeSession), SourceSequence: v.Sequence})
 	})
-	return serveNetwork(ctx,listener,remote,lan,withPermissionHealth(withMinuteRefreshStatus(withCapabilities(handler, token, pc.enabled, factorsMounted),token,refresh),token,"running",permissions),token)
+	return serveNetwork(ctx,listener,remote,lan,withPermissionService(withMinuteRefreshStatus(withCapabilities(handler, token, pc.enabled, factorsMounted),token,refresh),token,"running",permissions),token)
 }
 
 func serveLocal(ctx context.Context,listener net.Listener,handler http.Handler)error{

@@ -73,7 +73,13 @@ quote profile metadata (quote level, package and market keys, reported
 subscription and history limits). This is a cached observation, not a
 current provider probe or per-symbol access test. In auth_required mode
 or HTTP-only/unknown profile mode, permissions are explicitly unavailable.
-SDK v0.33.0 does not expose package validity dates or descriptive names;
-empty lists and zero limits do not prove absent rights. Member ID and
+Stock SDK v0.33.0 does not expose package validity dates or descriptive names;
+its package/market Limit and Burst fields do not correspond to the upstream
+protobuf and are not returned. Empty lists and zero top-level limits do not
+prove absent rights. Raw-profile refresh is unavailable (HTTP 501) in the
+stock build. The isolated SDK patch candidate, when explicitly built for
+development validation, adds raw profile fields and POST /v3/permissions/refresh
+on the existing WS client, at most one attempt per minute, no retry or new
+connection. GET health never triggers refresh. LAN access is denied. Member ID and
 credentials are never returned. Only the local owner may request this
 view; LAN readers cannot access detailed account permission metadata.
