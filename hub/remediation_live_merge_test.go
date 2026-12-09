@@ -136,3 +136,28 @@ func TestLiveCacheConflictingConfirmedRevisionStopsSeries(t *testing.T) {
 		t.Fatal("subscriber was not told to reconcile after a candle contradiction")
 	}
 }
+
+func TestLiveMinuteProvisionalFrameCannotRewindAccumulatedFields(t *testing.T){
+	for _,session:=range []TradeSessionName{TradeSessionIntraday,TradeSessionPre,TradeSessionPost,TradeSessionOvernight}{
+		row:=intradayRow(1795617120)
+		row.Session=session
+		row.Quality=CandleQualityProvisional
+		row.Volume=100
+		row.Revision=2
+		for _,field:=range []string{"volume","high","low"}{
+			stale:=row
+			switch field{case "volume":stale.Volume=99;case "high":stale.High=10.5;case "low":stale.Low=9.5}
+			bars,result:=mergeLiveCandleFrame([]NormalizedCandlestick{row},stale,Period1m)
+			if result!=candleMergeStale||bars[0].Volume!=100||bars[0].High!=11||bars[0].Low!=9{t.Fatalf("session=%s field=%s result=%v rows=%+v",session,field,result,bars)}
+		}
+		next:=row
+		next.Close=10.5 // legitimate price-only update
+		if got,result:=mergeLiveCandleFrame([]NormalizedCandlestick{row},next,Period1m);result!=candleMergeReplaced||got[0].Close!=10.5{t.Fatal("price-only update suppressed")}
+		next.Volume=90
+		next.Revision++
+		if got,result:=mergeLiveCandleFrame([]NormalizedCandlestick{row},next,Period1m);result!=candleMergeReplaced||got[0].Volume!=90{t.Fatal("explicit revision suppressed")}
+		next.Revision=row.Revision
+		next.Quality=CandleQualityConfirmed
+		if got,result:=mergeLiveCandleFrame([]NormalizedCandlestick{row},next,Period1m);result!=candleMergeReplaced||got[0].Volume!=90{t.Fatal("confirmation suppressed")}
+	}
+}

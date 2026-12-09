@@ -633,9 +633,14 @@ func (s *candleSeriesState) applyTrade(halfDays map[string]struct{}, pushMode st
 			// volume must not be added twice.
 			if pushMode == "realtime" {
 				tail.candle.Ambiguous = true
-				tail.priceTimeKnown = true
-				tail.firstPriceTime = trade.Time
-				tail.lastPriceTime = trade.Time - 1
+				// A volume-only trade says nothing about the ordering of the
+				// seed close. Wait for an eligible price trade before establishing
+				// a price watermark, otherwise a delayed price can be suppressed.
+				if fields&updatePrice!=0{
+					tail.priceTimeKnown = true
+					tail.firstPriceTime = trade.Time
+					tail.lastPriceTime = trade.Time - 1
+				}
 			} else {
 				return s.ambiguousTradeEvent(trade.TradeSession)
 			}

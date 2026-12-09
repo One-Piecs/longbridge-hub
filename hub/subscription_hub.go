@@ -1723,7 +1723,7 @@ func (h *SubscriptionHub) handleCandlestickPush(event NormalizedPushCandlestick)
 	// The live cache is the shared truth for already-subscribed clients: an older
 	// state must not overwrite a newer one just because it arrived later.
 	if existing, ok := h.liveCandles[key]; ok {
-		bars, outcome := mergeCandleSeries(existing.bars, event.Candlestick)
+		bars, outcome := mergeLiveCandleFrame(existing.bars, event.Candlestick, event.Period)
 		existing.bars = bars
 		switch outcome {
 		case candleMergeStale:
@@ -2470,6 +2470,23 @@ const (
 // Revision wins over arrival order, and a confirmed row is never regressed to a
 // provisional one. Two different row bodies claiming the same revision cannot
 // be ordered locally, so they report a conflict instead of picking a winner.
+// A normal forming minute update is cumulative within a revision. A delayed
+// provisional frame must not rewind the shared ring or every client's chart.
+ // An explicit higher revision or confirmed row retains the existing repair
+// semantics. Price-only trades can change Close without changing Volume.
+func mergeLiveCandleFrame(bars []NormalizedCandlestick,incoming NormalizedCandlestick,period PeriodKey)([]NormalizedCandlestick,candleMergeOutcome){
+	if isMinutePeriod(period)&&incoming.Quality==CandleQualityProvisional{
+		if i,ok:=slices.BinarySearchFunc(bars,incoming,compareCandleIdentity);ok{
+			old:=bars[i]
+			if old.Quality==CandleQualityProvisional&&old.Revision==incoming.Revision&&validAuditCandle(old)&&validAuditCandle(incoming)&&
+				(incoming.Volume<old.Volume||incoming.High<old.High||incoming.Low>old.Low){
+				return bars,candleMergeStale
+			}
+		}
+	}
+	return mergeCandleSeries(bars,incoming)
+}
+
 func mergeCandleSeries(bars []NormalizedCandlestick, incoming NormalizedCandlestick) ([]NormalizedCandlestick, candleMergeOutcome) {
 	idx, found := slices.BinarySearchFunc(bars, incoming, compareCandleIdentity)
 	if !found {

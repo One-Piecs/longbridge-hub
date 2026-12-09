@@ -156,3 +156,12 @@ regional HTTP availability must be checked before a production rollout.
 ## OHLCV ingress audit
 
 WS current and historical vendor pages reject invalid OHLCV, unknown sessions, incompatible intraday sessions, null and duplicate identities before cache or aggregation. Daily cumulative quotes reject older event timestamps and same-second volume regressions; initial vendor volume cannot be replaced by a smaller bootstrap quote. Sorting uses time and session identity. No change to volume-unit mapping, trade filters, HTTP selection or official data entitlements.
+
+## Forming frame cumulative ordering
+
+Within the same minute-candle revision, ordinary provisional frames cannot
+rewind the shared ring's cumulative volume or shrink its observed range.
+Confirmed rows and higher explicit revisions retain their existing ordering
+semantics; price-only trades may still change Close. This applies before
+broadcast to subscribers. A volume-only trade after a vendor seed no longer
+establishes a price watermark. No additional vendor requests are introduced.
