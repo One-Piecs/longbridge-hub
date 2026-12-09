@@ -78,9 +78,12 @@ func authRequiredHandler(token string)http.Handler{
 }
 // Installed configuration is parsed as data, never sourced as shell. An
 // explicit client ID in the environment selects manual mode instead.
-func authSettings()(string,string,error){
+func authSettings(path string)(string,string,error){
 	id,dir:=os.Getenv("LB_CLIENT_ID"),os.Getenv("LB_HUB_DATA")
-	if id==""{
+	if path!=""{
+		values,e:=loadManagedConfig(path);if e!=nil{return "","",e}
+		id,dir=values["LB_CLIENT_ID"],values["LB_HUB_DATA"]
+	}else if id==""{
 		base,e:=os.UserConfigDir();if e!=nil{return "","",e}
 		values,e:=loadManagedValues(filepath.Join(base,"longbridge-hub-v3","hub.env"))
 		if e!=nil{return "","",fmt.Errorf("set LB_CLIENT_ID or configure the private installed V3 hub.env")}
@@ -91,8 +94,8 @@ func authSettings()(string,string,error){
 	if !validOAuthClientID(id){return "","",fmt.Errorf("set a registered LB_CLIENT_ID")}
 	dir,e:=liveDataDir(dir);return id,dir,e
 }
-func runAuth(parent context.Context,out io.Writer)error{
-	id,dir,e:=authSettings();if e!=nil{return e}
+func runAuth(parent context.Context,out io.Writer,path string)error{
+	id,dir,e:=authSettings(path);if e!=nil{return e}
 	lock,e:=owner.Acquire(dir);if e!=nil{return fmt.Errorf("stop V3 and all other account owners before auth: %w",e)}
 	defer lock.Release()
 	ln,e:=net.Listen("tcp4","127.0.0.1:44131");if e!=nil{return fmt.Errorf("stop V3 before auth: cannot reserve loopback port")}

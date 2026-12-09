@@ -59,9 +59,10 @@ func validateManagedValues(values map[string]string)(map[string]string,error){
 	if !filepath.IsAbs(values["LB_HUB_DATA"]) {
 		return nil, fmt.Errorf("managed data path must be absolute")
 	}
-	if len(values["LB_HUB_TOKEN"]) < 16 || values["LB_CLIENT_ID"] == "" {
-		return nil, fmt.Errorf("require managed token and client ID")
+	if len(values["LB_HUB_TOKEN"]) < 16 {
+		return nil, fmt.Errorf("require managed token of at least 16 characters")
 	}
+	if id:=values["LB_CLIENT_ID"];id!=""&&!validOAuthClientID(id){return nil,fmt.Errorf("invalid managed client ID")}
 	if _, err := readQuotePolicy(func(k string) string { return values[k] }); err != nil {
 		return nil, err
 	}

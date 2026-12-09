@@ -27,13 +27,15 @@ type doctorReport struct {
 	ExpectedSchema  int    `json:"expected_schema"`
 	MinuteRefreshConfigured bool `json:"minute_refresh_configured"`
 	ProviderChecked bool   `json:"provider_checked"`
+	ClientIDConfigured bool `json:"client_id_configured"`
 }
 
 func doctor(getenv func(string) string, out io.Writer) error {
 	token, id := getenv("LB_HUB_TOKEN"), getenv("LB_CLIENT_ID")
-	if len(token) < 16 || strings.TrimSpace(id) == "" {
-		return fmt.Errorf("require LB_HUB_TOKEN of at least 16 characters and LB_CLIENT_ID")
+	if len(token) < 16 {
+		return fmt.Errorf("require LB_HUB_TOKEN of at least 16 characters")
 	}
+	if id!=""&&!validOAuthClientID(id){return fmt.Errorf("invalid LB_CLIENT_ID")}
 	if _, err := readQuotePolicy(getenv); err != nil {
 		return err
 	}
@@ -43,7 +45,7 @@ func doctor(getenv func(string) string, out io.Writer) error {
 	}
 	mc,err:=readMinuteRefresh(getenv,pc)
 	if err!=nil{return err}
-	r := doctorReport{MinuteRefreshConfigured:len(mc.Targets)>0,Mode: "offline_preflight", Persistence: pc.enabled, Database: "disabled", ExpectedSchema: doctorSchemaVersion}
+	r := doctorReport{ClientIDConfigured:id!="",MinuteRefreshConfigured:len(mc.Targets)>0,Mode: "offline_preflight", Persistence: pc.enabled, Database: "disabled", ExpectedSchema: doctorSchemaVersion}
 	if pc.enabled {
 		dir := getenv("LB_HUB_DATA")
 		if dir == "" {

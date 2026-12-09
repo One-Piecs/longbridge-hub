@@ -14,7 +14,7 @@ systemctl --user start longbridge-hub-v3.service
 The auth command reads LB_CLIENT_ID/LB_HUB_DATA from the environment for a
 manual instance; otherwise it reads the standard private installed config
 as data, not shell. It verifies that the SDK's cache exists and is unexpired,
-not provider entitlements. Client registration remains manual. SDK cache is
+not provider entitlements. Client registration remains manual. Cross-platform managed configuration can use `auth --env-file ABS_PATH`, `serve --env-file ABS_PATH` and `doctor --env-file ABS_PATH` (absolute LB_HUB_DATA required in those files). The explicit file never inherits a different client ID or data directory from the environment. The original serve-config / doctor-config commands remain compatible; empty client ID now passes configuration preflight, with doctor reporting client_id_configured=false. SDK cache is
 shared by client ID under ~/.longbridge/openapi/tokens; use a dedicated V3
 client ID, do not authorize concurrently with V2 or another owner.
 The SDK's callback port is 60355. Interactive URL is printed only by auth

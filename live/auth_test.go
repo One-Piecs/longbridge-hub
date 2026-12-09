@@ -74,3 +74,23 @@ func TestLiveMissingAuthStartsWithoutDatabase(t *testing.T){
 	cancel()
 	select{case e:=<-done:if e!=nil{t.Fatal(e)};case <-time.After(6*time.Second):t.Fatal("shutdown blocked")}
 }
+
+func TestExplicitAuthConfigDoesNotInheritEnvironment(t *testing.T){
+	t.Setenv("LB_CLIENT_ID","inherited-client")
+	t.Setenv("LB_HUB_DATA",filepath.Join(t.TempDir(),"inherited"))
+	dir:=filepath.Join(t.TempDir(),"managed")
+	path:=filepath.Join(t.TempDir(),"hub.env")
+	write:=func(id string){
+		t.Helper()
+		if e:=os.WriteFile(path,[]byte("LB_CLIENT_ID="+id+"\nLB_HUB_TOKEN=synthetic-token-123\nLB_HUB_DATA="+dir+"\n"),0600);e!=nil{t.Fatal(e)}
+	}
+	write("managed-client")
+	id,got,e:=authSettings(path)
+	if e!=nil||id!="managed-client"||got!=dir{t.Fatal(id,got,e)}
+	write("")
+	if _,_,e=authSettings(path);e==nil{t.Fatal("inherited client used")}
+	if _,e=loadManagedConfig(path);e!=nil{t.Fatal("managed degraded configuration rejected",e)}
+	w:=httptest.NewRecorder()
+	if e=runManaged(path,true,w);e!=nil||!strings.Contains(w.Body.String(),`"client_id_configured":false`){t.Fatal(e,w.Body.String())}
+	if _,e=os.Stat(dir);!os.IsNotExist(e){t.Fatal("doctor created data",e)}
+}

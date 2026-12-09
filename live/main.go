@@ -92,9 +92,14 @@ func (p *provider) History(c context.Context, q hub.Query) (hub.Series, error) {
 	return r, nil
 }
 func main() {
-	if len(os.Args)==2&&os.Args[1]=="auth"{
+	if len(os.Args)>=2&&os.Args[1]=="auth"{
+		path:=""
+		if len(os.Args)==4&&os.Args[2]=="--env-file"{path=os.Args[3];if !filepath.IsAbs(path){log.Fatal("auth requires an absolute env-file path")}}else if len(os.Args)!=2{log.Fatal("usage: longbridge-hub-v3 auth [--env-file ABS_PATH]")}
 		ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM);defer stop()
-		if err:=runAuth(ctx,os.Stdout);err!=nil{log.Fatal(err)};return
+		if err:=runAuth(ctx,os.Stdout,path);err!=nil{log.Fatal(err)};return
+	}
+	if len(os.Args)==4&&os.Args[2]=="--env-file"&&(os.Args[1]=="serve"||os.Args[1]=="doctor"){
+		if err:=runManaged(os.Args[3],os.Args[1]=="doctor",os.Stdout);err!=nil{log.Fatal(err)};return
 	}
 	if len(os.Args)==2&&os.Args[1]=="version"{if err:=writeVersion(os.Stdout);err!=nil{log.Fatal(err)};return}
 	if len(os.Args)==2&&os.Args[1]=="serve"{if err:=run();err!=nil{log.Fatal(err)};return}
