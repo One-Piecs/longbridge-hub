@@ -122,6 +122,9 @@ type candleSubEntry struct {
 	graceGeneration   uint64
 	bootstrap         *candleBootstrap
 	ambiguousNotified bool
+	lastAudit time.Time
+	lastActivity time.Time
+	auditMismatch bool
 }
 
 type candleBootstrap struct {
@@ -158,6 +161,10 @@ type SubscriptionStats struct {
 	// revision. That is not resolvable locally, so the series is marked
 	// uncertain and the event is dropped instead of picking a winner.
 	CandleMergeConflictCount int64 `json:"candleMergeConflictCount,omitzero"`
+	CandleAuditAttempts int64 `json:"candleAuditAttempts,omitzero"`
+	CandleAuditFailures int64 `json:"candleAuditFailures,omitzero"`
+	CandleAuditMismatches int64 `json:"candleAuditMismatches,omitzero"`
+	CandleAuditDirtySeries int `json:"candleAuditDirtySeries,omitzero"`
 }
 
 // SubscriptionHub multiplexes upstream WebSocket subscriptions with refcounting,
@@ -220,6 +227,8 @@ type SubscriptionHub struct {
 	// a closed hub.
 	epochRecovery   atomic.Bool
 	epochRecoveryWG sync.WaitGroup
+	candleAuditWG sync.WaitGroup
+	candleAuditAttempts, candleAuditFailures, candleAuditMismatches int64
 }
 
 type SubscriptionHubOptions struct {
@@ -278,6 +287,9 @@ func NewSubscriptionHub(opts SubscriptionHubOptions) *SubscriptionHub {
 		OnRecoveryState: h.handleRecoveryStateChange,
 	})
 	go h.runQuoteRefresh()
+	if h.unifiedUSSessions {
+		h.candleAuditWG.Go(h.runCandleAudit)
+	}
 	return h
 }
 
@@ -1104,7 +1116,7 @@ func (h *SubscriptionHub) GetLiveCandlesticks(symbol string, period PeriodKey, c
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	entry, ok := h.candleSubs[key]
-	if !ok || entry.bootstrap != nil {
+	if !ok || entry.bootstrap != nil || entry.auditMismatch {
 		return nil, false
 	}
 	cached, ok := h.liveCandles[key]
@@ -1126,6 +1138,10 @@ func (h *SubscriptionHub) GetLiveCandlesticks(symbol string, period PeriodKey, c
 func (h *SubscriptionHub) Stats() SubscriptionStats {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	dirty := 0
+	for _, sub := range h.candleSubs {
+		if sub.auditMismatch { dirty++ }
+	}
 	return SubscriptionStats{
 		ConnectedClients:         len(h.clients),
 		UniqueSymbols:            len(h.activeUniqueSymbolsLocked()),
@@ -1138,6 +1154,10 @@ func (h *SubscriptionHub) Stats() SubscriptionStats {
 		TransportEpochGapCount:   h.epochGapCount,
 		StaleCandleMergeCount:    h.staleCandleMerges,
 		CandleMergeConflictCount: h.candleMergeConflicts,
+		CandleAuditAttempts: h.candleAuditAttempts,
+		CandleAuditFailures: h.candleAuditFailures,
+		CandleAuditMismatches: h.candleAuditMismatches,
+		CandleAuditDirtySeries: dirty,
 	}
 }
 
@@ -1172,6 +1192,7 @@ func (h *SubscriptionHub) Close() {
 	clear(h.clients)
 	h.mu.Unlock()
 
+	h.candleAuditWG.Wait()
 	for _, client := range clients {
 		_ = client.WS.Close(1001, "Server shutting down")
 	}
@@ -1629,6 +1650,9 @@ func (h *SubscriptionHub) handleCandlestickPush(event NormalizedPushCandlestick)
 	key := event.Symbol + ":" + string(event.Period)
 
 	h.mu.Lock()
+	if sub := h.candleSubs[key]; sub != nil {
+		sub.lastActivity = h.now()
+	}
 	if event.Candlestick.Ambiguous && event.Gap != nil {
 		// A gap-bearing ambiguous event is an invalidation: the series crossed an
 		// interval it cannot verify, so every subscriber must resync.
@@ -1691,7 +1715,7 @@ func (h *SubscriptionHub) handleCandlestickPush(event NormalizedPushCandlestick)
 		return
 	}
 	class := outboundProvisional
-	if event.IsConfirmed || event.Gap != nil {
+	if event.IsConfirmed || event.Candlestick.Revision > 0 || event.Gap != nil {
 		// A confirmed bar, a revision or a gap boundary replaces provisional
 		// state, so the client cannot rebuild it from later ticks.
 		class = outboundReliable
@@ -2034,6 +2058,8 @@ func (h *SubscriptionHub) handleTransportEpochChange(epoch int64) {
 		sub.lastSession, sub.lastSessionTime, sub.lastTransitionTime = "", 0, 0
 	}
 	for _, sub := range h.candleSubs {
+		sub.lastAudit = time.Time{}
+		sub.auditMismatch = false
 		if sub.bootstrap != nil {
 			sub.bootstrap.uncertain = true
 			sub.bootstrap.pending = nil

@@ -78,6 +78,9 @@ func (h *SubscriptionHub) handleCandlePricePreview(p CandlePricePreview) {
 	}
 	key := p.Symbol + ":" + string(p.Period)
 	h.mu.Lock()
+	if sub := h.candleSubs[key]; sub != nil {
+		sub.lastActivity = h.now()
+	}
 	targets := h.matchingClientsLocked(func(c *ClientSession) bool {
 		requested, ok := c.candleKeys[key]
 		return c.Reliable && ok && c.candlePending[key] == nil && candleSessionMatches(requested, p.Session)

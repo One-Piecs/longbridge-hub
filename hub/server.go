@@ -640,7 +640,7 @@ func (s *HubServer) handleStreamUpgrade(w http.ResponseWriter, r *http.Request) 
 		// subscription traffic can enqueue behind it and it receives sequence 1.
 		var features []string
 		if s.gateway.Subscriptions.unifiedUSSessions {
-			features = append(features, "candle_price_preview")
+			features = append(features, "candle_price_preview", "candle_reconcile_hint")
 		}
 		if err := reliableSocket.SendCapabilities(session.ID, s.gateway.Subscriptions.MaxSubscriptions(), recoveryState, upstreamEpoch, features...); err != nil {
 			_ = wsConn.Close(1011, "capabilities unavailable")

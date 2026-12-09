@@ -43,3 +43,19 @@ clients receive only Intraday previews. Clients must reject old observations,
 keep previews out of alerts/strategies/history, and reconcile from the normal
 candle stream or fresh K-line endpoint. Maintenance, unknown coverage, stale
 quotes and inherited packet prices cannot produce previews.
+
+## Hub closed-bar audit (unified US series)
+
+One worker checks eligible shared US intraday series at low priority, at most
+one request per five seconds (per-series active cadence one minute, idle five
+minutes, best effort). It compares the recent 20 vendor rows that were closed
+before request start, including a missing trailing bar, against the retained
+live ring. Differences mark the ring ineligible for cache-first reads and emit
+`candle_reconcile_needed` on reliable connections. The frame is a repair hint,
+not a gap/reconnect command or a confirmed candle. from/to are inclusive Unix
+seconds. Clients still apply a fresh snapshot with their own push watermark.
+Audit results do not rebase the live trade aggregator or assert complete tape
+coverage. A rolling clean audit cannot clear a previously found older gap;
+a new seed or transport epoch is required. Health exposes audit attempts,
+failures, mismatches, and dirty series. This first stage intentionally keeps
+client periodic recovery as a safety net.
