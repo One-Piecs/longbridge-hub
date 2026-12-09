@@ -16,7 +16,7 @@ import (
 	"github.com/One-Piecs/longbridge-hub/v3/storage"
 )
 
-const MaxBatchTrades = 1024
+const MaxBatchTrades = hub.MaxBatchTrades
 const batchDigestLimit = 4096
 
 var ErrBatchOrder = errors.New("unverified trade batch order")
@@ -24,19 +24,8 @@ var ErrTradeEligibility = errors.New("trade eligibility not established")
 
 // Candidate wire identity, not an exchange execution ID. This experiment
 // requires externally established batch identity/order before live admission.
-type BatchTrade struct {
-	EventAt            int64
-	Price              string
-	Size               int64
-	TradeType, Session string
-	Direction          int32
-}
-type TradeBatch struct {
-	Symbol     string
-	Sequence   int64
-	ReceivedAt int64
-	Trades     []BatchTrade
-}
+type BatchTrade = hub.BatchTrade
+type TradeBatch = hub.TradeBatch
 type BatchHandoff struct {
 	mu                             sync.Mutex
 	h                              *Handoff
