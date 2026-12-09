@@ -46,15 +46,15 @@ app="$HOME/.local/lib/longbridge-hub-v3"
 data="$HOME/.longbridge-hub-v3"
 active="$app/longbridge-hub-v3"
 cmp "$active" "$tmp/old"
-deny env MOCK_STATE=active bash "$deploy" --upgrade --binary "$tmp/new" --sha256 "$new"
+deny env MOCK_STATE=active bash "$deploy" --upgrade --binary "$tmp/new" --sha256 "$new" --offline
 cmp "$active" "$tmp/old"
-bash "$deploy" --upgrade --binary "$tmp/new" --sha256 "$new"
+bash "$deploy" --upgrade --binary "$tmp/new" --sha256 "$new" --offline
 cmp "$active" "$tmp/new"
-bash "$deploy" --rollback --sha256 "$old"
+bash "$deploy" --rollback --sha256 "$old" --offline
 cmp "$active" "$tmp/old"
 # Existing DB requires explicit permission even before staging.
 touch "$data/market.db"
-deny bash "$deploy" --upgrade --binary "$tmp/new" --sha256 "$new"
+deny bash "$deploy" --upgrade --binary "$tmp/new" --sha256 "$new" --offline
 rm "$data/market.db"
 printf 'data sentinel\n' > "$data/keep"
 bash "$deploy" --uninstall --offline

@@ -3,14 +3,20 @@
 set -euo pipefail
 umask 077
 fail() { printf 'V3 switch: %s\n' "$*" >&2; exit 1; }
-[[ $# == 2 || $# == 4 ]] || fail 'usage: bash deploy/v3/linux/switch-binary.sh --sha256 DIGEST [--backup NEW_ABSOLUTE_DIR]'
+[[ $# -ge 2 ]] || fail 'usage: switch-binary.sh --sha256 DIGEST [--backup NEW_ABSOLUTE_DIR] [--expect-market HASH|absent]'
 [[ $1 == --sha256 && $2 =~ ^[0-9a-f]{64}$ ]] || fail 'trusted SHA-256 required'
 digest=$2
-backup=
-if [[ $# == 4 ]]; then
-  [[ $3 == --backup && $4 == /* ]] || fail 'absolute new backup directory required'
-  backup=$4
-fi
+backup=; expected=
+shift 2
+while (( $# )); do
+  [[ $# -ge 2 ]] || fail 'missing switch argument'
+  case "$1" in
+    --backup) [[ -z "$backup" && $2 == /* ]] || fail 'absolute new backup directory required'; backup=$2;;
+    --expect-market) [[ -z "$expected" && ( $2 == absent || $2 =~ ^[0-9a-f]{64}$ ) ]] || fail 'invalid expected market hash'; expected=$2;;
+    *) fail 'unexpected switch argument';;
+  esac
+  shift 2
+done
 [[ $(uname -s) == Linux && $(id -u) != 0 ]] || fail 'non-root Linux only'
 [[ ${HOME:-} == /* && "$HOME" != / ]] || fail 'absolute non-root HOME required'
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -86,6 +92,7 @@ flock -n 9 || fail 'V3 owner lock held'
 stopped || fail 'service state changed'
 no_sidecars || fail 'database sidecars appeared'
 no_factors || fail 'factor registry appeared; switch refused'
+[[ -z "$expected" || "$expected" == "${dbhash:-absent}" ]] || fail 'market database differs from transaction snapshot'
 if [[ -n "$dbhash" ]]; then
   private_file "$db" 600 && [[ $(hash "$db") == "$dbhash" ]] || fail 'database changed since backup'
   python3 - "$db" "$backup" <<'PY'
@@ -120,6 +127,19 @@ else
   rm -- "$saved"
 fi
 # Same-directory rename is atomic; the old candidate is preserved.
+python3 - "$tmp" "$app" <<'PY'
+import os,sys
+with open(sys.argv[1],"rb") as f: os.fsync(f.fileno())
+fd=os.open(sys.argv[2],os.O_RDONLY|os.O_DIRECTORY)
+try: os.fsync(fd)
+finally: os.close(fd)
+PY
 mv -T -- "$tmp" "$active"
+python3 - "$app" <<'PY'
+import os,sys
+fd=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY)
+try: os.fsync(fd)
+finally: os.close(fd)
+PY
 printf 'Offline binary switch complete. Previous SHA-256: %s\n' "$old"
 printf '%s\n' 'No service started; verify config, owner, and readiness before explicit start. Same-schema rollback uses the same command and a fresh backup.'

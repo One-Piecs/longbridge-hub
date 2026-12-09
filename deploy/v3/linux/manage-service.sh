@@ -3,9 +3,13 @@
 set -euo pipefail
 umask 077
 fail(){ echo "V3 service: $*" >&2; exit 1; }
-[[ $# == 1 ]] || fail 'start|stop|restart|enable|disable|auth|uninstall'
-op=$1
-case "$op" in start|stop|restart|enable|disable|auth|uninstall) ;; *) fail 'invalid operation';; esac
+[[ $# -ge 1 ]] || fail 'service operation required'
+op=$1; shift
+case "$op" in
+  switch) [[ $# == 3 && $1 =~ ^[0-9a-f]{64}$ && $3 =~ ^[01]$ ]] || fail 'invalid switch arguments';;
+  start|stop|restart|enable|disable|auth|uninstall|recover-upgrade) [[ $# == 0 ]] || fail 'unexpected arguments';;
+  *) fail 'invalid operation';;
+esac
 [[ $(uname -s) == Linux && $(id -u) != 0 && ${HOME:-} == /* && "$HOME" != / ]] || fail 'non-root Linux required'
 [[ ${XDG_CONFIG_HOME:-"$HOME/.config"} == "$HOME/.config" ]] || fail 'standard config location required'
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -41,6 +45,10 @@ if [[ -e "$guard" || -L "$guard" ]]; then
 fi
 exec 8>>"$guard"
 flock -n 8 || fail 'another service operation is active'
+journal="$app/upgrade.pending"
+if [[ -e "$journal" || -L "$journal" ]]; then
+  [[ "$op" == recover-upgrade || "$op" == stop ]] || fail 'pending upgrade; use --recover-upgrade'
+fi
 ctl daemon-reload || fail 'user service manager unavailable'
 fragment=$(ctl show "$name" --property=FragmentPath --value) || fail 'cannot inspect effective unit'
 [[ "$fragment" == "$unit" ]] || fail 'unexpected effective unit path'
@@ -102,7 +110,10 @@ start_service(){
   stop_service || fail 'readiness failed and stop not confirmed'
   fail 'authenticated readiness failed; service left stopped'
 }
+source "$here/managed-upgrade.sh"
 case "$op" in
+  switch) managed_switch "$@";;
+  recover-upgrade) recover_upgrade;;
   start) start_service;;
   stop) stop_service || fail 'stop not confirmed';;
   restart)

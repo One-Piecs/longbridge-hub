@@ -14,5 +14,7 @@ Both histories are retained. No release, provider request, or default-route chan
   acceptance, actual factor authority, and continuous bar acquisition remain
   release blockers. Do not deploy this candidate to production or treat the old
   market-only backup as a complete recovery point.
+- Managed Linux upgrade is restricted to market-only exact V6; paired offline
+  backup exists but factor-aware activation and automatic data restore remain blocked.
 - Both existing development CI workflows include this branch; native macOS is
   still reserved for release validation. OpenBar wire repinning is a separate gate.

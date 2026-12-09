@@ -18,7 +18,13 @@ case "$*" in
   '--user show longbridge-hub-v3.service --property=DropInPaths --value') [[ ${MOCK_INSPECT_FAIL:-0} == 0 ]];;
   '--user show longbridge-hub.service --property=ActiveState --value') echo "${MOCK_V2_STATE:-inactive}";;
   '--user show longbridge-hub-v3.service --property=ActiveState --value') cat "$HOME/state";;
-  '--user start longbridge-hub-v3.service') echo active > "$HOME/state"; [[ ${MOCK_START_FAIL:-0} == 0 ]];;
+  '--user start longbridge-hub-v3.service')
+    echo active > "$HOME/state"
+    [[ ${MOCK_START_FAIL:-0} == 0 ]] || exit 1
+    if [[ -n ${MOCK_FAIL_DIGEST:-} ]]; then
+      h=$(sha256sum < "$HOME/.local/lib/longbridge-hub-v3/longbridge-hub-v3")
+      [[ ${h%% *} != "$MOCK_FAIL_DIGEST" ]] || exit 1
+    fi;;
   '--user stop longbridge-hub-v3.service') echo inactive > "$HOME/state";;
   '--user enable longbridge-hub-v3.service'|'--user add-wants default.target longbridge-hub-v3.service') touch "$HOME/enabled";;
   '--user disable longbridge-hub-v3.service') rm -f "$HOME/enabled";;
@@ -29,6 +35,7 @@ cat > "$tmp/candidate" <<EOF
 #!/bin/bash
 case "\$1" in
 version) echo '{"module":"github.com/One-Piecs/longbridge-hub/v3/live","goos":"linux","goarch":"$arch","cgo":"0","schema":6}';;
+schema-version) echo 6;;
 doctor|auth)
   [[ "\$2" == --env-file && "\$3" == "\$HOME/.config/longbridge-hub-v3/hub.env" ]] || exit 1
   echo "\$1" >> "\$HOME/bin.log"
@@ -91,6 +98,39 @@ try:
     assert state.read_text().strip()=="inactive"
     call("--start");call("--restart")
     assert state.read_text().strip()=="active"
+    import hashlib
+    app=home/".local/lib/longbridge-hub-v3"
+    active=app/"longbridge-hub-v3"
+    journal=app/"upgrade.pending"
+    old=sys.argv[3]
+    candidate=pathlib.Path(sys.argv[2])
+    new=candidate.with_name("new")
+    new.write_bytes(candidate.read_bytes()+b"\n# new\n")
+    digest=hashlib.sha256(new.read_bytes()).hexdigest()
+    call("--upgrade","--binary",str(new),"--sha256","0"*64,ok=False)
+    assert active.read_bytes()==candidate.read_bytes() and state.read_text().strip()=="active"
+    call("--upgrade","--binary",str(new),"--sha256",digest,ok=False,env={"MOCK_FAIL_DIGEST":digest})
+    assert active.read_bytes()==candidate.read_bytes() and state.read_text().strip()=="active" and not journal.exists()
+    call("--upgrade","--binary",str(new),"--sha256",digest)
+    assert active.read_bytes()==new.read_bytes() and state.read_text().strip()=="active" and not journal.exists()
+    call("--rollback","--sha256",old)
+    assert active.read_bytes()==candidate.read_bytes()
+    # Simulate interrupted transaction after binary switch. Recovery must
+    # retain the previous service state and refuse other wrapper operations.
+    call("--stop")
+    call("--upgrade","--binary",str(new),"--sha256",digest)
+    assert state.read_text().strip()=="inactive"
+    journal.write_text(f"{old} {digest} inactive 0 absent\n"); journal.chmod(0o600)
+    call("--start",ok=False)
+    call("--recover-upgrade")
+    assert active.read_bytes()==candidate.read_bytes() and not journal.exists()
+    assert state.read_text().strip()=="inactive"
+    call("--start")
+    factor=home/".longbridge-hub-v3/factors.db"
+    factor.touch()
+    call("--upgrade","--binary",str(new),"--sha256",digest,ok=False)
+    assert active.read_bytes()==candidate.read_bytes() and state.read_text().strip()=="active"
+    factor.unlink()
     call("--disable");assert not (home/"enabled").exists()
     call("--enable")
     data=home/".longbridge-hub-v3"

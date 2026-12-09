@@ -1,3 +1,29 @@
+# Managed same-schema upgrade and recovery
+
+```sh
+bash deploy/linux/deploy.sh --upgrade --binary FILE --sha256 TRUSTED_DIGEST --permit-backup
+bash deploy/linux/deploy.sh --rollback --sha256 TRUSTED_PREVIOUS_DIGEST --permit-backup
+bash deploy/linux/deploy.sh --recover-upgrade
+```
+
+Only trusted, operator-selected V6 artifacts are supported. Candidate verification
+and staging precede service stop. An active healthy service is restarted and
+checked at its prior authentication level; an inactive/failed unit stays stopped.
+Backup permission is mandatory if market.db exists. The previous binary and
+backup are retained. A failed activation attempts binary rollback only if the
+quiescent market bytes still match the pre-switch snapshot; any changed or new
+database, sidecars, or factor registry blocks automatic rollback. No database
+is overwritten or restored in place. A durable private upgrade.pending journal
+blocks subsequent managed operations except stop and explicit recovery; recovery
+returns to the previous binary/state, not the interrupted target. Raw systemctl
+and internal offline scripts bypass this wrapper; do not invoke them concurrently
+or reboot during an unresolved transaction. Inspect the journal and stop the unit
+before operator intervention. No release discovery/download, signature verification,
+cross-schema or factor-aware switch. --offline retains the previous stopped-only
+mode. Service liveness is not proof of market readiness.
+
+---
+
 # Unified service management
 
 The unified installer now starts the V3 user service after a successful install.
@@ -33,8 +59,7 @@ requests stop and checks inactive/failed state. A manager failure may leave
 installed files or an uncertain service state; no data deletion. Uninstall
 stops/disables and retires the V3 unit, preserving data, config, binary.
 For previously stopped offline maintenance, `--uninstall --offline` preserves
-the old behavior. Upgrade/rollback remain offline exact-schema until the next
-batch. Low-level install.sh remains file-only.
+the old behavior. Managed upgrade/rollback now preserve the prior service state. Low-level install.sh remains file-only.
 
 ---
 
@@ -85,7 +110,7 @@ Use the new V3-only compatibility entry from the unified checkout:
 bash deploy/linux/deploy.sh --version v3 --binary /path/to/candidate --sha256 TRUSTED_DIGEST
 # Or explicitly build from source:
 bash deploy/linux/deploy.sh --version v3 --from-source
-# Offline same-schema upgrade, with permission to retain a market backup:
+# Managed same-schema upgrade, with permission to retain a market backup:
 bash deploy/linux/deploy.sh --upgrade --binary /path/to/candidate --sha256 TRUSTED_DIGEST --permit-backup
 bash deploy/linux/deploy.sh --rollback --sha256 TRUSTED_PREVIOUS_DIGEST --permit-backup
 bash deploy/linux/deploy.sh --status
@@ -98,7 +123,7 @@ V3 live module, Linux architecture, CGO and schema. It is not signature verifica
 Candidates must be trusted and built with the new version command. Old builds may
 use the original source/Go staging path. Upgrade stages and switches using existing
 checks, automatically chooses a private local backup destination when explicitly
-permitted. All switches remain offline and exact-schema V6, without factor
+permitted. All binary switches occur stopped and exact-schema V6, without factor
 registries or sidecars. See unified service management above; uninstall retires the
 unit and preserves data/config/binary. This is not a production release. The older
 maintenance scripts below remain supported internal tools.
