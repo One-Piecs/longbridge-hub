@@ -59,3 +59,72 @@ func TestDesktopCandleStreamRejectsUnsupportedScopeBeforeProviderWork(t *testing
 		t.Fatal(err)
 	}
 }
+
+func TestDesktopCandleImmediateOverlapAndRepair(t *testing.T) {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 12, 9, 10, 1, 0, 0, loc)
+	now := start.Add(20 * time.Second)
+	q := Query{Symbol: "AAPL.US", Period: "1m", Session: "regular", Adjustment: "none", Count: 10}
+	m := DesktopCandleMetadata{Board: "USMain", From: "2026-12-08", To: "2026-12-10", TradeDays: []string{"2026-12-09"}, FetchedAt: start.Add(-time.Minute)}
+	s, err := newDesktopCandleState(q, m, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.boundary = start.UnixMilli()
+	seed := Series{Symbol: q.Symbol, Period: q.Period, Session: q.Session, Adjustment: q.Adjustment, Source: "longbridge", Bars: []Bar{{OpenAt: s.boundary, Open: "100", High: "100", Low: "100", Close: "100", Volume: 50}}}
+	if err := s.seed(seed); err != nil {
+		t.Fatal(err)
+	}
+	batch := TradeBatch{Symbol: q.Symbol, Sequence: 1, ReceivedAt: now.UnixMilli(), Trades: []BatchTrade{
+		{EventAt: start.Add(10 * time.Second).UnixMilli(), Price: "101", Size: 10, Session: "regular"},
+	}}
+	if !hasCurrentRegularTrade(batch) {
+		t.Fatal("current trade did not open bootstrap")
+	}
+	events, err := s.apply(batch, now)
+	if err != nil || len(events) != 1 || events[0].Bar.Close != "101" || !events[0].Ambiguous || events[0].LocalClosed {
+		t.Fatal(events, err)
+	}
+	if due := s.dueRepairs(start.Add(64 * time.Second)); len(due) != 0 {
+		t.Fatal("premature repair", due)
+	}
+	now = start.Add(65 * time.Second)
+	due := s.dueRepairs(now)
+	if len(due) != 1 || due[0] != s.boundary {
+		t.Fatal(due)
+	}
+	seed.Bars[0].High, seed.Bars[0].Close, seed.Bars[0].Volume = "102", "102", 55
+	fixed, err := s.repair(due, seed, nil, now)
+	if err != nil || len(fixed) != 1 || fixed[0].Quality != "provider_corrected" || fixed[0].Bar.Volume != 55 || fixed[0].Bar.Confirmed != nil {
+		t.Fatal(fixed, err)
+	}
+	events, err = s.apply(batch, now)
+	if err != nil || len(events) != 0 {
+		t.Fatal("late trade overwrote corrected bar", events, err)
+	}
+}
+
+func TestDesktopCandleRepairRetriesAreBounded(t *testing.T) {
+	open := time.Date(2026, 12, 9, 15, 1, 0, 0, time.UTC)
+	s := &desktopCandleState{pending: make(map[int64]candleRepair), repaired: make(map[int64]bool)}
+	s.scheduleRepair(open.UnixMilli())
+	now := open.Add(candleRepairWait)
+	for i := 0; i < candleMaxRetries; i++ {
+		due := s.dueRepairs(now)
+		if len(due) != 1 {
+			t.Fatal("missing retry", i, due)
+		}
+		_, err := s.repair(due, Series{}, ErrCapacity, now)
+		if i == candleMaxRetries-1 {
+			if !errors.Is(err, ErrTradeInterrupted) {
+				t.Fatal("retry budget not exhausted", err)
+			}
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(candleRetryWait)
+	}
+}

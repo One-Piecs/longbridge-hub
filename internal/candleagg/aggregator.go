@@ -36,6 +36,13 @@ func (a *Aggregator) CalendarSkipReason(market MarketCode, session TradeSessionN
 	return a.core.CalendarSkipReason(market, session, eventTime, now)
 }
 
+// Bucket uses the installed half-day calendar when checking a session label.
+func (a *Aggregator) Bucket(market MarketCode, board string, session TradeSessionName, period PeriodKey, unixSec int64) (int64, bool) {
+	a.core.mu.Lock()
+	defer a.core.mu.Unlock()
+	return CandlestickTime(market, board, session, a.core.halfDays[market], period, unixSec)
+}
+
 func (a *Aggregator) OnTrades(symbol string, market MarketCode, trades []NormalizedTrade) []NormalizedPushCandlestick {
 	return a.core.onTrades(symbol, market, trades)
 }

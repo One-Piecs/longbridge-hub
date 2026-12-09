@@ -79,55 +79,139 @@ func (s *QuoteService) DesktopCandleStream(ctx context.Context, q Query, consume
 	if err != nil {
 		return err
 	}
+	// The display consumer owns its snapshot copy, never our seed rows.
+	initial := seed
+	initial.Bars = append([]Bar(nil), seed.Bars...)
+	seedAt := time.Now()
 	if err = consume(DesktopCandleEvent{Kind: "snapshot", Series: &seed, Source: seed.Source, Quality: "provider_history"}); err != nil {
 		return err
 	}
-	return s.DesktopTrades(call, q.Symbol, func(batch TradeBatch) error {
-		now := time.Now()
-		if state.boundary == 0 {
-			// No sequence identifies which live trades are already included
-			// in a historical snapshot. Start at a disjoint full minute.
-			state.boundary = time.UnixMilli(batch.ReceivedAt).Truncate(time.Minute).Add(time.Minute).UnixMilli()
-			if err := consume(DesktopCandleEvent{Kind: "bootstrap", Source: "longbridge", Quality: "overlap_unverified", BoundaryMS: state.boundary}); err != nil {
-				return err
+	// Keep the provider callback bounded; a single owner serializes updates,
+	// idle finalization and repair. Always join the stream on return.
+	life, stop := context.WithCancel(call)
+	batches := make(chan TradeBatch, 32)
+	done := make(chan struct{})
+	var streamErr error
+	go func() {
+		defer close(done)
+		streamErr = s.DesktopTrades(life, q.Symbol, func(batch TradeBatch) error {
+			select {
+			case <-life.Done():
+				return life.Err()
+			case batches <- batch:
+				return nil
+			default:
+				return ErrTradeInterrupted
 			}
-		}
-		if batch.ReceivedAt < state.boundary {
-			return nil
-		}
-		if !state.seeded {
-			// Pull again once the boundary is reached. Replace history,
-			// exclude the live range, then merge only post-boundary trades.
-			// This is a bounded repair attempt, not proof of coverage.
-			repaired, err := s.DesktopHistory(call, q, 0)
-			if err != nil {
-				return err
-			}
-			repaired.Bars = append([]Bar(nil), repaired.Bars...)
-			for len(repaired.Bars) > 0 && repaired.Bars[len(repaired.Bars)-1].OpenAt >= state.boundary {
-				repaired.Bars = repaired.Bars[:len(repaired.Bars)-1]
-			}
-			if err := state.seed(repaired); err != nil {
-				return err
-			}
-			if err := consume(DesktopCandleEvent{Kind: "snapshot", Series: &repaired, Source: repaired.Source, Quality: "provider_history", BoundaryMS: state.boundary}); err != nil {
-				return err
-			}
-		}
-		events, err := state.apply(batch, now)
-		if err != nil {
-			return err
-		}
+		})
+	}()
+	defer func() { stop(); <-done }()
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	emit := func(events []DesktopCandleEvent) error {
 		for _, event := range events {
-			if err := call.Err(); err != nil {
+			if err := life.Err(); err != nil {
 				return err
+			}
+			select {
+			case <-done:
+				return ErrTradeInterrupted
+			default:
 			}
 			if err := consume(event); err != nil {
 				return err
 			}
 		}
 		return nil
-	})
+	}
+	for {
+		select {
+		case <-life.Done():
+			return life.Err()
+		case <-done:
+			if streamErr != nil {
+				return streamErr
+			}
+			return ErrTradeInterrupted
+		case batch := <-batches:
+			select {
+			case <-done:
+				return ErrTradeInterrupted
+			default:
+			}
+			if err := life.Err(); err != nil {
+				return err
+			}
+			now := time.Now()
+			if !state.seeded {
+				if !hasCurrentRegularTrade(batch) {
+					continue
+				}
+				// Show the first live minute immediately, following the V2
+				// overlapping-tail policy. Its volume is not authoritative.
+				state.boundary = time.UnixMilli(batch.ReceivedAt).Truncate(time.Minute).UnixMilli()
+				if seedAt.UnixMilli() < state.boundary {
+					initial, err = s.DesktopHistory(life, q, 0)
+					if err != nil {
+						return err
+					}
+					initial.Bars = append([]Bar(nil), initial.Bars...)
+				}
+				for len(initial.Bars) > 0 && initial.Bars[len(initial.Bars)-1].OpenAt > state.boundary {
+					initial.Bars = initial.Bars[:len(initial.Bars)-1]
+				}
+				if err := state.seed(initial); err != nil {
+					return err
+				}
+				// Refresh only when the original snapshot was too old.
+				if seedAt.UnixMilli() < state.boundary {
+					copySeries := initial
+					copySeries.Bars = append([]Bar(nil), initial.Bars...)
+					if err := emit([]DesktopCandleEvent{{Kind: "snapshot", Series: &copySeries, Source: initial.Source, Quality: "provider_history"}}); err != nil {
+						return err
+					}
+				}
+				if err := emit([]DesktopCandleEvent{{Kind: "bootstrap", Source: "longbridge", Quality: "overlap_unverified", BoundaryMS: state.boundary}}); err != nil {
+					return err
+				}
+			}
+			events, err := state.apply(batch, now)
+			if err != nil {
+				return err
+			}
+			if err := emit(events); err != nil {
+				return err
+			}
+		case now := <-ticker.C:
+			if !state.seeded {
+				continue
+			}
+			events, err := state.finalize(now)
+			if err != nil {
+				return err
+			}
+			if err := emit(events); err != nil {
+				return err
+			}
+			due := state.dueRepairs(now)
+			if len(due) == 0 {
+				continue
+			}
+			repairQuery := q
+			repairQuery.Count = 16
+			rows, pullErr := s.DesktopHistory(life, repairQuery, 0)
+			if err := life.Err(); err != nil {
+				return err
+			}
+			events, err = state.repair(due, rows, pullErr, time.Now())
+			if err != nil {
+				return err
+			}
+			if err := emit(events); err != nil {
+				return err
+			}
+		}
+	}
 }
 
 type desktopCandleState struct {
@@ -136,6 +220,8 @@ type desktopCandleState struct {
 	agg      *candleagg.Aggregator
 	boundary int64
 	seeded   bool
+	pending  map[int64]candleRepair
+	repaired map[int64]bool
 }
 
 func newDesktopCandleState(q Query, m DesktopCandleMetadata, now time.Time) (*desktopCandleState, error) {
@@ -191,7 +277,7 @@ func (s *desktopCandleState) seed(series Series) error {
 		c, e4 := displayPrice(bar.Close)
 		if e1 != nil || e2 != nil || e3 != nil || e4 != nil ||
 			h < math.Max(o, c) || l > math.Min(o, c) || bar.Volume < 0 ||
-			bar.OpenAt%60000 != 0 || bar.OpenAt >= s.boundary {
+			bar.OpenAt%60000 != 0 || bar.OpenAt > s.boundary {
 			return ErrInvalid
 		}
 		rows = append(rows, candleagg.NormalizedCandlestick{
@@ -201,6 +287,10 @@ func (s *desktopCandleState) seed(series Series) error {
 	}
 	s.agg.Subscribe(s.q.Symbol, candleagg.MarketUS, candleagg.Period1m, candleagg.SessionIntraday, s.board, rows)
 	s.seeded = true
+	s.pending = make(map[int64]candleRepair)
+	s.repaired = make(map[int64]bool)
+	// Even if no price event is emitted, the first minute needs repair.
+	s.scheduleRepair(s.boundary)
 	return nil
 }
 
@@ -218,8 +308,21 @@ func (s *desktopCandleState) apply(batch TradeBatch, now time.Time) ([]DesktopCa
 			// history layer. Do not add it to an already pulled bar.
 			continue
 		}
+		minute := time.UnixMilli(t.EventAt).Truncate(time.Minute).UnixMilli()
+		if s.repaired[minute] {
+			// A late trade must not overwrite a provider-corrected row.
+			continue
+		}
 		at := time.UnixMilli(t.EventAt)
 		if s.agg.CalendarSkipReason(candleagg.MarketUS, candleagg.TradeSessionIntraday, at, now) != "" {
+			return nil, ErrTradeInterrupted
+		}
+		if _, ok := s.agg.Bucket(candleagg.MarketUS, s.board, candleagg.TradeSessionIntraday, candleagg.Period1m, t.EventAt/1000); !ok {
+			// A provider regular tag outside the V2 session is not a regular bar.
+			continue
+		}
+		s.scheduleRepair(minute)
+		if len(s.pending) > maxCandleRepairs {
 			return nil, ErrTradeInterrupted
 		}
 		price, err := displayPrice(t.Price)
@@ -234,20 +337,36 @@ func (s *desktopCandleState) apply(batch TradeBatch, now time.Time) ([]DesktopCa
 	}
 	updates := s.agg.OnTrades(s.q.Symbol, candleagg.MarketUS, trades)
 	updates = append(updates, s.agg.FinalizeDue(now)...)
+	return s.events(updates)
+}
+
+func (s *desktopCandleState) finalize(now time.Time) ([]DesktopCandleEvent, error) {
+	return s.events(s.agg.FinalizeDue(now))
+}
+
+func (s *desktopCandleState) events(updates []candleagg.NormalizedPushCandlestick) ([]DesktopCandleEvent, error) {
 	out := make([]DesktopCandleEvent, 0, len(updates))
 	for _, u := range updates {
 		if u.Gap != nil {
 			return nil, ErrTradeInterrupted
 		}
 		b := u.Candlestick
-		if b.Time*1000 < s.boundary {
+		if b.Time*1000 < s.boundary || s.repaired[b.Time*1000] {
+			continue
+		}
+		s.scheduleRepair(b.Time * 1000)
+		if len(s.pending) > maxCandleRepairs {
+			return nil, ErrTradeInterrupted
+		}
+		if b.Open <= 0 || b.High <= 0 || b.Low <= 0 || b.Close <= 0 || b.Volume < 0 {
+			// A volume-only bucket without a price is repaired, not displayed as zero.
 			continue
 		}
 		str := func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
 		// Even the V2 aggregator's local finality is not an authoritative
 		// provider repair. Keep Confirmed nil until the correction layer.
 		bar := Bar{OpenAt: b.Time * 1000, Open: str(b.Open), High: str(b.High), Low: str(b.Low), Close: str(b.Close), Volume: b.Volume}
-		out = append(out, DesktopCandleEvent{Kind: "bar", Bar: &bar, Source: "longbridge", Quality: "provisional", LocalClosed: u.IsConfirmed, Ambiguous: b.Ambiguous})
+		out = append(out, DesktopCandleEvent{Kind: "bar", Bar: &bar, Source: "longbridge", Quality: "provisional", LocalClosed: u.IsConfirmed && b.Time*1000 != s.boundary, Ambiguous: b.Ambiguous || b.Time*1000 == s.boundary})
 	}
 	return out, nil
 }
