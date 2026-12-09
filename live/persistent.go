@@ -48,9 +48,12 @@ func readPersistenceConfig(getenv func(string) string, token string) (persistenc
 	if scope == "" || len(scope) > 128 || len(token) < 16 {
 		return c, fmt.Errorf("require opaque LB_HUB_DATA_SCOPE and LB_HUB_TOKEN of at least 16 characters")
 	}
-	requests, e1 := strconv.Atoi(getenv("LB_HUB_HISTORY_REQUESTS"))
-	symbols, e2 := strconv.Atoi(getenv("LB_HUB_HISTORY_SYMBOLS"))
-	window, e3 := time.ParseDuration(getenv("LB_HUB_HISTORY_WINDOW"))
+	// Conservative local defaults, not provider entitlements. Explicit invalid
+	// nonempty overrides remain errors; scope and retention opt-in stay mandatory.
+	value:=func(k, fallback string)string{if v:=getenv(k);v!=""{return v};return fallback}
+	requests, e1 := strconv.Atoi(value("LB_HUB_HISTORY_REQUESTS","6"))
+	symbols, e2 := strconv.Atoi(value("LB_HUB_HISTORY_SYMBOLS","3"))
+	window, e3 := time.ParseDuration(value("LB_HUB_HISTORY_WINDOW","30s"))
 	if e1 != nil || e2 != nil || e3 != nil || requests < 1 || requests > 10000 || symbols < 1 || symbols > 100000 || window < time.Millisecond || window > 24*time.Hour || window%time.Millisecond != 0 {
 		return c, fmt.Errorf("set positive LB_HUB_HISTORY_REQUESTS, LB_HUB_HISTORY_SYMBOLS and LB_HUB_HISTORY_WINDOW (whole milliseconds, 1ms..24h) within local guard limits")
 	}

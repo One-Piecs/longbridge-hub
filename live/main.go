@@ -93,6 +93,8 @@ func (p *provider) History(c context.Context, q hub.Query) (hub.Series, error) {
 	return r, nil
 }
 func main() {
+	if len(os.Args)==2&&os.Args[1]=="version"{if err:=writeVersion(os.Stdout);err!=nil{log.Fatal(err)};return}
+	if len(os.Args)==2&&os.Args[1]=="serve"{if err:=run();err!=nil{log.Fatal(err)};return}
 	if len(os.Args)>=2&&os.Args[1]=="trade-probe"{
 		ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM)
 		defer stop()
@@ -120,7 +122,7 @@ func main() {
 		return
 	}
 	if len(os.Args) != 1 {
-		log.Fatal("usage: longbridge-hub-v3 [doctor|schema-version|candle-sdk-audit|trade-probe FLAGS|serve-config ABS_PATH|doctor-config ABS_PATH]")
+		log.Fatal("usage: longbridge-hub-v3 [serve|version|doctor|schema-version|candle-sdk-audit|trade-probe FLAGS|serve-config ABS_PATH|doctor-config ABS_PATH]")
 	}
 	if err := run(); err != nil {
 		log.Fatal(err)

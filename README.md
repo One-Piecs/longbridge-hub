@@ -115,3 +115,7 @@ V3 development push and PR verification uses Linux and Windows native runners; S
 ### Online factor registration
 
 See [factor authority audit and online registration](docs/V3_FACTOR_AUTHORITY_AUDIT.md). Live persistent Hub supports optional, separately authenticated owner submission of trusted FactorSet bytes while retaining the single owner lock. Default factor access remains read-only; the cache-only server does not enable registration. No SDK requests or inferred factor data are involved.
+
+### Unified Linux deployment entry (alpha)
+
+See [V3 Linux deployment](deploy/v3/linux/README.md) for the V3-only `deploy/linux/deploy.sh` entry, trusted prebuilt installation without target Go, offline same-schema upgrade/rollback, and data-preserving retirement. `version` and `serve` are explicit CLI aliases. History budget overrides are optional (defaults 6 requests, 3 new symbols, 30s); retention authorization and scope remain mandatory. No automatic OAuth or production activation in this step.

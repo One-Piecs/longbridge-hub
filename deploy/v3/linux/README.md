@@ -1,3 +1,34 @@
+# V3 Linux unified entry (development alpha)
+
+Use the new V3-only compatibility entry from the unified checkout:
+
+```sh
+bash deploy/linux/deploy.sh --version v3 --binary /path/to/candidate --sha256 TRUSTED_DIGEST
+# Or explicitly build from source:
+bash deploy/linux/deploy.sh --version v3 --from-source
+# Offline same-schema upgrade, with permission to retain a market backup:
+bash deploy/linux/deploy.sh --upgrade --binary /path/to/candidate --sha256 TRUSTED_DIGEST --permit-backup
+bash deploy/linux/deploy.sh --rollback --sha256 TRUSTED_PREVIOUS_DIGEST --permit-backup
+bash deploy/linux/deploy.sh --status
+bash deploy/linux/deploy.sh --uninstall
+```
+
+Prebuilt path does not require Go on the target. It executes a private copy's offline
+version command only after matching a separately trusted digest. Version verifies
+V3 live module, Linux architecture, CGO and schema. It is not signature verification.
+Candidates must be trusted and built with the new version command. Old builds may
+use the original source/Go staging path. Upgrade stages and switches using existing
+checks, automatically chooses a private local backup destination when explicitly
+permitted. All switches remain offline and exact-schema V6, without factor
+registries or sidecars. No start/stop or OAuth automation yet; uninstall retires the
+unit and preserves data/config/binary. This is not a production release. The older
+maintenance scripts below remain supported internal tools.
+
+History guard defaults are 6 requests / 3 new symbols per 30s; overrides are
+optional. Retention permission and explicit scope remain required.
+
+---
+
 # V3 Linux first installation (alpha, not a V2 upgrade)
 
 **Do not use the V2 deploy script or replace its executable/service.** This

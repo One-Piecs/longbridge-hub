@@ -4,6 +4,7 @@ on:
     branches: [v3]
     paths:
       - 'deploy/v3/**'
+      - 'deploy/linux/deploy.sh'
       - '.github/workflows/v3-linux-installer.yml'
       - 'live/**'
       - 'persist/**'
@@ -13,6 +14,7 @@ on:
     branches: [v3, 'feat/v3-isolated-deployment', 'feat/v3-unified-deployment']
     paths:
       - 'deploy/v3/**'
+      - 'deploy/linux/deploy.sh'
       - '.github/workflows/v3-linux-installer.yml'
       - 'live/**'
       - 'persist/**'
@@ -29,7 +31,9 @@ jobs:
       - name: Syntax and isolated installation tests
         run: |
           for f in deploy/v3/linux/*.sh deploy/v3/build-candidates.sh; do bash -n "$f"; done
+          bash -n deploy/linux/deploy.sh
           bash deploy/v3/linux/test-install.sh
+          bash deploy/v3/linux/test-unified.sh
           bash deploy/v3/linux/test-backup.sh
           bash deploy/v3/linux/test-stage.sh
           bash deploy/v3/linux/test-switch.sh
@@ -74,6 +78,12 @@ jobs:
       - name: Verify candidate manifest
         run: |
           python3 deploy/v3/verify-candidates.py "$RUNNER_TEMP/v3-candidates" "$(git rev-parse HEAD)"
+      - name: Verify actual candidate offline identity without target Go
+        run: |
+          candidate="$RUNNER_TEMP/v3-candidates/longbridge-hub-v3-linux-amd64"
+          digest=$(sha256sum < "$candidate"); digest=${digest%% *}
+          bash deploy/v3/linux/verify-prebuilt.sh "$digest" "$candidate" "$RUNNER_TEMP/verified-prebuilt"
+          cmp "$candidate" "$RUNNER_TEMP/verified-prebuilt"
       - uses: actions/upload-artifact@v4
         with:
           name: longbridge-hub-v3-alpha-candidates

@@ -8,13 +8,17 @@ if [[ ${1:-} == --help && $# == 1 ]]; then
   exit 0
 fi
 adopt=0
-if [[ $# == 1 && $1 == --adopt-existing-data ]]; then adopt=1; shift; fi
-[[ $# == 0 ]] || fail 'no path, service, port or overwrite overrides supported'
+candidate= digest=
+if [[ ${1:-} == --adopt-existing-data ]]; then adopt=1; shift; fi
+if [[ $# == 4 && $1 == --binary && $3 == --sha256 && $4 =~ ^[0-9a-f]{64}$ ]]; then
+  candidate=$2; digest=$4; shift 4
+fi
+[[ $# == 0 ]] || fail 'use [--adopt-existing-data] [--binary FILE --sha256 TRUSTED_DIGEST]'
 [[ $(uname -s) == Linux ]] || fail 'Linux only'
 [[ $(id -u) != 0 ]] || fail 'run as the intended unprivileged user'
 [[ ${HOME:-} == /* && "$HOME" != / ]] || fail 'absolute non-root HOME required'
 [[ ${XDG_CONFIG_HOME:-"$HOME/.config"} == "$HOME/.config" ]] || fail 'custom XDG_CONFIG_HOME not supported by this installer'
-for cmd in go openssl install mktemp ln; do
+for cmd in openssl install mktemp ln; do
   command -v "$cmd" >/dev/null || fail "missing $cmd"
 done
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
@@ -47,10 +51,15 @@ fi
 for p in "$HOME/.local" "$HOME/.local/lib" "$HOME/.config" "$HOME/.config/systemd" "$units"; do
   [[ ! -L "$p" ]] || fail "symlinked parent: $p"
 done
-grep -qx 'module github.com/One-Piecs/longbridge-hub/v3/live' "$root/live/go.mod" || fail 'not the V3 live module'
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
-(cd "$root/live" && CGO_ENABLED=0 go build -trimpath -o "$stage/longbridge-hub-v3" .)
+if [[ -n "$candidate" ]]; then
+  bash "$root/deploy/v3/linux/verify-prebuilt.sh" "$digest" "$candidate" "$stage/longbridge-hub-v3"
+else
+  command -v go >/dev/null || fail 'Go required for source build; use --binary with a trusted digest'
+  grep -qx 'module github.com/One-Piecs/longbridge-hub/v3/live' "$root/live/go.mod" || fail 'not the V3 live module'
+  (cd "$root/live" && CGO_ENABLED=0 go build -trimpath -o "$stage/longbridge-hub-v3" .)
+fi
 token=$(openssl rand -hex 32)
 [[ $token =~ ^[0-9a-f]{64}$ ]] || fail 'failed to generate a token'
 cat > "$stage/hub.env" <<EOF

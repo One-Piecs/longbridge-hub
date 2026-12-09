@@ -31,7 +31,7 @@ func TestPersistenceConfigOptIn(t *testing.T) {
 	if err != nil || empty.enabled {
 		t.Fatalf("%+v %v", empty, err)
 	}
-	for _, k := range []string{"LB_HUB_PERSIST_ALLOWED", "LB_HUB_DATA_SCOPE", "LB_HUB_HISTORY_REQUESTS", "LB_HUB_HISTORY_SYMBOLS", "LB_HUB_HISTORY_WINDOW"} {
+	for _, k := range []string{"LB_HUB_PERSIST_ALLOWED", "LB_HUB_DATA_SCOPE"} {
 		env := persistenceEnv()
 		delete(env, k)
 		if _, err := readPersistenceConfig(func(k string) string { return env[k] }, token); err == nil {
@@ -158,4 +158,20 @@ func TestPersistentHistoryBootstrapAndGuardedRoutes(t *testing.T) {
 	if w := call("GET", "/v3/quota", "", "wrong"); w.Code != 401 {
 		t.Fatal(w.Code)
 	}
+}
+
+func TestPersistenceConservativeDefaults(t *testing.T){
+	env:=persistenceEnv()
+	for _,k:=range []string{"LB_HUB_HISTORY_REQUESTS","LB_HUB_HISTORY_SYMBOLS","LB_HUB_HISTORY_WINDOW"}{delete(env,k)}
+	get:=func(k string)string{return env[k]}
+	c,e:=readPersistenceConfig(get,"private-token-123456")
+	if e!=nil||!c.enabled||c.guard.MaxRequests!=6||c.guard.MaxSymbols!=3||c.guard.Window!=30*time.Second{t.Fatal(c,e)}
+	for _,k:=range []string{"LB_HUB_HISTORY_REQUESTS","LB_HUB_HISTORY_SYMBOLS","LB_HUB_HISTORY_WINDOW"}{
+		env[k]="invalid"
+		if _,e=readPersistenceConfig(get,"private-token-123456");e==nil{t.Fatal(k)}
+		delete(env,k)
+	}
+	env["LB_HUB_HISTORY_REQUESTS"]="2"
+	c,e=readPersistenceConfig(get,"private-token-123456")
+	if e!=nil||c.guard.MaxRequests!=2||c.guard.MaxSymbols!=3{t.Fatal(c,e)}
 }
