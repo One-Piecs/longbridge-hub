@@ -32,7 +32,9 @@ func(e *Engine) HistoryRevisions(ctx context.Context,q HistoryDataset,after *Rev
  if s.HistoryService==nil{return RevisionPage{},ErrUnsupported}
  if limit<1||limit>1000{return RevisionPage{},ErrInvalid}
  d,err:=e.series(q);if err!=nil{return RevisionPage{},err}
- return s.HistoryService.ReadEvents(ctx,d,after,limit)
+ v,err:=s.HistoryService.ReadEvents(ctx,d,after,limit);if err!=nil{return RevisionPage{},err}
+ if err=marketcontract.ValidateEventPage(d,after,limit,v);err!=nil{return RevisionPage{},err}
+ return v,nil
 }
 
 // HistoryRepairs is a current diagnostic page, not a durable change cursor.

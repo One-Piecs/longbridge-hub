@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/One-Piecs/longbridge-hub/v3/storage"
+ "github.com/One-Piecs/longbridge-hub/v3/internal/marketcontract"
 )
 
 const revisionWSProtocol = "lbh.revisions.v1"
@@ -50,18 +51,7 @@ func runRevisionSession(ctx context.Context, cr cursorReader, d storage.Dataset,
 		if i+1 == maxPages {
 			return
 		}
-		if !v.More {
-			timer := time.NewTimer(poll)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return
-			case <-timer.C:
-			}
-		}
-		if ctx.Err() != nil {
-			return
-		}
+  if marketcontract.WaitRevision(ctx,v.More,poll)!=nil{return}
 		after := v.Cursor
 		v, err = cr.ReadEvents(ctx, d, &after, streamPageLimit)
 		if err == nil {

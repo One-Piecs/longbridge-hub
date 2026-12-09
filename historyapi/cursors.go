@@ -2,7 +2,6 @@ package historyapi
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"net/http"
@@ -62,14 +61,7 @@ func parseCursor(token string, snapshot bool) (storage.SnapshotCursor, error) {
 	}
 	return c, nil
 }
-func cursorMatches(d storage.Dataset, c storage.EventCursor) bool {
-	key, err := d.Key()
-	if err != nil {
-		return false
-	}
-	h := sha256.Sum256([]byte(key))
-	return c.DatasetHash == hex.EncodeToString(h[:]) && validHex(c.DatabaseID, 16) && c.EventID >= 0
-}
+func cursorMatches(d storage.Dataset,c storage.EventCursor)bool{return marketcontract.CursorMatches(d,c)}
 
 // The new wire protocol uses decimal strings for durable IDs, including those
 // embedded in observation metadata. Legacy history/events remain unchanged.
@@ -224,27 +216,8 @@ type wireEventPage struct {
 }
 
 func checkedEventPage(d storage.Dataset, after *storage.EventCursor, limit int, v storage.EventPage) (wireEventPage, error) {
-	var out wireEventPage
-	if !cursorMatches(d, v.Cursor) || len(v.Events) > limit || (v.More && len(v.Events) != limit) || (after != nil && v.Cursor.DatabaseID != after.DatabaseID) {
-		return out, hub.ErrInvalid
-	}
-	prev := int64(0)
-	if after != nil {
-		prev = after.EventID
-	}
-	key, _ := d.Key()
-	events := make([]wireEvent, 0, len(v.Events))
-	for _, ev := range v.Events {
-		k, e := ev.Dataset.Key()
-		o := ev.Observation
-		if e != nil || k != key || ev.ID <= prev || (ev.Type != "bar.observed" && ev.Type != "bar.revised") || o.Revision <= 0 || o.CommitID <= 0 || o.Validate() != nil {
-			return out, hub.ErrInvalid
-		}
-		prev = ev.ID
-		events = append(events, wireEvent{strconv.FormatInt(ev.ID, 10), ev.Type, wireBar(o)})
-	}
-	if v.Cursor.EventID != prev {
-		return out, hub.ErrInvalid
-	}
-	return wireEventPage{d, eventToken(v.Cursor), events, v.More}, nil
+ if err:=marketcontract.ValidateEventPage(d,after,limit,v);err!=nil{return wireEventPage{},err}
+ events:=make([]wireEvent,0,len(v.Events))
+ for _,ev:=range v.Events{events=append(events,wireEvent{strconv.FormatInt(ev.ID,10),ev.Type,wireBar(ev.Observation)})}
+ return wireEventPage{d,eventToken(v.Cursor),events,v.More},nil
 }

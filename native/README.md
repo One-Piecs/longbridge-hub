@@ -44,3 +44,8 @@ admission lane per History owner. No factor writes are exposed in Native.
 HTTP and Native fixture checks compare pinned snapshot cursors, revision
 handoff, calendar audit and factor payload identity/digest. These are
 offline contract tests, not live market validation.
+
+StreamHistoryRevisions offers bounded synchronous revision consumption;
+return nil from the callback only after processing a page. Persist the
+applied typed cursor on the client. The shared owner limits SSE, WS and
+Native revision sessions together. Callback cancellation is mandatory.

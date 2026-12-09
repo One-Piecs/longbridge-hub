@@ -62,3 +62,15 @@ func (s *HistoryService) Budget(ctx context.Context)(storage.BudgetView,error){r
 // or the provider and remain safe after Close.
 func (s *HistoryService) Stats()historysync.FlightStats{return s.h.flights.Stats()}
 func (s *HistoryService) ViewCacheStats()storage.ViewCacheStats{return s.h.store.ViewCacheStats()}
+
+// BeginRevisionStream binds the entire consumption session (including idle
+// waits and callbacks) to History lifetime. All facades share eight slots.
+func(s *HistoryService) BeginRevisionStream(parent context.Context)(context.Context,func(),error){
+ ctx,finish,err:=s.h.admission.enter(parent)
+ if err!=nil{return nil,nil,err}
+ select{
+ case s.h.revisionSlots<-struct{}{}:
+  return ctx,func(){<-s.h.revisionSlots;finish()},nil
+ default:finish();return nil,nil,hub.ErrCapacity
+ }
+}

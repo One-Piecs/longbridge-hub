@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/One-Piecs/longbridge-hub/v3/storage"
+ "github.com/One-Piecs/longbridge-hub/v3/hub"
 	"github.com/gorilla/websocket"
 )
 
@@ -120,6 +121,12 @@ func revisionWSHandler(reader Reader, c Config, poll, lifetime time.Duration, ma
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), lifetime)
 		defer cancel()
+  ctx,release,err:=revisionLease(ctx,cr)
+  if err!=nil{
+   if errors.Is(err,hub.ErrCapacity){fail(w,429,"stream_busy")}else{fail(w,503,"cursor_read_failed")}
+   return
+  }
+  defer release()
 		v, err := cr.ReadEvents(ctx, d, after, streamPageLimit)
 		var page wireEventPage
 		if err == nil {

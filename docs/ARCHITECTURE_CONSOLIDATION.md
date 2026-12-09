@@ -263,3 +263,12 @@ checks the same bundled calendar audit and compares the registered factor
 record plus HTTP payload digest against Native selection. These tests use
 synthetic bars, no provider requests for read paths. The native import gate
 explicitly permits calendar sentinel aliases.
+
+P4.5 revision transport foundation: common typed event-page validation and
+poll wait are shared by Native, HTTP polling, SSE and WS. Production
+HistoryService exposes a lifetime-bound eight-slot stream lease shared
+across all three streaming facades; legacy arbitrary-reader adapters keep
+their existing local slots. Native StreamHistoryRevisions is synchronous,
+page-bounded (128 rows, 16 pages, 20 seconds), consumer-acknowledged and
+owner-cancelled. No server checkpoint or background producer is introduced.
+The test checks shared admission, resume, cancellation and no upstream I/O.
