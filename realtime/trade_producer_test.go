@@ -76,3 +76,24 @@ func TestTradeProducerRejectsUnboundACKAndReceipt(t *testing.T){
 	if e=p.Ingest(b,now,now,func()(TradeBatch,error){return TradeBatch{ReceivedAt:now.UnixMilli()-1},nil});!errors.Is(e,hub.ErrInvalid){t.Fatal(e)}
 	if e=p.End(b);!errors.Is(e,ErrEpoch){t.Fatal(e)}
 }
+
+func TestTradeProducerDisconnectDuringSeedKeepsReplacementIsolated(t *testing.T){
+	in,c,_:=minuteFixture(t);in.Dataset.Source="longbridge";at:=in.OpenAt
+	now:=func(ms int64)time.Time{return time.UnixMilli(at+ms)}
+	p,e:=NewTradeProducer(in.Dataset,c,StreamConfig{RetainMinutes:3,MaxTrades:10},1,2)
+	if e!=nil{t.Fatal(e)};defer p.Close()
+	a,e:=p.Start(now(1));if e!=nil{t.Fatal(e)}
+	if e=p.Acknowledge(a,now(2));e!=nil{t.Fatal(e)}
+	entered,done:=make(chan struct{}),make(chan error,1)
+	r:=refFixture(func(ctx context.Context,_ storage.Dataset,_ storage.Interval,_ int)(storage.CacheView,error){
+		close(entered);<-ctx.Done();return storage.CacheView{},ctx.Err()
+	})
+	ctx,cancel:=context.WithTimeout(context.Background(),3*time.Second);defer cancel()
+	go func(){done<-p.LoadSeed(ctx,a,r,now(60001))}()
+	select{case <-entered:case <-ctx.Done():t.Fatal("seed not started")}
+	if e=p.End(a);e!=nil{t.Fatal(e)}
+	b,e:=p.Start(now(60002));if e!=nil{t.Fatal(e)}
+	if e=p.Acknowledge(b,now(60003));e!=nil{t.Fatal(e)}
+	select{case e=<-done:if !errors.Is(e,ErrEpoch){t.Fatal(e)};case <-ctx.Done():t.Fatal("seed not canceled")}
+	if _,_,e=p.Handlers(b,"synthetic-contract-token",func()time.Time{return now(60004)});e!=nil{t.Fatal("old read changed replacement",e)}
+}
