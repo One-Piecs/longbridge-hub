@@ -40,3 +40,7 @@ AuditHistory uses the same explicitly versioned diagnostic calendar and
 cache-only audit implementation as HTTP. Factor validation, causal selection,
 projection and payload bounds are shared, with a single factor registry read
 admission lane per History owner. No factor writes are exposed in Native.
+
+HTTP and Native fixture checks compare pinned snapshot cursors, revision
+handoff, calendar audit and factor payload identity/digest. These are
+offline contract tests, not live market validation.

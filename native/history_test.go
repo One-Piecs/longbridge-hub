@@ -3,12 +3,19 @@ package native
 import (
  "context"
  "errors"
+ "crypto/sha256"
+ "encoding/hex"
+ "encoding/json"
+ "net/http/httptest"
+ "reflect"
  "path/filepath"
  "sync/atomic"
  "testing"
  "time"
 
  "github.com/One-Piecs/longbridge-hub/v3/adjustment"
+ "github.com/One-Piecs/longbridge-hub/v3/historyapi"
+ "github.com/One-Piecs/longbridge-hub/v3/internal/transport/httpapi"
  "github.com/One-Piecs/longbridge-hub/v3/historysync"
  "github.com/One-Piecs/longbridge-hub/v3/hub"
  "github.com/One-Piecs/longbridge-hub/v3/internal/engine"
@@ -57,6 +64,18 @@ func TestNativePersistentCursorAndFactors(t *testing.T){
  if _,err=e.HistorySnapshot(ctx,q,1001,nil);!errors.Is(err,ErrInvalid){t.Fatal(err)}
  got,err:=e.Factors(ctx,key,rec.Basis,time.Time{});if err!=nil||got.ID!=rec.ID||got.Factors.Raw!=raw{t.Fatal(got,err)}
  if _,err=e.Factors(ctx,wrong,"",time.Time{});!errors.Is(err,ErrFactorUnavailable){t.Fatal(err)}
+ func(){
+  s,release,err:=e.borrow(ctx,false);if err!=nil{t.Fatal(err)};defer release()
+  const token="factor-parity-fixture"
+  handler,err:=httpapi.HistoryHandler(s.History,historyapi.Config{Token:token,Source:opts.Source,Scope:opts.Scope,Basis:opts.Basis},h.FactorSource,"")
+  if err!=nil{t.Fatal(err)}
+  req:=httptest.NewRequest("GET","/v3/factors?symbol=AAPL.US&basis="+rec.Basis,nil).WithContext(ctx)
+  req.Header.Set("Authorization","Bearer "+token)
+  w:=httptest.NewRecorder();handler.ServeHTTP(w,req)
+  var wire FactorRecord
+  sum:=sha256.Sum256(w.Body.Bytes())
+  if w.Code!=200||json.Unmarshal(w.Body.Bytes(),&wire)!=nil||!reflect.DeepEqual(wire,got)||w.Header().Get("X-Factor-SHA256")!=hex.EncodeToString(sum[:]){t.Fatal(w.Code,w.Body.String(),got)}
+ }()
  if _,err=e.HistoryRepairs(ctx,key,0,10);err!=nil{t.Fatal(err)}
  if src.calls.Load()!=1{t.Fatal("read accessed provider")}
  if err=e.Close(ctx);err!=nil{t.Fatal(err)}

@@ -256,3 +256,10 @@ bounds. Native exposes AuditHistory; HTTP retains existing status codes and
 factor receipt hashing. FactorService wrappers over the same History share
 one four-slot registry read lane; the HTTP handler also preserves its local
 wire admission for arbitrary reader implementations. No Native factor writes.
+
+P4 fixture extension compares HTTP string snapshot/revision cursors with
+Native typed IDs on the same database, validates cross-series rejection,
+checks the same bundled calendar audit and compares the registered factor
+record plus HTTP payload digest against Native selection. These tests use
+synthetic bars, no provider requests for read paths. The native import gate
+explicitly permits calendar sentinel aliases.

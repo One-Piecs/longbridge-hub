@@ -5,6 +5,7 @@ import (
  "encoding/json"
  "errors"
  "fmt"
+ "strconv"
  "net/http/httptest"
  "reflect"
  "strings"
@@ -79,6 +80,33 @@ func TestNativeHTTPSharedSessionContract(t *testing.T){
  var wireView CacheView
  call("GET","/v3/history?"+qs+"&limit=10","",200,&wireView)
  if !reflect.DeepEqual(nativeView,wireView){t.Fatal(nativeView,wireView)}
+ page,err:=e.HistorySnapshot(ctx,q,1,nil)
+ if err!=nil||len(page.Bars)!=1||page.NextFrom==nil{t.Fatal(page,err)}
+ eventToken:=fmt.Sprintf("e1.%s.%s.%d",page.Cursor.DatabaseID,page.Cursor.DatasetHash,page.Cursor.EventID)
+ snapshotToken:=fmt.Sprintf("s1.%s.%s.%d.%d",page.Cursor.DatabaseID,page.Cursor.DatasetHash,page.Cursor.EventID,page.Cursor.CommitID)
+ var wirePage struct{
+  Cursor string `json:"cursor"`
+  EventCursor string `json:"event_cursor"`
+  NextFrom *int64 `json:"next_from"`
+  Bars []struct{Bar hub.Bar `json:"bar"`; CommitID string `json:"commit_id"`; Revision string `json:"revision"`} `json:"bars"`
+ }
+ call("GET","/v3/snapshot?"+qs+"&limit=1","",200,&wirePage)
+ if wirePage.Cursor!=snapshotToken||wirePage.EventCursor!=eventToken||!reflect.DeepEqual(wirePage.NextFrom,page.NextFrom)||len(wirePage.Bars)!=1||!reflect.DeepEqual(wirePage.Bars[0].Bar,page.Bars[0].Bar)||wirePage.Bars[0].CommitID!=strconv.FormatInt(page.Bars[0].CommitID,10)||wirePage.Bars[0].Revision!=strconv.FormatInt(page.Bars[0].Revision,10){t.Fatal(wirePage,page)}
+ var wireEvents struct{Cursor string `json:"cursor"`; Events []json.RawMessage `json:"events"`; More bool `json:"more"`}
+ call("GET","/v3/revisions?symbol=AAPL.US&period=1m&session=regular&adjustment=none&cursor="+eventToken,"",200,&wireEvents)
+ tail,err:=e.HistoryRevisions(ctx,HistoryDataset{"AAPL.US","1m","regular"},&page.Cursor.EventCursor,1000)
+ if err!=nil||len(tail.Events)!=0||len(wireEvents.Events)!=0||wireEvents.Cursor!=eventToken||wireEvents.More{t.Fatal(tail,wireEvents,err)}
+ call("GET","/v3/revisions?symbol=MSFT.US&period=1m&session=regular&adjustment=none&cursor="+eventToken,"",409,nil)
+ if _,err=e.HistoryRevisions(ctx,HistoryDataset{"MSFT.US","1m","regular"},&page.Cursor.EventCursor,1000);!errors.Is(err,ErrCursor){t.Fatal(err)}
+ // Calendar fixture is a fully elapsed day, independent of the synced range.
+ day:=HistoryQuery{Symbol:"AAPL.US",Period:"1m",Session:"regular",FromMS:1796101200000,ToMS:1796187600000}
+ const version="longbridge-openapi-go-v0.31.0@2026-12-08"
+ nativeAudit,err:=e.AuditHistory(ctx,day,version);if err!=nil{t.Fatal(err)}
+ var wireAudit HistoryAudit
+ call("GET","/v3/audit?symbol=AAPL.US&period=1m&session=regular&adjustment=none&from=1796101200000&to=1796187600000&calendar_version=longbridge-openapi-go-v0.31.0%402026-12-08","",200,&wireAudit)
+ nativeAudit.AsOf=0;wireAudit.AsOf=0
+ if !reflect.DeepEqual(nativeAudit,wireAudit)||src.calls.Load()!=1{t.Fatal(nativeAudit,wireAudit)}
+ if _,err=e.AuditHistory(ctx,day,"missing-version");!errors.Is(err,ErrCalendarVersionUnavailable){t.Fatal(err)}
  call("POST","/v3/sync",fmt.Sprintf(`{"symbol":"AAPL.US","period":"1m","session":"regular","adjustment":"none","from":%d,"to":%d,"priority":"interactive"}`,q.FromMS,q.ToMS),200,nil)
  if src.calls.Load()!=1{t.Fatal("HTTP bypassed cached coverage")}
  nativeBudget,err:=e.HistoryBudget(ctx);if err!=nil{t.Fatal(err)}
