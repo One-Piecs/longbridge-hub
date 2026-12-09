@@ -33,10 +33,13 @@ type tradeDispatcher struct {
 	wire   tradeTransport
 	active map[string]*tradeLease
 	dirty  map[string]bool
+	fanout *tradeFanout
 }
 
 func newTradeDispatcher(wire tradeTransport) *tradeDispatcher {
-	return &tradeDispatcher{wire: wire, active: make(map[string]*tradeLease), dirty: make(map[string]bool)}
+	d := &tradeDispatcher{wire: wire, active: make(map[string]*tradeLease), dirty: make(map[string]bool)}
+	d.fanout = newTradeFanout(d)
+	return d
 }
 
 func signalTradeFailure(l *tradeLease) {
@@ -90,7 +93,11 @@ func (d *tradeDispatcher) push(raw *quote.PushTrade) {
 	}
 }
 
-func (d *tradeDispatcher) stream(ctx context.Context, symbol string, consume func(hub.TradeBatch) error) (result error) {
+func (d *tradeDispatcher) stream(ctx context.Context, symbol string, consume func(hub.TradeBatch) error) error {
+	return d.streamEpoch(ctx, symbol, nil, consume)
+}
+
+func (d *tradeDispatcher) streamEpoch(ctx context.Context, symbol string, expected <-chan struct{}, consume func(hub.TradeBatch) error) (result error) {
 	if ctx == nil || consume == nil {
 		return hub.ErrInvalid
 	}
@@ -102,7 +109,7 @@ func (d *tradeDispatcher) stream(ctx context.Context, symbol string, consume fun
 		return err
 	}
 	epoch, err := d.wire.HubTradeEpoch(ctx)
-	if err != nil || epoch == nil || tradeEpochClosed(epoch) {
+	if err != nil || epoch == nil || tradeEpochClosed(epoch) || (expected != nil && epoch != expected) {
 		return hub.ErrTradeInterrupted
 	}
 	l := &tradeLease{epoch: epoch, queue: make(chan hub.TradeBatch, desktopTradeQueue), failed: make(chan struct{})}

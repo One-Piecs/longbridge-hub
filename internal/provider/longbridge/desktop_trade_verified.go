@@ -17,7 +17,7 @@ func (p *Provider) StreamDesktopTrades(ctx context.Context, symbol string, consu
 	if p.trades == nil {
 		return hub.ErrUnsupported
 	}
-	return p.trades.stream(ctx, symbol, consume)
+	return p.trades.fanout.stream(ctx, symbol, consume)
 }
 
 var _ hub.DesktopTradeProvider = (*Provider)(nil)
