@@ -18,7 +18,7 @@ func TestDesktopOvernightFallbackCalendar(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !s.overnightActive(at) || s.overnightActive(at.Add(-45*time.Minute)) || s.overnightActive(at.Add(time.Hour)) {
+	if !s.overnightActive(at) || s.overnightActive(at.Add(-45*time.Minute)) || s.overnightActive(at.Add(24*time.Hour)) {
 		t.Fatal("overnight/calendar/maintenance classification")
 	}
 	s.q.Session = "regular"
