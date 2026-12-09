@@ -35,3 +35,8 @@ P4 adds HistorySyncPlan, SyncHistoryWithPriority, ProbePermission and
 QuoteBudget. Both adapters share market identity/range/snapshot limits and
 cache-only planning. Native history sync uses the same 30-second per-call
 deadline as HTTP. Priority is explicit; local budgets are not entitlements.
+
+AuditHistory uses the same explicitly versioned diagnostic calendar and
+cache-only audit implementation as HTTP. Factor validation, causal selection,
+projection and payload bounds are shared, with a single factor registry read
+admission lane per History owner. No factor writes are exposed in Native.

@@ -64,7 +64,7 @@ def check_layers(packages):
                 raise SystemExit("unexpected provider dependency: " + p + " -> " + d)
             if under(p, "internal/engine") and d not in ("adjustment","historysync","persist","storage","hub","owner","internal/entitlement"):
                 raise SystemExit("unexpected engine dependency: " + p + " -> " + d)
-            if under(p, "internal/marketcontract") and d not in ("hub","storage"):
+            if under(p, "internal/marketcontract") and d not in ("hub","storage","adjustment","calendar","historysync"):
                 raise SystemExit("unexpected market contract dependency: " + p + " -> " + d)
             if under(p, "native") and d not in ("internal/marketcontract","internal/engine","internal/config","internal/entitlement","hub","owner","historysync","storage","adjustment","internal/provider/longbridge"):
                 raise SystemExit("unexpected native dependency: " + p + " -> " + d)

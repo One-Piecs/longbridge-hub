@@ -249,3 +249,10 @@ normalization, local quota use, permission snapshot and refresh admission,
 and quote pull/probe budget exhaustion. HTTP is exercised with in-memory
 requests, never a second provider. This is partial parity evidence, not
 full parity for streaming, audit, compatibility or administrative writes.
+
+P4 audit/factor policy extraction: internal/marketcontract owns diagnostic
+calendar selection and shared factor validation/causal selection/serialization
+bounds. Native exposes AuditHistory; HTTP retains existing status codes and
+factor receipt hashing. FactorService wrappers over the same History share
+one four-slot registry read lane; the HTTP handler also preserves its local
+wire admission for arbitrary reader implementations. No Native factor writes.

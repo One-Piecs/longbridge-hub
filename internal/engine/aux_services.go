@@ -38,6 +38,7 @@ func NewFactorService(s *HistoryService)(*FactorService,error){
 func(s *FactorService) SelectRecord(ctx context.Context,d storage.Dataset,source,basis string,asOf time.Time)(adjustment.Record,error){
  if source!=s.history.h.factorSource||d.Adjustment!="none"{return adjustment.Record{},hub.ErrInvalid}
  return historyCall(s.history,ctx,d,func(ctx context.Context)(adjustment.Record,error){
+  select{case s.history.h.factorSlots<-struct{}{}:defer func(){<-s.history.h.factorSlots}();default:return adjustment.Record{},hub.ErrCapacity}
   return s.history.h.factors.SelectRecord(ctx,d,source,basis,asOf)
  })
 }

@@ -31,6 +31,7 @@ type History struct{
  guard historysync.GuardConfig
  admission *admission
  factorSource string
+ factorSlots chan struct{}
  allowFactorWrite bool
  once sync.Once
  closeErr error
@@ -52,7 +53,7 @@ func OpenHistory(ctx context.Context,dir string,c HistoryOptions,src historysync
  if ctx==nil{return nil,hub.ErrInvalid}
  if e:=ctx.Err();e!=nil{return nil,e}
  if !filepath.IsAbs(dir)||src==nil||(c.AllowFactorWrite&&c.FactorSource==""){return nil,fmt.Errorf("invalid history assembly")}
- h:=&History{guard:c.Guard,admission:newAdmission(ctx),factorSource:c.FactorSource,allowFactorWrite:c.AllowFactorWrite}
+ h:=&History{guard:c.Guard,admission:newAdmission(ctx),factorSource:c.FactorSource,factorSlots:make(chan struct{},4),allowFactorWrite:c.AllowFactorWrite}
  defer func(){if err!=nil{err=errors.Join(err,h.Close())}}()
  h.store,err=persist.Open(filepath.Join(dir,"market.db"))
  if err!=nil{return nil,err}
