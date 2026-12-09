@@ -1,6 +1,6 @@
 module github.com/One-Piecs/longbridge-hub/v3
 
-go 1.24.0
+go 1.27.4
 
 require (
 	github.com/gorilla/websocket v1.5.0
