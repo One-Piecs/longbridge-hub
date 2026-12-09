@@ -27,7 +27,7 @@ if [[ -n "$candidate" ]]; then
   python3 "$root/deploy/v3/macos/verify-prebuilt.py" "$candidate" "$digest" "$stage/longbridge-hub-v3"
 else
   command -v go >/dev/null || fail 'Go required for source build'
-  (cd "$root/live" && CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -mod=readonly -trimpath -o "$stage/longbridge-hub-v3" .)
+  python3 "$root/deploy/v3/build-live.py" build "$stage/longbridge-hub-v3" --target darwin/arm64
 fi
 token=$(openssl rand -hex 32)
 [[ $token =~ ^[0-9a-f]{64}$ ]] || fail 'token generation failed'

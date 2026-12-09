@@ -41,11 +41,11 @@ jobs:
           $env:CGO_ENABLED='0'
           $candidate=Join-Path $env:RUNNER_TEMP 'hub-v3-candidate.exe'
           $verified=Join-Path $env:RUNNER_TEMP 'hub-v3-verified.exe'
-          Push-Location live
-          try {
-            go build -mod=readonly -trimpath -o $candidate .
-            if ($LASTEXITCODE -ne 0) { throw 'Candidate build failed' }
-          } finally { Pop-Location }
+          python deploy/v3/build-live.py build $candidate --target windows/amd64
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate build failed' }
+          $patch = python deploy/v3/sdk-profile-candidate/patch-digest.py
+          $v = & $candidate version | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $v.profile_extension -ne $true -or $v.profile_patch_sha256 -cne $patch) { throw 'Profile build identity mismatch' }
           $digest=(Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash.ToLowerInvariant()
           & .\deploy\v3\windows\verify-prebuilt.ps1 -Binary $candidate -Sha256 $digest -Destination $verified
           if ((Get-FileHash -LiteralPath $verified -Algorithm SHA256).Hash.ToLowerInvariant() -cne $digest) { throw 'Verified bytes mismatch' }
@@ -91,8 +91,8 @@ jobs:
       - run: go test -race -count=1 ./...
       - run: go vet ./...
       - run: go build -o /dev/null .
-      - name: Isolated raw quote profile SDK candidate
-        run: bash ../deploy/v3/sdk-profile-candidate/test.sh
+      - name: Default patched SDK module tests
+        run: python3 ../deploy/v3/build-live.py test
   macos-release-validation:
     name: Native macOS release validation
     if: github.event_name == 'workflow_dispatch' && inputs.release_validation
@@ -113,4 +113,7 @@ jobs:
         run: |
           go build ./cmd/hub-demo
           (cd persist && go build ./cmd/hub-cache-demo && go build ./cmd/hub-cache)
-          (cd live && go build -o /dev/null .)
+          python3 deploy/v3/build-live.py test
+          python3 deploy/v3/build-live.py build "$RUNNER_TEMP/longbridge-hub-v3" --target darwin/arm64
+          patch=$(python3 deploy/v3/sdk-profile-candidate/patch-digest.py)
+          "$RUNNER_TEMP/longbridge-hub-v3" version | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["profile_extension"] is True and v["profile_patch_sha256"]==sys.argv[1]' "$patch"

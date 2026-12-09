@@ -32,5 +32,5 @@ func writeVersion(w io.Writer)error{
 	return json.NewEncoder(w).Encode(v)
 }
 
-// Set only by the explicit, checksum-verified profile candidate builder.
+// Set by the default deployment builder using the verified SDK patch inputs.
 var profilePatchSHA256 string

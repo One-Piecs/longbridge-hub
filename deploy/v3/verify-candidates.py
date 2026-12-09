@@ -33,12 +33,14 @@ def verify(directory, commit, profile_patch=None):
         if p.is_symlink() or not p.is_file() or p.stat().st_size <= 0:
             raise ValueError("candidate must be a nonempty regular file")
     info = (directory / "BUILD-INFO").read_text().splitlines()
-    expected_info = ["channel=alpha-candidate", "commit=" + commit]
-    if profile_patch is not None:
-        if not re.fullmatch(r"[0-9a-f]{64}", profile_patch):
-            raise ValueError("invalid expected profile patch")
-        expected_info = ["channel=alpha-profile-candidate", "commit=" + commit,
-                         "sdk=github.com/longbridge/openapi-go@v0.33.0", "profile_patch_sha256=" + profile_patch]
+    # Default pin comes from this trusted source checkout, never the artifact.
+    if profile_patch is None:
+        profile_patch = subprocess.check_output([sys.executable, str(Path(__file__).resolve().parent /
+            "sdk-profile-candidate/patch-digest.py")], text=True).strip()
+    if not re.fullmatch(r"[0-9a-f]{64}", profile_patch):
+        raise ValueError("invalid expected profile patch")
+    expected_info = ["channel=alpha-candidate", "commit=" + commit,
+                     "sdk=github.com/longbridge/openapi-go@v0.33.0", "profile_patch_sha256=" + profile_patch]
     if len(info) != len(expected_info)+1 or info[:-1] != expected_info or not info[-1].startswith("go version go"):
         raise ValueError("wrong candidate build identity")
     checksums = {}
@@ -59,11 +61,13 @@ def verify(directory, commit, profile_patch=None):
         sdk = [x for x in lines if x.startswith(sdk_line)]
         if len(sdk)!=1:
             raise ValueError("SDK dependency missing")
-        # A local replacement is expected only in the explicit profile channel.
-        if profile_patch is not None and sdk[0] != sdk_line:
+        # A stock SDK must not pass the default deployment artifact check.
+        if sdk[0] != sdk_line:
             raise ValueError("profile SDK replacement missing")
-        if profile_patch is None and not sdk[0].startswith(sdk_line+"\th1:"):
-            raise ValueError("stock SDK identity mismatch")
+        build_lines = build.splitlines()
+        i = build_lines.index(sdk_line)
+        if i+1 >= len(build_lines) or not build_lines[i+1].startswith("\t=>\t"):
+            raise ValueError("profile SDK replacement metadata missing")
         for line in (
             "\tpath\t" + MODULE, "\tbuild\tGOOS=" + os_name,
             "\tbuild\tGOARCH=" + arch, "\tbuild\tCGO_ENABLED=0",

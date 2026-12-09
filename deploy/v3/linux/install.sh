@@ -58,7 +58,9 @@ if [[ -n "$candidate" ]]; then
 else
   command -v go >/dev/null || fail 'Go required for source build; use --binary with a trusted digest'
   grep -qx 'module github.com/One-Piecs/longbridge-hub/v3/live' "$root/live/go.mod" || fail 'not the V3 live module'
-  (cd "$root/live" && CGO_ENABLED=0 go build -trimpath -o "$stage/longbridge-hub-v3" .)
+  command -v python3 >/dev/null || fail 'Python 3 required for verified SDK source build'
+  case $(uname -m) in x86_64) arch=amd64;; aarch64|arm64) arch=arm64;; *) fail 'unsupported architecture';; esac
+  python3 "$root/deploy/v3/build-live.py" build "$stage/longbridge-hub-v3" --target "linux/$arch"
 fi
 token=$(openssl rand -hex 32)
 [[ $token =~ ^[0-9a-f]{64}$ ]] || fail 'failed to generate a token'

@@ -12,8 +12,13 @@ printf 'v2 unit sentinel\n' > "$HOME/.config/systemd/user/longbridge-hub.service
 cat > "$tmp/bin/go" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-[[ $PWD == */live && $1 == build && $2 == -trimpath && $3 == -o && $5 == . && $CGO_ENABLED == 0 ]]
-printf 'fake v3 binary\n' > "$4"
+exit 99
+EOF
+cat > "$tmp/bin/python3" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $# == 5 && $1 == */deploy/v3/build-live.py && $2 == build && $4 == --target && $5 == linux/* ]]
+printf 'fake v3 binary\n' > "$3"
 EOF
 cat > "$tmp/bin/systemctl" <<'EOF'
 #!/usr/bin/env bash

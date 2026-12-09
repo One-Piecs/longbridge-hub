@@ -32,6 +32,8 @@ jobs:
         run: |
           for f in deploy/v3/linux/*.sh deploy/v3/build-candidates.sh; do bash -n "$f"; done
           bash -n deploy/linux/deploy.sh
+          python3 -m py_compile deploy/v3/build-live.py
+          python3 deploy/v3/test-build-live.py
           bash deploy/v3/linux/test-install.sh
           bash deploy/v3/linux/test-unified.sh
           bash deploy/v3/linux/test-manage-service.sh
@@ -90,37 +92,11 @@ jobs:
           cmp "$candidate" "$RUNNER_TEMP/verified-prebuilt"
           chmod 700 "$RUNNER_TEMP/verified-prebuilt"
           bash deploy/v3/linux/factor-compatible.sh "$RUNNER_TEMP/verified-prebuilt" "$RUNNER_TEMP/verified-prebuilt"
+          patch=$(python3 deploy/v3/sdk-profile-candidate/patch-digest.py)
+          "$RUNNER_TEMP/verified-prebuilt" version | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["profile_extension"] is True and v["profile_patch_sha256"]==sys.argv[1]' "$patch"
       - uses: actions/upload-artifact@v4
         with:
           name: longbridge-hub-v3-alpha-candidates
           path: ${{ runner.temp }}/v3-candidates/
-          if-no-files-found: error
-          retention-days: 7
-
-  profile-candidates:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.24.x'
-          cache: false
-      - name: Build explicit profile-enabled candidates
-        run: bash deploy/v3/sdk-profile-candidate/build.sh "$RUNNER_TEMP/v3-profile-candidates"
-      - name: Verify profile manifest and executable identity
-        run: |
-          patch=$(python3 deploy/v3/sdk-profile-candidate/patch-digest.py)
-          python3 deploy/v3/verify-candidates.py "$RUNNER_TEMP/v3-profile-candidates" "$(git rev-parse HEAD)" "$patch"
-          candidate="$RUNNER_TEMP/v3-profile-candidates/longbridge-hub-v3-linux-amd64"
-          digest=$(sha256sum < "$candidate"); digest=${digest%% *}
-          bash deploy/v3/linux/verify-prebuilt.sh "$digest" "$candidate" "$RUNNER_TEMP/verified-profile"
-          chmod 700 "$RUNNER_TEMP/verified-profile"
-          "$RUNNER_TEMP/verified-profile" version | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["profile_extension"] is True and v["profile_patch_sha256"]==sys.argv[1]' "$patch"
-          bash deploy/v3/linux/factor-compatible.sh "$RUNNER_TEMP/verified-profile" "$RUNNER_TEMP/verified-profile"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: longbridge-hub-v3-alpha-profile-candidates
-          path: ${{ runner.temp }}/v3-profile-candidates/
           if-no-files-found: error
           retention-days: 7

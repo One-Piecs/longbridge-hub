@@ -17,7 +17,7 @@ if (Test-Path -LiteralPath $app) { throw 'Existing V3 directory refused; no adop
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 if (-not (Select-String -LiteralPath (Join-Path $root 'live\go.mod') -Pattern '^module github\.com/One-Piecs/longbridge-hub/v3/live$' -Quiet)) { throw 'Not V3 live module' }
 if ([bool]$Binary -ne [bool]$Sha256 -or ($Binary -and $Sha256 -cnotmatch '^[0-9a-f]{64}$')) { throw 'Specify Binary and trusted lowercase Sha256 together' }
-if (-not $Binary) { Get-Command go -ErrorAction Stop | Out-Null }
+if (-not $Binary) { Get-Command go -ErrorAction Stop | Out-Null; Get-Command python -ErrorAction Stop | Out-Null }
 # Explicit private DACL from directory creation; children inherit only user and SYSTEM.
 $acl = New-Object Security.AccessControl.DirectorySecurity
 $acl.SetAccessRuleProtection($true, $false)
@@ -38,17 +38,8 @@ if ($Binary) {
         [IO.File]::Move($stage,$bin)
     } finally { if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Force } }
 } else {
-$previous = @{}
-foreach ($key in @('CGO_ENABLED','GOOS','GOARCH')) { $previous[$key] = [Environment]::GetEnvironmentVariable($key,'Process') }
-Push-Location (Join-Path $root 'live')
-try {
-    $env:CGO_ENABLED = '0'; $env:GOOS = 'windows'; $env:GOARCH = 'amd64'
-    & go build -mod=readonly -trimpath -o $bin .
-    if ($LASTEXITCODE -ne 0) { throw 'V3 build failed; inspect partial private installation' }
-} finally {
-    Pop-Location
-    foreach ($key in $previous.Keys) { [Environment]::SetEnvironmentVariable($key,$previous[$key],'Process') }
-}
+    & python (Join-Path $root 'deploy\v3\build-live.py') build $bin --target windows/amd64
+    if ($LASTEXITCODE -ne 0) { throw 'Verified SDK build failed; inspect partial private installation' }
 }
 $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
 try {
