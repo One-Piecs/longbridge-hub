@@ -43,6 +43,21 @@ func (a *Aggregator) Bucket(market MarketCode, board string, session TradeSessio
 	return CandlestickTime(market, board, session, a.core.halfDays[market], period, unixSec)
 }
 
+// ResolveSession preserves the V2 correction for overnight mis-tagged trades.
+func (a *Aggregator) ResolveSession(market MarketCode, board string, session TradeSessionName, unixSec int64) TradeSessionName {
+	a.core.mu.Lock()
+	defer a.core.mu.Unlock()
+	return a.core.resolveSessionLocked(market, board, session, unixSec)
+}
+
+// CloseAt uses the same half-day and session-clipping rule as FinalizeDue.
+func (a *Aggregator) CloseAt(market MarketCode, board string, period PeriodKey, session TradeSessionName, open int64) (time.Time, bool) {
+	a.core.mu.Lock()
+	defer a.core.mu.Unlock()
+	st := &candleSeriesState{market: market, board: board, period: period}
+	return candleCloseAt(st, NormalizedCandlestick{Time: open, Session: session}, a.core.halfDays[market])
+}
+
 func (a *Aggregator) OnTrades(symbol string, market MarketCode, trades []NormalizedTrade) []NormalizedPushCandlestick {
 	return a.core.onTrades(symbol, market, trades)
 }

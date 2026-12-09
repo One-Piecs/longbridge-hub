@@ -3,8 +3,6 @@ package hub
 import (
 	"sort"
 	"time"
-
-	"github.com/One-Piecs/longbridge-hub/v3/internal/candleagg"
 )
 
 const (
@@ -36,7 +34,7 @@ func (s *desktopCandleState) scheduleRepair(open int64) {
 		return
 	}
 	if p, ok := s.pending[open]; !ok {
-		s.pending[open] = candleRepair{next: time.UnixMilli(open).Add(candleRepairWait)}
+		s.pending[open] = candleRepair{next: s.repairAt(open)}
 	} else if p.missing {
 		// The previously absent label now has a real trade. Missing a
 		// provider row after the retry budget is no longer acceptable.
@@ -66,16 +64,22 @@ func (s *desktopCandleState) observeMinute(open int64) error {
 	if time.UnixMilli(previous).In(loc).Format("2006-01-02") != time.UnixMilli(open).In(loc).Format("2006-01-02") {
 		return nil
 	}
-	missing := (open-previous)/60000 - 1
+	previousSession, previousOK := s.labelSession(previous)
+	currentSession, currentOK := s.labelSession(open)
+	if !previousOK || !currentOK || previousSession != currentSession {
+		return nil
+	}
+	step := desktopCandlePeriod(s.q.Period).Milliseconds()
+	missing := (open-previous)/step - 1
 	if missing > maxCandleGap {
 		return ErrTradeInterrupted
 	}
-	for at := previous + 60000; at < open; at += 60000 {
-		if _, ok := s.agg.Bucket(candleagg.MarketUS, s.board, candleagg.TradeSessionIntraday, candleagg.Period1m, at/1000); !ok {
+	for at := previous + step; at < open; at += step {
+		if session, ok := s.labelSession(at); !ok || session != currentSession {
 			continue
 		}
 		if _, exists := s.pending[at]; !exists && !s.repaired[at] {
-			s.pending[at] = candleRepair{next: time.UnixMilli(at).Add(candleRepairWait), missing: true}
+			s.pending[at] = candleRepair{next: s.repairAt(at), missing: true}
 		}
 	}
 	if len(s.pending) > maxCandleRepairs {
@@ -115,7 +119,7 @@ func (s *desktopCandleState) repair(due []int64, series Series, pullErr error, n
 		if !ok {
 			continue
 		}
-		if b, found := rows[open]; found && !now.Before(time.UnixMilli(open).Add(candleRepairWait)) {
+		if b, found := rows[open]; found && !now.Before(s.repairAt(open)) {
 			o, e1 := displayPrice(b.Open)
 			h, e2 := displayPrice(b.High)
 			l, e3 := displayPrice(b.Low)
@@ -137,7 +141,7 @@ func (s *desktopCandleState) repair(due []int64, series Series, pullErr error, n
 			if p.missing && pullErr == nil {
 				// Absence may mean no trade, not confirmed loss. Explicitly
 				// report an unverified label and never fabricate OHLCV.
-				out = append(out, DesktopCandleEvent{Kind: "gap", Source: "longbridge", Quality: "unverified_gap", GapFromMS: open, GapToMS: open + 60000})
+				out = append(out, DesktopCandleEvent{Kind: "gap", Source: "longbridge", Quality: "unverified_gap", GapFromMS: open, GapToMS: s.bucketClose(open).UnixMilli()})
 				delete(s.pending, open)
 				continue
 			}

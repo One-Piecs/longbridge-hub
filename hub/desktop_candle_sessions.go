@@ -1,0 +1,133 @@
+package hub
+
+import (
+	"time"
+
+	"github.com/One-Piecs/longbridge-hub/v3/internal/candleagg"
+)
+
+// Only periods with native provider history and V2 trade-driven bucketing
+// are admitted. Daily/index candles require the separate quote event path.
+func desktopCandlePeriod(period string) time.Duration {
+	switch period {
+	case "1m", "":
+		return time.Minute
+	case "5m":
+		return 5 * time.Minute
+	case "15m":
+		return 15 * time.Minute
+	case "30m":
+		return 30 * time.Minute
+	case "1h":
+		return time.Hour
+	default:
+		return 0
+	}
+}
+
+func (s *desktopCandleState) period() candleagg.PeriodKey {
+	if s.q.Period == "" {
+		return candleagg.Period1m
+	}
+	return candleagg.PeriodKey(s.q.Period)
+}
+
+func (s *desktopCandleState) sessionMode() candleagg.SessionMode {
+	if s.q.Session == "all" {
+		return candleagg.SessionAll
+	}
+	return candleagg.SessionIntraday
+}
+
+func (s *desktopCandleState) tradeBucket(t BatchTrade) (int64, candleagg.TradeSessionName, bool) {
+	var session candleagg.TradeSessionName
+	switch t.Session {
+	case "regular":
+		session = candleagg.TradeSessionIntraday
+	case "pre":
+		session = candleagg.TradeSessionPre
+	case "post":
+		session = candleagg.TradeSessionPost
+	case "overnight":
+		session = candleagg.TradeSessionOvernight
+	default:
+		return 0, "", false
+	}
+	session = s.agg.ResolveSession(candleagg.MarketUS, s.board, session, t.EventAt/1000)
+	if s.q.Session != "all" && session != candleagg.TradeSessionIntraday {
+		return 0, "", false
+	}
+	open, ok := s.agg.Bucket(candleagg.MarketUS, s.board, session, s.period(), t.EventAt/1000)
+	return open * 1000, session, ok
+}
+
+// The SDK history projection does not expose the upstream session tag.
+// Only a uniquely matching, session-aligned label can seed a live bucket.
+// Earlier provider rows remain untouched in the display snapshot.
+func (s *desktopCandleState) labelSession(open int64) (candleagg.TradeSessionName, bool) {
+	candidates := []candleagg.TradeSessionName{candleagg.TradeSessionIntraday}
+	if s.q.Session == "all" {
+		candidates = append(candidates, candleagg.TradeSessionPre, candleagg.TradeSessionPost, candleagg.TradeSessionOvernight)
+	}
+	var result candleagg.TradeSessionName
+	for _, session := range candidates {
+		if label, ok := s.agg.Bucket(candleagg.MarketUS, s.board, session, s.period(), open/1000); ok && label*1000 == open {
+			if result != "" {
+				return "", false
+			}
+			result = session
+		}
+	}
+	return result, result != ""
+}
+
+func (s *desktopCandleState) bucketClose(open int64) time.Time {
+	if s.agg != nil {
+		if session, ok := s.labelSession(open); ok {
+			if end, ok := s.agg.CloseAt(candleagg.MarketUS, s.board, s.period(), session, open/1000); ok {
+				return end
+			}
+		}
+	}
+	return time.UnixMilli(open).Add(desktopCandlePeriod(s.q.Period))
+}
+
+func (s *desktopCandleState) repairAt(open int64) time.Time {
+	return s.bucketClose(open).Add(5 * time.Second)
+}
+
+// Bootstrap only from a trade in the bucket that is active when received.
+// Old delayed pushes must not initialize the current display.
+func (s *desktopCandleState) bootstrapBoundary(batch TradeBatch) (int64, bool) {
+	for _, t := range batch.Trades {
+		open, session, ok := s.tradeBucket(t)
+		if !ok {
+			continue
+		}
+		received, ok := s.agg.Bucket(candleagg.MarketUS, s.board, session, s.period(), batch.ReceivedAt/1000)
+		if ok && received*1000 == open {
+			return open, true
+		}
+	}
+	return 0, false
+}
+
+func candleTradingDate(session string, at time.Time) string {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		return ""
+	}
+	at = at.In(loc)
+	if session == "all" {
+		// Before the date-gated 23/5 cutover, the global session began at
+		// 20:00. Later dates reserve 20:00-21:00 for maintenance.
+		start := 20
+		if at.Format("2006-01-02") >= candleagg.US235Cutover {
+			start = 21
+		}
+		if at.Hour() >= start {
+			at = at.AddDate(0, 0, 1)
+		}
+	}
+	return at.Format("2006-01-02")
+}

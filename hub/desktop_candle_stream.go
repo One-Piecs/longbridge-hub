@@ -42,7 +42,7 @@ type DesktopCandleEvent struct {
 }
 
 // DesktopCandleStream joins the shared native trade stream to the ported V2
-// aggregation core. USMain regular 1m supports raw history and guarded forward display.
+// aggregation core. USMain supported intraday periods support raw and guarded forward display.
 // The aggregator always consumes raw history and trades; forward display
 // is admitted only after a same-day completed-bar price comparison.
 func (s *QuoteService) desktopCandleAttempt(ctx context.Context, q Query, consume func(DesktopCandleEvent) error) error {
@@ -50,7 +50,7 @@ func (s *QuoteService) desktopCandleAttempt(ctx context.Context, q Query, consum
 	if err != nil || consume == nil {
 		return ErrInvalid
 	}
-	if q.Period != "1m" || q.Session != "regular" || !strings.HasSuffix(q.Symbol, ".US") {
+	if desktopCandlePeriod(q.Period) == 0 || !strings.HasSuffix(q.Symbol, ".US") {
 		return ErrUnsupported
 	}
 	p, ok := s.hub.p.(DesktopCandleMetadataProvider)
@@ -79,7 +79,7 @@ func (s *QuoteService) desktopCandleAttempt(ctx context.Context, q Query, consum
 	if err != nil {
 		return err
 	}
-	seed, raw, err := s.desktopCandleSeeds(call, q)
+	seed, raw, err := s.desktopCandleSeeds(call, q, state)
 	if err != nil {
 		return err
 	}
@@ -153,18 +153,19 @@ func (s *QuoteService) desktopCandleAttempt(ctx context.Context, q Query, consum
 				return err
 			}
 			now := time.Now()
-			if q.Adjustment == "forward" && !sameCandleDay(seedAt, now) {
+			if q.Adjustment == "forward" && candleTradingDate(q.Session, seedAt) != candleTradingDate(q.Session, now) {
 				return ErrTradeInterrupted
 			}
 			if !state.seeded {
-				if !hasCurrentRegularTrade(batch) {
+				boundary, ok := state.bootstrapBoundary(batch)
+				if !ok {
 					continue
 				}
 				// Show the first live minute immediately, following the V2
 				// overlapping-tail policy. Its volume is not authoritative.
-				state.boundary = time.UnixMilli(batch.ReceivedAt).Truncate(time.Minute).UnixMilli()
+				state.boundary = boundary
 				if seedAt.UnixMilli() < state.boundary {
-					seed, initial, err = s.desktopCandleSeeds(life, q)
+					seed, initial, err = s.desktopCandleSeeds(life, q, state)
 					if err != nil {
 						return err
 					}
@@ -196,6 +197,9 @@ func (s *QuoteService) desktopCandleAttempt(ctx context.Context, q Query, consum
 				return err
 			}
 		case now := <-ticker.C:
+			if q.Adjustment == "forward" && candleTradingDate(q.Session, seedAt) != candleTradingDate(q.Session, now) {
+				return ErrTradeInterrupted
+			}
 			if !state.seeded {
 				continue
 			}
@@ -212,7 +216,7 @@ func (s *QuoteService) desktopCandleAttempt(ctx context.Context, q Query, consum
 			}
 			repairQuery := q
 			repairQuery.Count = 32
-			rows, pullErr := s.desktopCandleRepairRows(life, repairQuery, due)
+			rows, pullErr := s.desktopCandleRepairRows(life, repairQuery, due, state)
 			if err := life.Err(); err != nil {
 				return err
 			}
@@ -271,6 +275,7 @@ func newDesktopCandleState(q Query, m DesktopCandleMetadata, now time.Time) (*de
 		}
 	}
 	a := candleagg.New()
+	a.SetOvernightSynthesis(q.Session == "all")
 	a.SetCalendar(candleagg.MarketUS, m.From, m.To, m.TradeDays, m.HalfDays, m.FetchedAt, time.Hour)
 	return &desktopCandleState{q: q, board: m.Board, agg: a}, nil
 }
@@ -298,12 +303,19 @@ func (s *desktopCandleState) seed(series Series) error {
 			bar.OpenAt%60000 != 0 || bar.OpenAt > s.boundary {
 			return ErrInvalid
 		}
+		if bar.OpenAt != s.boundary {
+			continue
+		}
+		session, ok := s.labelSession(bar.OpenAt)
+		if !ok {
+			return ErrTradeInterrupted
+		}
 		rows = append(rows, candleagg.NormalizedCandlestick{
 			Time: bar.OpenAt / 1000, Open: o, High: h, Low: l, Close: c,
-			Volume: bar.Volume, Session: candleagg.TradeSessionIntraday,
+			Volume: bar.Volume, Session: session,
 		})
 	}
-	s.agg.Subscribe(s.q.Symbol, candleagg.MarketUS, candleagg.Period1m, candleagg.SessionIntraday, s.board, rows)
+	s.agg.Subscribe(s.q.Symbol, candleagg.MarketUS, s.period(), s.sessionMode(), s.board, rows)
 	s.seeded = true
 	s.pending = make(map[int64]candleRepair)
 	s.repaired = make(map[int64]bool)
@@ -323,26 +335,20 @@ func (s *desktopCandleState) apply(batch TradeBatch, now time.Time) ([]DesktopCa
 	}
 	trades := make([]candleagg.NormalizedTrade, 0, len(batch.Trades))
 	for _, t := range batch.Trades {
-		if t.Session != "regular" {
-			continue
-		}
-		if t.EventAt < s.boundary {
+		open, session, ok := s.tradeBucket(t)
+		if !ok || open < s.boundary {
 			// A late trade before the disjoint boundary belongs to the
 			// history layer. Do not add it to an already pulled bar.
 			continue
 		}
-		minute := time.UnixMilli(t.EventAt).Truncate(time.Minute).UnixMilli()
+		minute := open
 		if s.repaired[minute] {
 			// A late trade must not overwrite a provider-corrected row.
 			continue
 		}
 		at := time.UnixMilli(t.EventAt)
-		if s.agg.CalendarSkipReason(candleagg.MarketUS, candleagg.TradeSessionIntraday, at, now) != "" {
+		if s.agg.CalendarSkipReason(candleagg.MarketUS, session, at, now) != "" {
 			return nil, ErrTradeInterrupted
-		}
-		if _, ok := s.agg.Bucket(candleagg.MarketUS, s.board, candleagg.TradeSessionIntraday, candleagg.Period1m, t.EventAt/1000); !ok {
-			// A provider regular tag outside the V2 session is not a regular bar.
-			continue
 		}
 		if err := s.observeMinute(minute); err != nil {
 			return nil, err
@@ -358,7 +364,7 @@ func (s *desktopCandleState) apply(batch TradeBatch, now time.Time) ([]DesktopCa
 		trades = append(trades, candleagg.NormalizedTrade{
 			Time: t.EventAt / 1000, Price: price, Volume: t.Size,
 			TradeType: t.TradeType, Direction: strconv.FormatInt(int64(t.Direction), 10),
-			TradeSession: candleagg.TradeSessionIntraday,
+			TradeSession: session,
 		})
 	}
 	updates := s.agg.OnTrades(s.q.Symbol, candleagg.MarketUS, trades)

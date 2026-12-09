@@ -3,7 +3,7 @@
 Engine.DesktopCandleStream joins the shared SDK trade dispatcher, provider
 history, provider security board and trading calendar to the ported V2
 aggregator. No database, factor registration, cache consent or research
-checkpoint is involved. The initial capability is USMain, regular, 1m raw and guarded forward display. Unsupported combinations must fail and may use a separate fallback.
+checkpoint is involved. The initial capability is USMain intraday raw and guarded forward display. Unsupported combinations must fail and may use a separate fallback.
 
 The initial history snapshot is emitted immediately. On the first regular
 trade received in its event minute, the stream adopts the current minute
@@ -19,8 +19,7 @@ the stream; no synthetic missing bar or durable coverage is asserted.
 
 The V2 local close flag is separate from Bar.Confirmed (nil). The
 float-derived display bar is not a durable exact-decimal observation.
-Calendar failure or an aggregator gap ends the attempt; extended sessions,
-other markets/periods, quote-driven candles,
+Calendar failure or an aggregator gap ends the attempt; other markets/periods, quote-driven candles,
 per-series coalescing and OpenBar integration are follow-up work.
 
 Recovery now wraps each fully drained attempt in a new generation. A
@@ -48,3 +47,16 @@ No witness (including the first trading minute), a mismatch, or a changed
 trading date requires provider polling or a new attempt; no fabricated
 factor or persistent factor registration is used. This guard is evidence
 of observed equality, not a guarantee of future price basis equality.
+
+Intraday production candidates now use the V2 session-anchored buckets for
+1m, 5m, 15m, 30m and 1h, including regular and all-session requests. Each
+attempt owns its aggregation state; RTH and ETH never share a seed. Only
+the uniquely session-aligned current raw history row seeds a live bucket.
+Repairs start five seconds after the actual clipped session bucket close.
+Overnight synthesis is enabled only for all-session attempts; the V2
+23/5 schedule and date-gated maintenance window apply. Provider history
+session labels are not exposed by the stock SDK: current seed labels are
+checked against the V2 session schedule, not treated as authoritative.
+Forward evidence is restricted to the current trading date, including the
+overnight business-day transition. Real overnight provider entitlement,
+seed and correction coverage still require live validation.

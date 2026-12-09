@@ -37,14 +37,18 @@ func sameCandlePrices(a, b Bar) bool {
 // A matching observed row is not a factor record or proof of future
 // equality: current raw updates remain provisional and are rechecked on
 // every repair. Older dates may be adjusted and are never compared.
-func compareForwardDisplay(raw, forward Series, now time.Time, required []int64) error {
+func compareForwardDisplay(raw, forward Series, now time.Time, required []int64, closeAt ...func(int64) time.Time) error {
 	if raw.Symbol != forward.Symbol || raw.Period != forward.Period || raw.Session != forward.Session ||
 		raw.Source != "longbridge" || forward.Source != "longbridge" || raw.Adjustment != "none" || forward.Adjustment != "forward" {
 		return ErrCandleBasis
 	}
 	eligible := func(open int64) bool {
 		at := time.UnixMilli(open)
-		return sameCandleDay(at, now) && !now.Before(at.Add(candleRepairWait))
+		end := at.Add(desktopCandlePeriod(raw.Period))
+		if len(closeAt) > 0 {
+			end = closeAt[0](open)
+		}
+		return candleTradingDate(raw.Session, at) == candleTradingDate(raw.Session, now) && !now.Before(end.Add(5*time.Second))
 	}
 	rawRows := make(map[int64]Bar, len(raw.Bars))
 	for _, b := range raw.Bars {
@@ -77,7 +81,7 @@ func compareForwardDisplay(raw, forward Series, now time.Time, required []int64)
 	return nil
 }
 
-func (s *QuoteService) desktopCandleSeeds(ctx context.Context, q Query) (display, raw Series, err error) {
+func (s *QuoteService) desktopCandleSeeds(ctx context.Context, q Query, state *desktopCandleState) (display, raw Series, err error) {
 	display, err = s.DesktopHistory(ctx, q, 0)
 	if err != nil {
 		return Series{}, Series{}, err
@@ -91,13 +95,13 @@ func (s *QuoteService) desktopCandleSeeds(ctx context.Context, q Query) (display
 	if err != nil {
 		return Series{}, Series{}, err
 	}
-	if err = compareForwardDisplay(raw, display, time.Now(), nil); err != nil {
+	if err = compareForwardDisplay(raw, display, time.Now(), nil, state.bucketClose); err != nil {
 		return Series{}, Series{}, err
 	}
 	return display, raw, nil
 }
 
-func (s *QuoteService) desktopCandleRepairRows(ctx context.Context, q Query, due []int64) (Series, error) {
+func (s *QuoteService) desktopCandleRepairRows(ctx context.Context, q Query, due []int64, state *desktopCandleState) (Series, error) {
 	display, err := s.DesktopHistory(ctx, q, 0)
 	if err != nil || q.Adjustment == "none" {
 		return display, err
@@ -108,7 +112,7 @@ func (s *QuoteService) desktopCandleRepairRows(ctx context.Context, q Query, due
 	if err != nil {
 		return Series{}, err
 	}
-	if err = compareForwardDisplay(raw, display, time.Now(), due); err != nil {
+	if err = compareForwardDisplay(raw, display, time.Now(), due, state.bucketClose); err != nil {
 		return Series{}, errors.Join(ErrCandleBasis, err)
 	}
 	return display, nil

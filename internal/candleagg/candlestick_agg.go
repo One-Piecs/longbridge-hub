@@ -1375,7 +1375,11 @@ func (a *candlestickAggregator) CalendarSkipReason(market MarketCode, session Tr
 // Monday's session.
 func overnightBusinessDay(schedule marketSchedule, eventTime time.Time) string {
 	local := eventTime.In(schedule.location)
-	if local.Hour() >= 21 {
+	startHour := 20
+	if local.Format("2006-01-02") >= US235Cutover {
+		startHour = 21
+	}
+	if local.Hour() >= startHour {
 		local = local.AddDate(0, 0, 1)
 	}
 	return local.Format("2006-01-02")
