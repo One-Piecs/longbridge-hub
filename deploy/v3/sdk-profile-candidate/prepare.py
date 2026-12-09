@@ -56,3 +56,20 @@ for name in ("oauth-isolated.go","oauth-isolated_test.go"):
     target=dst/"oauth"/("hub_"+name.replace("oauth-",""))
     if target.exists():raise SystemExit("SDK extension path conflict")
     target.write_text((here/(name+".txt")).read_text())
+
+
+patch_file("quote/options.go", [
+    ('import (\n','import (\n\t"net/http"\n\t"net/url"\n'),
+    ("\treconnectCallbacks []func(resubFlag bool)\n","\treconnectCallbacks []func(resubFlag bool)\n\thubProxyExplicit bool\n\thubProxy func(*http.Request)(*url.URL,error)\n"),
+])
+with (dst/"quote/options.go").open("a") as f:
+    f.write("""
+ // WithHubWSProxy is instance-local. A nil function means explicit direct.
+ func WithHubWSProxy(proxy func(*http.Request)(*url.URL,error)) Option {
+     return func(o *Options){o.hubProxyExplicit=true;o.hubProxy=proxy}
+ }
+""")
+patch_file("quote/core.go", [
+    ("\terr := cl.Dial(ctx, opts.quoteURL,","\tdialOpts := []client.DialOption{client.WithAuthTokenGetter(getOTP),client.AuthTimeout(opts.lbOpts.AuthTimeout),client.DialTimeout(opts.lbOpts.Timeout),client.MinGzipSize(opts.lbOpts.MinGzipSize),client.ReadBufferSize(opts.lbOpts.ReadBufferSize),client.ReadQueueSize(opts.lbOpts.ReadQueueSize),client.WriteQueueSize(opts.lbOpts.WriteQueueSize)}\n\tif opts.hubProxyExplicit { dialOpts=append(dialOpts,client.WithHubWSProxy(opts.hubProxy)) }\n\terr := cl.Dial(ctx, opts.quoteURL,"),
+    ("\t\tclient.WithAuthTokenGetter(getOTP),\n\t\tclient.AuthTimeout(opts.lbOpts.AuthTimeout),\n\t\tclient.DialTimeout(opts.lbOpts.Timeout),\n\t\tclient.MinGzipSize(opts.lbOpts.MinGzipSize),\n\t\tclient.ReadBufferSize(opts.lbOpts.ReadBufferSize),\n\t\tclient.ReadQueueSize(opts.lbOpts.ReadQueueSize),\n\t\tclient.WriteQueueSize(opts.lbOpts.WriteQueueSize),\n","\t\tdialOpts...,\n"),
+])

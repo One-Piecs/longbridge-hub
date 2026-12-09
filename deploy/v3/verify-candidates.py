@@ -68,6 +68,12 @@ def verify(directory, commit, profile_patch=None):
         i = build_lines.index(sdk_line)
         if i+1 >= len(build_lines) or not build_lines[i+1].startswith("\t=>\t"):
             raise ValueError("profile SDK replacement metadata missing")
+        proto_line = "\tdep\tgithub.com/longbridge/openapi-protocol/go\tv0.5.0"
+        if proto_line not in lines:
+            raise ValueError("isolated Protocol SDK replacement missing")
+        i = build_lines.index(proto_line)
+        if i+1 >= len(build_lines) or not build_lines[i+1].startswith("\t=>\t"):
+            raise ValueError("isolated Protocol replacement metadata missing")
         for line in (
             "\tpath\t" + MODULE, "\tbuild\tGOOS=" + os_name,
             "\tbuild\tGOARCH=" + arch, "\tbuild\tCGO_ENABLED=0",

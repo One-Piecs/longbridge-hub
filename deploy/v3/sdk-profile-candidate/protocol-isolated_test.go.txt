@@ -1,0 +1,49 @@
+package client
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	protocol "github.com/longbridge/openapi-protocol/go"
+)
+
+func TestHubWSProxyIsolation(t *testing.T){
+	var first,second atomic.Int32
+	proxy:=func(n *atomic.Int32)*httptest.Server{
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+			if r.Method!="CONNECT"||r.Host!="hub-ws.invalid:443"{t.Error("unexpected CONNECT target",r.Method,r.Host)}
+			n.Add(1)
+			w.WriteHeader(http.StatusForbidden)
+		}))
+	}
+	a,b:=proxy(&first),proxy(&second);defer a.Close();defer b.Close()
+	pa,_:=url.Parse(a.URL);pb,_:=url.Parse(b.URL)
+	t.Setenv("HTTPS_PROXY",b.URL)
+	t.Setenv("NO_PROXY","*")
+	ctx,cancel:=context.WithTimeout(context.Background(),5*time.Second);defer cancel()
+	h:=&protocol.Handshake{Version:1,Codec:protocol.CodecProtobuf,Platform:protocol.PlatformOpenapi}
+	l:=&protocol.DefaultLogger{}
+	dial:=func(o *DialOptions){
+		u,_:=url.Parse("wss://hub-ws.invalid/v2")
+		conn,e:=dialWSConn(ctx,l,u,h,o)
+		if e==nil{conn.Close(nil);t.Fatal("refusing proxy unexpectedly succeeded")}
+	}
+	oa:=newDialOptions(WithHubWSProxy(http.ProxyURL(pa)))
+	ob:=newDialOptions(WithHubWSProxy(http.ProxyURL(pb)))
+	dial(oa);dial(ob);dial(oa) // Same stored options are used on reconnect.
+	if first.Load()!=2||second.Load()!=1{t.Fatal("instance proxy lost or bypassed",first.Load(),second.Load())}
+	var direct atomic.Int32
+	server:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+		direct.Add(1);w.WriteHeader(403)
+	}))
+	defer server.Close()
+	u,_:=url.Parse("ws"+server.URL[4:])
+	conn,e:=dialWSConn(ctx,l,u,h,newDialOptions(WithHubWSProxy(nil)))
+	if e==nil{conn.Close(nil);t.Fatal("unexpected handshake success")}
+	if direct.Load()!=1||first.Load()!=2||second.Load()!=1{t.Fatal("explicit direct route not isolated")}
+}

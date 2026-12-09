@@ -16,6 +16,7 @@ LIVE = ROOT / "live"
 PATCH = HERE / "sdk-profile-candidate"
 TARGETS = ("linux/amd64", "linux/arm64", "darwin/arm64", "windows/amd64")
 SDK = "github.com/longbridge/openapi-go@v0.33.0"
+PROTOCOL = "github.com/longbridge/openapi-protocol/go@v0.5.0"
 ENV = dict(os.environ, GOWORK="off", GOFLAGS="")
 # Ignore persistent user GOENV settings (e.g. alternate build flags or target).
 ENV["GOENV"] = "off"
@@ -38,7 +39,11 @@ def patch_digest():
 def prepare(work):
     meta = work / "sdk.json"
     meta.write_bytes(run("go", "mod", "download", "-json", SDK, capture=True))
+    proto_meta = work / "protocol.json"
+    proto_meta.write_bytes(run("go", "mod", "download", "-json", PROTOCOL, capture=True))
     run("go", "mod", "verify")
+    proto = work / "protocol"
+    run(sys.executable, PATCH / "prepare-protocol.py", proto_meta, proto)
     sdk = work / "sdk"
     run(sys.executable, PATCH / "prepare.py", meta, sdk)
     mod = work / "profile.mod"
@@ -46,11 +51,13 @@ def prepare(work):
     shutil.copyfile(LIVE / "go.sum", work / "profile.sum")
     run("go", "mod", "edit", "-modfile=" + str(mod),
         "-replace=github.com/longbridge/openapi-go=" + sdk.as_posix(),
+        "-replace=github.com/longbridge/openapi-protocol/go=" + proto.as_posix(),
         "-replace=github.com/One-Piecs/longbridge-hub/v3=" + ROOT.as_posix(),
         "-replace=github.com/One-Piecs/longbridge-hub/v3/persist=" + (ROOT / "persist").as_posix())
     run("gofmt", "-w", sdk / "quote/core.go", sdk / "quote/hub_profile_extension.go",
         sdk / "quote/hub_profile_extension_test.go", sdk / "oauth/oauth.go",
-        sdk / "oauth/hub_isolated.go", sdk / "oauth/hub_isolated_test.go", sdk / "config/config.go")
+        sdk / "oauth/hub_isolated.go", sdk / "oauth/hub_isolated_test.go", sdk / "config/config.go", sdk / "quote/options.go",
+        proto / "client/options.go", proto / "client/ws_conn.go", proto / "client/hub_isolated_test.go")
     return mod
 
 
@@ -112,6 +119,8 @@ def main():
                 "github.com/longbridge/openapi-go/quote", "-run", "^TestHubRawProfileCandidate$")
             run("go", "test", "-modfile=" + str(mod), "-mod=readonly", "-race", "-count=1",
                 "github.com/longbridge/openapi-go/oauth", "-run", "^TestHubCachedOAuthIsolation$")
+            run("go", "test", "-modfile=" + str(mod), "-mod=readonly", "-race", "-count=1",
+                "github.com/longbridge/openapi-protocol/go/client", "-run", "^TestHubWSProxyIsolation$")
             run("go", "test", "-modfile=" + str(mod), "-mod=readonly", "-race", "-count=1", "./runtime")
         elif args.command == "build":
             build(mod, args.target, args.output, digest, "auto")

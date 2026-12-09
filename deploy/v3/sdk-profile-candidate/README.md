@@ -45,3 +45,11 @@ http.DefaultClient or oauth2.HTTPClient in a request context. Legacy CLI OAuth
 behavior is unchanged except implicit .env autoload is removed in verified
 builds (use managed hub.env or explicit exported variables). Native factory
 is not enabled until WS/reconnect isolation is verified.
+
+The same verified builder now checks the pinned Protocol go/v0.5.0 module
+and adds an explicit per-client WebSocket proxy option. The option travels
+with DialOptions through the existing reconnect path; omitted option
+preserves CLI behavior, explicit nil means direct. No global dialer registry
+mutation. The offline CONNECT fixture checks two independent proxy instances,
+reused dial options and explicit direct mode. Reconnect shutdown and full
+SDK factory integration remain separate gates.
