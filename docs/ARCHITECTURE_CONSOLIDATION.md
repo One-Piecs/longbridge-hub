@@ -242,3 +242,10 @@ and cache-only sync plan. HTTP retains its existing parsing, wire and error
 mapping. Native adds sync plan, priority sync, quote budget and permission
 probe. These are the same underlying admission services, not duplicate
 upstream providers. Full HTTP/Native parity and OpenBar integration remain.
+
+P4 shared-session contract fixture drives both the Native facade and actual
+HTTP handlers over one Engine session. It compares cache/plan results,
+normalization, local quota use, permission snapshot and refresh admission,
+and quote pull/probe budget exhaustion. HTTP is exercised with in-memory
+requests, never a second provider. This is partial parity evidence, not
+full parity for streaming, audit, compatibility or administrative writes.
