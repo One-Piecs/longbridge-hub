@@ -220,3 +220,15 @@ Factors reads the owner-configured factor source with a bounded local lane
 and causal selection. No raw store, dataset scope override or factor write
 API is exposed. Synthetic persistent fixture checks pagination, cursor
 identity, read-only factor selection and no upstream calls by reads.
+
+P3.9 integration gate: the external runtime test package exercises the public
+Native API while the host owns port 44131, confirms the port stays unbound
+when the host releases it, and compares host environment, standard logger
+and default HTTP globals. A test-only child runs the real HTTP Runtime to
+verify cross-process provider owner exclusion in both directions, with
+different data directories and successful handoff after Close. Native history
+fixtures reopen the same database and resume the durable cursor/factor record.
+Architecture inventory rejects direct listener/process imports in Native and
+Engine assembly; provider may use network libraries for outbound I/O. The
+installer workflow now includes native and related core path changes.
+These are offline tests; no live provider account or formal release is claimed.

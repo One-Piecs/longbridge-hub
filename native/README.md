@@ -25,3 +25,8 @@ writes and full transport parity remain subsequent tasks.
 No listener, bearer token, subprocess, raw store or SDK handle is exposed.
 Stream callbacks must return on cancellation and cannot synchronously
 wait for their own Engine to close.
+
+The development integration suite covers the occupied legacy port, host
+global preservation, real cross-process HTTP/Native owner exclusion, and
+SQLite reopening with pinned snapshots and revision cursors. The test-only
+child process is a competing HTTP owner, not a Native startup dependency.

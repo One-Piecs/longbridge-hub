@@ -61,4 +61,15 @@ func TestNativePersistentCursorAndFactors(t *testing.T){
  if src.calls.Load()!=1{t.Fatal("read accessed provider")}
  if err=e.Close(ctx);err!=nil{t.Fatal(err)}
  if _,err=e.HistorySnapshot(ctx,q,1,nil);!errors.Is(err,ErrClosed){t.Fatal(err)}
+ // A new Engine reopens the same data directory; durable cursor identity
+ // and factor registration survive shutdown without another provider fetch.
+ reopened:=newEngine(opts,f);defer reopened.Close(context.Background())
+ if err=reopened.Start(ctx);err!=nil{t.Fatal(err)}
+ pinned,err:=reopened.HistorySnapshot(ctx,q,10,&page.Cursor)
+ if err!=nil||len(pinned.Bars)!=2||pinned.Cursor!=page.Cursor{t.Fatal(pinned,err)}
+ events3,err:=reopened.HistoryRevisions(ctx,key,&page.Cursor.EventCursor,10)
+ if err!=nil||len(events3.Events)!=0||events3.Cursor!=page.Cursor.EventCursor{t.Fatal(events3,err)}
+ got,err=reopened.Factors(ctx,key,rec.Basis,time.Time{})
+ if err!=nil||got.ID!=rec.ID||src.calls.Load()!=1{t.Fatal(got,err)}
+ if err=reopened.Close(ctx);err!=nil{t.Fatal(err)}
 }

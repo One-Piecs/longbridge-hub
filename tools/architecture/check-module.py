@@ -26,6 +26,17 @@ def inventory(root, module_dirs):
             expected = MODULE if directory == "." else MODULE+"/"+directory
             if obj.get("Module", {}).get("Path") != expected or path in packages:
                 raise SystemExit("unexpected package/module identity: " + path)
+            relative = path.removeprefix(MODULE + "/")
+            # Native composition and shared Engine must not start child
+            # processes or directly create network listeners. Provider
+            # transport legitimately imports net/http and net for outbound I/O.
+            direct = set(obj.get("Imports", []))
+            if relative == "native" or relative.startswith(("native/", "internal/engine")):
+                forbidden = direct & {"os/exec", "net", "net/http", "net/http/httptest"}
+                if forbidden:
+                    raise SystemExit("forbidden native assembly imports: " + path + " -> " + repr(sorted(forbidden)))
+            if relative.startswith("internal/provider/") and "os/exec" in direct:
+                raise SystemExit("provider must not spawn a process: " + path)
             packages[path] = {key: sorted(p for p in obj.get(key, []) if p.startswith(MODULE+"/"))
                               for key in ("Imports", "TestImports", "XTestImports")}
     for p, edges in packages.items():
