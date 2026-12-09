@@ -183,3 +183,41 @@ func (c *QuoteContext) HubCandlesticks(ctx context.Context, symbol string, perio
 }
 """
 path.write_text(src)
+
+
+# Native quote and trade consumers share the same isolated socket. The
+# stock SDK remembers only the last subscribed subtype per symbol, and
+# removes the entire symbol when any subtype is unsubscribed. Preserve
+# independent subtype intent for reconnect and partial unsubscribe.
+patch_file("quote/core.go", [
+    ("\t\tc.subscriptions[symbol] = subTypes\n", "\t\tif c.hubLife != nil {\n\t\t\tc.subscriptions[symbol] = hubUnionSubTypes(c.subscriptions[symbol], subTypes)\n\t\t} else {\n\t\t\tc.subscriptions[symbol] = subTypes\n\t\t}\n"),
+    ("\tfor _, symbol := range symbols {\n\t\tdelete(c.subscriptions, symbol)\n\t}\n\treturn\n}", "\tfor _, symbol := range symbols {\n\t\tif c.hubLife != nil && !unSubAll {\n\t\t\tremaining := hubRemoveSubTypes(c.subscriptions[symbol], subTypes)\n\t\t\tif len(remaining) != 0 {\n\t\t\t\tc.subscriptions[symbol] = remaining\n\t\t\t\tcontinue\n\t\t\t}\n\t\t}\n\t\tdelete(c.subscriptions, symbol)\n\t}\n\treturn\n}"),
+])
+
+path=dst/"quote/core.go"
+src=path.read_text()
+src+="""
+func hubUnionSubTypes(old, added []SubType) []SubType {
+    out := append([]SubType(nil), old...)
+    for _, typ := range added {
+        found := false
+        for _, current := range out {
+            if current == typ { found = true; break }
+        }
+        if !found { out = append(out, typ) }
+    }
+    return out
+}
+func hubRemoveSubTypes(old, removed []SubType) []SubType {
+    out := make([]SubType, 0, len(old))
+    for _, typ := range old {
+        found := false
+        for _, drop := range removed {
+            if typ == drop { found = true; break }
+        }
+        if !found { out = append(out, typ) }
+    }
+    return out
+}
+"""
+path.write_text(src)
