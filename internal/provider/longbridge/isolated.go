@@ -58,5 +58,7 @@ func OpenIsolated(ctx context.Context, o IsolatedOptions) (p *Provider, permissi
 		cleanup()
 		return nil, nil, nil, e
 	}
-	return NewProvider(q, true), NewPermissionService("ws", q, time.Now()), cleanup, nil
+	p = NewProvider(q, true)
+	bindDesktopTrades(p)
+	return p, NewPermissionService("ws", q, time.Now()), cleanup, nil
 }

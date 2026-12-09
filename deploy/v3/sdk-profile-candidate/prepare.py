@@ -183,3 +183,78 @@ func (c *QuoteContext) HubCandlesticks(ctx context.Context, symbol string, perio
 }
 """
 path.write_text(src)
+
+
+# Native quote and trade consumers share the same isolated socket. The
+# stock SDK remembers only the last subscribed subtype per symbol, and
+# removes the entire symbol when any subtype is unsubscribed. Preserve
+# independent subtype intent for reconnect and partial unsubscribe.
+patch_file("quote/core.go", [
+    ("\t\tc.subscriptions[symbol] = subTypes\n", "\t\tif c.hubLife != nil {\n\t\t\tc.subscriptions[symbol] = hubUnionSubTypes(c.subscriptions[symbol], subTypes)\n\t\t} else {\n\t\t\tc.subscriptions[symbol] = subTypes\n\t\t}\n"),
+    ("\tfor _, symbol := range symbols {\n\t\tdelete(c.subscriptions, symbol)\n\t}\n\treturn\n}", "\tfor _, symbol := range symbols {\n\t\tif c.hubLife != nil && !unSubAll {\n\t\t\tremaining := hubRemoveSubTypes(c.subscriptions[symbol], subTypes)\n\t\t\tif len(remaining) != 0 {\n\t\t\t\tc.subscriptions[symbol] = remaining\n\t\t\t\tcontinue\n\t\t\t}\n\t\t}\n\t\tdelete(c.subscriptions, symbol)\n\t}\n\treturn\n}"),
+])
+
+path=dst/"quote/core.go"
+src=path.read_text()
+src+="""
+func hubUnionSubTypes(old, added []SubType) []SubType {
+    out := append([]SubType(nil), old...)
+    for _, typ := range added {
+        found := false
+        for _, current := range out {
+            if current == typ { found = true; break }
+        }
+        if !found { out = append(out, typ) }
+    }
+    return out
+}
+func hubRemoveSubTypes(old, removed []SubType) []SubType {
+    out := make([]SubType, 0, len(old))
+    for _, typ := range old {
+        found := false
+        for _, drop := range removed {
+            if typ == drop { found = true; break }
+        }
+        if !found { out = append(out, typ) }
+    }
+    return out
+}
+"""
+path.write_text(src)
+
+# Trade pushes for the native production transport are explicitly owned by
+# the caller. Do not auto-resubscribe them from the SDK quote ledger.
+# A malformed native trade packet must revoke the consumer, not vanish.
+path=dst/"quote/core.go"
+src=path.read_text()
+for message in ("quote trade push event, unmarshal error:%v", "quote trade push event, copy data error:%v"):
+    anchor='core.hubErrorf("'+message+'", err)\n\t\t\treturn'
+    if src.count(anchor)!=1:raise SystemExit("Pinned SDK trade decode anchor mismatch")
+    src=src.replace(anchor,anchor.replace("\n\t\t\treturn","\n\t\t\tif core.hubLife!=nil{f(nil)}\n\t\t\treturn"),1)
+src+="""
+func (c *QuoteContext) HubTradeEpoch(ctx context.Context) (<-chan struct{}, error) {
+    if c.core.hubLife == nil { return nil, errors.New("native transport required") }
+    cl, err := c.core.ws(ctx)
+    if err != nil { return nil, err }
+    e, ok := cl.(interface{HubSocketEpoch() (<-chan struct{}, error)})
+    if !ok { return nil, errors.New("native socket epoch unavailable") }
+    return e.HubSocketEpoch()
+}
+func (c *QuoteContext) HubSubscribeTrade(ctx context.Context, symbol string) error {
+    if c.core.hubLife == nil {return errors.New("native transport required")}
+    c.core.mu.Lock()
+    defer c.core.mu.Unlock()
+    return c.core.wsDo(ctx, quotev1.Command_Subscribe, &quotev1.SubscribeRequest{
+        Symbol: []string{symbol}, SubType: []quotev1.SubType{quotev1.SubType_TRADE}, IsFirstPush: false,
+    },nil)
+}
+func (c *QuoteContext) HubUnsubscribeTrade(ctx context.Context, symbol string) error {
+    if c.core.hubLife == nil {return errors.New("native transport required")}
+    c.core.mu.Lock()
+    defer c.core.mu.Unlock()
+    return c.core.wsDo(ctx, quotev1.Command_Unsubscribe, &quotev1.UnsubscribeRequest{
+        Symbol: []string{symbol}, SubType: []quotev1.SubType{quotev1.SubType_TRADE}, UnsubAll: false,
+    },nil)
+}
+"""
+path.write_text(src)

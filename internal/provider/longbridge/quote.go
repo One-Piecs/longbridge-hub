@@ -17,6 +17,7 @@ import (
 type Provider struct {
 	q       *quote.QuoteContext
 	probeWS bool
+	trades  *tradeDispatcher
 }
 
 func NewProvider(q *quote.QuoteContext, probeWS bool) *Provider {

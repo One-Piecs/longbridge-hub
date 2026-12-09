@@ -178,3 +178,14 @@ func(c *client) hubDo(ctx context.Context,req *Request,opts ...RequestOption)(*p
   return res,res.Err()
  }
 }
+
+// HubSocketEpoch is closed at transport loss/overflow, before a replacement
+// socket is admitted. It is not a continuity assertion or a reconnect ACK.
+func(c *client) HubSocketEpoch()(<-chan struct{},error){
+ c.RLock()
+ defer c.RUnlock()
+ if c.hubLife==nil||c.Context.Err()!=nil||c.doReconnectting{return nil,errConnClosed}
+ ws,ok:=c.conn.(*hubWSConn)
+ if !ok{return nil,errConnClosed}
+ select{case <-ws.done:return nil,errConnClosed;default:return ws.done,nil}
+}

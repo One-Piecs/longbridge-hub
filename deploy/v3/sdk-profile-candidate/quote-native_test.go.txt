@@ -66,14 +66,21 @@ func TestHubNativeQuotePreflight(t *testing.T){
 func TestHubNativeAuthenticatedReconnect(t *testing.T){
  for _,expire:=range []bool{false,true}{
   name:="resume";if expire{name="reauth"}
-  t.Run(name,func(t *testing.T){testHubNativeReconnect(t,expire)})
+  t.Run(name,func(t *testing.T){testHubNativeReconnect(t,expire,false)})
  }
 }
 
-func testHubNativeReconnect(t *testing.T,expire bool){
+func TestHubNativeOwnedTradeReconnect(t *testing.T){
+ for _,expire:=range []bool{false,true}{
+  name:="resume";if expire{name="reauth"}
+  t.Run(name,func(t *testing.T){testHubNativeReconnect(t,expire,true)})
+ }
+}
+
+func testHubNativeReconnect(t *testing.T,expire,owned bool){
  ctx,cancel:=context.WithTimeout(context.Background(),15*time.Second)
  defer cancel()
- var otp,connections,auth,resume,profiles,subs,pulls atomic.Int32
+ var otp,connections,auth,resume,profiles,subs,pulls,unsubs atomic.Int32
  api:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
   if r.Method!="GET"||r.URL.Path!="/v2/socket/token"{t.Error("unexpected HTTP route",r.Method,r.URL.Path);w.WriteHeader(404);return}
   otp.Add(1)
@@ -101,7 +108,7 @@ func testHubNativeReconnect(t *testing.T,expire bool){
    _,raw,err:=conn.ReadMessage();if err!=nil{return}
    req,err:=p.UnpackBytes(pc,raw);if err!=nil||req==nil{t.Error("bad request",err);return}
    var body proto.Message
-   push:=false
+   push,disconnectAfterACK:=false,false
    switch req.CMD(){
    case uint32(control.Command_CMD_AUTH):
     var a control.AuthRequest
@@ -121,8 +128,27 @@ func testHubNativeReconnect(t *testing.T,expire bool){
     body=&quotev1.UserQuoteProfileResponse{QuoteLevel:"fixture",SubscribeLimit:12}
    case uint32(quotev1.Command_Subscribe):
     var s quotev1.SubscribeRequest
-    if !authorized||req.Unmarshal(&s)!=nil||len(s.Symbol)!=1||s.Symbol[0]!="AAPL.US"||len(s.SubType)!=1||!s.IsFirstPush{t.Error("bad subscribe",n);return}
-    subs.Add(1);push=true
+    if !authorized||req.Unmarshal(&s)!=nil||len(s.Symbol)!=1||s.Symbol[0]!="AAPL.US"{t.Error("bad subscribe",n);return}
+    attempt:=subs.Add(1)
+    switch attempt {
+    case 1:
+     if n!=1||len(s.SubType)!=1||s.SubType[0]!=quotev1.SubType_QUOTE||!s.IsFirstPush{t.Error("initial quote subscription",s.SubType);return}
+     push=true
+    case 2:
+     if n!=1||len(s.SubType)!=1||s.SubType[0]!=quotev1.SubType_TRADE||s.IsFirstPush{t.Error("initial trade subscription",s.SubType);return}
+     disconnectAfterACK=true
+    case 3:
+     if n!=2||!s.IsFirstPush{t.Error("bad reconnect subscribe");return}
+     if owned{
+      if len(s.SubType)!=1||s.SubType[0]!=quotev1.SubType_QUOTE{t.Error("owned trades automatically restored",s.SubType);return}
+     }else if len(s.SubType)!=2||s.SubType[0]!=quotev1.SubType_QUOTE||s.SubType[1]!=quotev1.SubType_TRADE{t.Error("reconnect lost a subtype",s.SubType);return}
+     push=true
+    default:t.Error("unexpected subscribe",attempt);return
+    }
+   case uint32(quotev1.Command_Unsubscribe):
+    var u quotev1.UnsubscribeRequest
+    if !authorized||n!=2||req.Unmarshal(&u)!=nil||len(u.Symbol)!=1||u.Symbol[0]!="AAPL.US"||u.UnsubAll||len(u.SubType)!=1||u.SubType[0]!=quotev1.SubType_TRADE{t.Error("bad partial unsubscribe");return}
+    unsubs.Add(1)
    case uint32(quotev1.Command_QuerySecurityQuote):
     if !authorized||n!=2{t.Error("pull before reconnect");return}
     pulls.Add(1)
@@ -133,9 +159,9 @@ func testHubNativeReconnect(t *testing.T,expire bool){
    if push{
     payload:=&quotev1.PushQuote{Symbol:"AAPL.US",Sequence:int64(n),LastDone:"123.45",Open:"121",High:"124",Low:"120",Turnover:"0",CurrentTurnover:"0",Timestamp:1700000000}
     if !send(protocol.MustNewPush(pc,uint32(quotev1.Command_PushQuoteData),payload)){return}
-    if n==1{
-     select{case <-disconnect:return;case <-ctx.Done():return}
-    }
+   }
+   if disconnectAfterACK{
+    select{case <-disconnect:return;case <-ctx.Done():return}
    }
   }
  }))
@@ -154,8 +180,24 @@ func testHubNativeReconnect(t *testing.T,expire bool){
  if err=q.Subscribe(ctx,[]string{"AAPL.US"},[]SubType{SubTypeQuote},true);err!=nil{t.Fatal("initial subscribe",err)}
  waitPush:=func(n int64){t.Helper();select{case seq:=<-pushes:if seq!=n{t.Fatal("wrong socket push",seq,n)};case <-ctx.Done():t.Fatal("missing push",n)}}
  waitPush(1)
+ epoch,err:=q.HubTradeEpoch(ctx)
+ if err!=nil||epoch==nil{t.Fatal("missing original socket epoch",err)}
+ if owned{err=q.HubSubscribeTrade(ctx,"AAPL.US")}else{err=q.Subscribe(ctx,[]string{"AAPL.US"},[]SubType{SubTypeTrade},false)}
+ if err!=nil{t.Fatal("trade subscribe",err)}
  close(disconnect)
+ select{case <-epoch:case <-ctx.Done():t.Fatal("old epoch did not close")}
  waitPush(2)
+ for {
+  next,e:=q.HubTradeEpoch(ctx)
+  if e==nil&&next!=nil&&next!=epoch{break}
+  select{case <-ctx.Done():t.Fatal("replacement epoch not ready",e);case <-time.After(time.Millisecond):}
+ }
+ if owned{err=q.HubUnsubscribeTrade(ctx,"AAPL.US")}else{err=q.Unsubscribe(ctx,false,[]string{"AAPL.US"},[]SubType{SubTypeTrade})}
+ if err!=nil{t.Fatal("partial unsubscribe",err)}
+ q.core.mu.Lock()
+ remaining:=append([]SubType(nil),q.core.subscriptions["AAPL.US"]...)
+ q.core.mu.Unlock()
+ if len(remaining)!=1||remaining[0]!=SubTypeQuote{t.Fatal("partial unsubscribe lost quote",remaining)}
  rows,err:=q.Quote(ctx,[]string{"AAPL.US"})
  if err!=nil||len(rows)!=1||rows[0].Symbol!="AAPL.US"||rows[0].LastDone==nil||rows[0].LastDone.String()!="123.45"{t.Fatal("post-reconnect quote",err)}
  if err=q.Close();err!=nil{t.Fatal(err)}
@@ -164,9 +206,18 @@ func testHubNativeReconnect(t *testing.T,expire bool){
  for len(seen)<2{select{case n:=<-exited:seen[n]=true;case <-ctx.Done():t.Fatal("socket not released",seen)}}
  wantAuth,wantResume:=int32(1),int32(1)
  if expire{wantAuth,wantResume=2,0}
- if connections.Load()!=2||auth.Load()!=wantAuth||otp.Load()!=wantAuth||resume.Load()!=wantResume||profiles.Load()!=2||subs.Load()!=2||pulls.Load()!=1{
+ if connections.Load()!=2||auth.Load()!=wantAuth||otp.Load()!=wantAuth||resume.Load()!=wantResume||profiles.Load()!=2||subs.Load()!=3||unsubs.Load()!=1||pulls.Load()!=1{
   t.Fatal("unexpected wire counts",connections.Load(),auth.Load(),otp.Load(),resume.Load(),profiles.Load(),subs.Load(),pulls.Load())
  }
  if _,err=q.Quote(context.Background(),[]string{"AAPL.US"});err==nil{t.Fatal("closed quote admitted")}
  if connections.Load()!=2{t.Fatal("new socket after close")}
+}
+
+func TestHubNativeSubscriptionSubtypeSets(t *testing.T){
+ old:=[]SubType{SubTypeQuote}
+ both:=hubUnionSubTypes(old,[]SubType{SubTypeTrade,SubTypeQuote,SubTypeTrade})
+ if len(both)!=2||both[0]!=SubTypeQuote||both[1]!=SubTypeTrade||len(old)!=1{t.Fatal(both,old)}
+ left:=hubRemoveSubTypes(both,[]SubType{SubTypeTrade})
+ if len(left)!=1||left[0]!=SubTypeQuote||len(both)!=2{t.Fatal(left,both)}
+ if len(hubRemoveSubTypes(left,[]SubType{SubTypeQuote}))!=0{t.Fatal("quote not removed")}
 }
