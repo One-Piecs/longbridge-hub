@@ -54,3 +54,8 @@ CompatDateHistory projects the existing V2 date-only cache-v3 contract using
 shared exchange-local date and candle conversion rules. It never falls back
 to upstream or offset history. HTTP retains its wire field names and status
 mapping. A typed Native call requires an explicit count.
+
+Capabilities returns the shared deployment capability schema with Native-specific
+route names, no I/O and no private configuration. Auth-required sessions
+advertise no market routes; certification and automatic fallback are false.
+The legacy HTTP provider_kline route is intentionally not exposed by Native.

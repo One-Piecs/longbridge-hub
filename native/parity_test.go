@@ -65,6 +65,10 @@ func TestNativeHTTPSharedSessionContract(t *testing.T){
   if w.Code!=status{t.Fatalf("%s %s: got %d want %d: %s",method,path,w.Code,status,w.Body.String())}
   if out!=nil{if err:=json.Unmarshal(w.Body.Bytes(),out);err!=nil{t.Fatal(err)}}
  }
+ caps,err:=e.Capabilities(ctx);if err!=nil||!caps.Persistence||caps.SchemaVersion!=6||caps.HistoryBasis!="date-v1"||caps.ProductionReady||caps.AutomaticFallback{t.Fatal(caps,err)}
+ var historyCaps historyapi.Capabilities
+ call("GET","/v3/capabilities","",200,&historyCaps)
+ if historyCaps.Protocol!=caps.APIMajor||historyCaps.Basis!=caps.HistoryBasis||historyCaps.MinuteMaxDays!=caps.MinuteMaxDays||historyCaps.NativeMaxDays!=caps.NativeMaxDays{t.Fatal(caps,historyCaps)}
  q:=HistoryQuery{Symbol:"US:AAPL",Period:"1m",Session:"regular",FromMS:1700000000000,ToMS:1700000120000}
  qs:=fmt.Sprintf("symbol=US%%3AAAPL&period=1m&session=regular&adjustment=none&from=%d&to=%d",q.FromMS,q.ToMS)
  nativePlan,err:=e.HistorySyncPlan(ctx,q,0);if err!=nil{t.Fatal(err)}

@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"net/http"
+ "github.com/One-Piecs/longbridge-hub/v3/internal/marketcontract"
 )
 
 // Live-only capability advertisement. These flags describe transport support,
@@ -30,24 +31,6 @@ func withCapabilities(next http.Handler, token string, persistent, factors bool)
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		routes := []string{"quote","quote_sse","quote_budget"}
-		basis, revisionProtocol := "", ""
-		schema := 0
-		if persistent {
-			routes = append(routes,"cache_history","explicit_sync","pinned_snapshot","revision_poll","revision_sse","revision_ws","cache_v3_date")
-			basis, revisionProtocol, schema = historyBasis, "lbh.revisions.v1", doctorSchemaVersion
-			if factors { routes = append(routes, "registered_factors") }
-		} else {
-			routes = append(routes,"provider_kline")
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"contract":"lbh.capabilities.v1", "api_major":3, "channel":"alpha",
-			"mode":"live", "persistence":persistent, "schema_version":schema,
-			"history_basis":basis, "revision_protocol":revisionProtocol, "routes":routes,
-			"minute_max_days":map[bool]int{true:31}[persistent], "native_max_days":map[bool]int{true:730}[persistent],
-			"v2_drop_in":false, "provider_permissions_verified":false,
-			"coverage_certified":false, "confirmed_bars_certified":false,
-			"production_ready":false, "automatic_fallback":false,
-		})
-	})
+  _ = json.NewEncoder(w).Encode(marketcontract.DescribeDeployment("http",true,persistent,factors,historyBasis))
+ })
 }

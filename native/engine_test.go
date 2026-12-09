@@ -28,6 +28,7 @@ func TestNativeOfflineLifecycle(t *testing.T){
  if _,err=e.Permissions(ctx);!errors.Is(err,ErrNotReady){t.Fatal(err)}
  if err=e.Start(ctx);err!=nil{t.Fatal(err)}
  if e.Status().State!=StateAuthRequired{t.Fatal(e.Status())}
+ caps,err:=e.Capabilities(ctx);if err!=nil||caps.Mode!="native"||len(caps.Routes)!=0||caps.Persistence||caps.ProductionReady{t.Fatal(caps,err)}
  p,err:=e.Permissions(ctx)
  if err!=nil||p.State!="auth_required"||p.ProviderRequestPerformed{t.Fatal(p,err)}
  if _,err=e.PullQuotes(ctx,[]string{"AAPL.US"});!errors.Is(err,ErrAuthRequired){t.Fatal(err)}

@@ -279,3 +279,11 @@ truncation and representation checks. Native CompatDateHistory exposes the
 same typed result without transport. Cross-adapter fixture checks matching
 candles and rejection of truncation. Production HTTP revision constants
 also use the shared contract values. No implicit upstream count-history.
+
+P4.7 capability contracts use marketcontract.DescribeDeployment and
+DescribeHistory. The existing HTTP wire fields and route ordering stay
+unchanged. Native Capabilities is session-aware, does not advertise market
+routes for auth_required and labels callback routes explicitly. Shared
+schema version and range limits prevent divergence. Nonpersistent HTTP's
+legacy provider_kline is intentionally not a Native capability. No release,
+coverage, entitlement or automatic-fallback claim is made.

@@ -1,10 +1,11 @@
 package diagnostics
 
 import("context";"database/sql";"encoding/json";"fmt";"io";"net/url";"os";"path/filepath";"runtime";"strings";"time"
+ "github.com/One-Piecs/longbridge-hub/v3/internal/marketcontract"
  _ "modernc.org/sqlite"
 )
 
-const MarketSchemaVersion = 6
+const MarketSchemaVersion = marketcontract.MarketSchemaVersion
 
 type Report struct {
 	Mode            string `json:"mode"`

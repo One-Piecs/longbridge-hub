@@ -70,7 +70,7 @@ def check_layers(packages):
                 raise SystemExit("unexpected native dependency: " + p + " -> " + d)
             if under(p, "internal/transport/httpapi") and d not in ("internal/entitlement","internal/engine","historyapi"):
                 raise SystemExit("unexpected transport dependency: " + p + " -> " + d)
-            if under(p, "internal/diagnostics") and d != "internal/entitlement":
+            if under(p, "internal/diagnostics") and d not in ("internal/entitlement","internal/marketcontract"):
                 raise SystemExit("unexpected adapter dependency: " + p + " -> " + d)
             if any(under(p, x) for x in core) and not "/cmd/" in p and any(under(d, x) for x in ("live", "cmd", "internal/transport", "internal/provider", "internal/cli", "internal/diagnostics")):
                 raise SystemExit("forbidden core dependency: " + p + " -> " + d)
