@@ -121,3 +121,11 @@ probe admission, per-symbol stream churn, concurrency and stream lifetime
 for direct callers and HTTP handlers. Engine constructs exactly one service
 per active session, and HTTP borrows it. No new public native owner is
 exposed yet; shared service lifetime/drain and history API parity remain.
+
+P3 quote lifecycle: the shared admission service binds each admitted call
+to its Engine lifetime, cancels and rejects work during shutdown, and waits
+for actual provider return and stream cleanup before resource release.
+A direct synthetic blocked pull verifies cancellation, late-admission
+rejection, and that drain cannot complete before the upstream call returns.
+Legacy count-history and raw history/permission handles still require
+adapter-level draining. Native API exposure remains gated.

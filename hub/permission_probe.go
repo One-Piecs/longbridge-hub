@@ -24,7 +24,7 @@ type PermissionProbe struct {
 	RealtimeVerified bool `json:"realtime_verified"`
 }
 
-func servePermissionProbe(h *Hub,g *quoteGate,w http.ResponseWriter,r *http.Request){
+func servePermissionProbe(service *QuoteService,w http.ResponseWriter,r *http.Request){
 	// The local LAN gateway separately denies this POST. Reject malformed
 	// requests before taking the shared ordinary quote budget.
 	q,e:=url.ParseQuery(r.URL.RawQuery)
@@ -32,22 +32,24 @@ func servePermissionProbe(h *Hub,g *quoteGate,w http.ResponseWriter,r *http.Requ
 		respond(w,nil,ErrInvalid);return
 	}
  if r.Context().Err()!=nil{return}
- v,e:=(&QuoteService{hub:h,gate:g}).Probe(r.Context(),q.Get("symbol"))
+ v,e:=service.Probe(r.Context(),q.Get("symbol"))
  respond(w,v,e)
 }
 
 // Probe uses the ordinary pull budget, independent of its caller's transport.
 func(svc *QuoteService) Probe(parent context.Context,symbol string)(PermissionProbe,error){
  s,e:=Normalize(symbol);if e!=nil{return PermissionProbe{},e}
+ admitted,finish,e:=svc.admit(parent);if e!=nil{return PermissionProbe{},e}
+ defer finish()
  h,g:=svc.hub,svc.gate
  p,ok:=h.p.(permissionProber);if !ok{return PermissionProbe{},ErrUnsupported}
  if support,ok:=h.p.(interface{SupportsQuoteProbe()bool});ok&&!support.SupportsQuoteProbe(){return PermissionProbe{},ErrUnsupported}
  h.mu.Lock();closed:=h.closed||h.uncertain;h.mu.Unlock()
  if closed{return PermissionProbe{},ErrClosed}
- if e=parent.Err();e!=nil{return PermissionProbe{},e}
+ if e=admitted.Err();e!=nil{return PermissionProbe{},e}
  if !g.take(false){return PermissionProbe{},ErrCapacity}
  defer g.release(false)
- ctx,cancel:=context.WithTimeout(parent,5*time.Second);defer cancel()
+ ctx,cancel:=context.WithTimeout(admitted,5*time.Second);defer cancel()
  rows,e:=p.ProbeQuote(ctx,s)
  if errors.Is(e,ErrUnsupported){return PermissionProbe{},ErrUnsupported}
 	v:=PermissionProbe{Symbol:s,State:"unknown",ObservedAt:time.Now().UTC().Format(time.RFC3339Nano),ProviderAttempted:true}

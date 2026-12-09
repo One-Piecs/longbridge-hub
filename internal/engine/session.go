@@ -39,8 +39,8 @@ type Factory func(context.Context)(Connection,error)
 
 // Session is borrowed by the adapter for exactly the duration of its callback.
 // Raw handles are internal only; the callback must join all calls/streams
-// before returning. Do not expose these as a public Native API (quote limits
-// and admission still belong to the legacy HTTP layer).
+// before returning. Quotes share the transport-neutral admission boundary;
+// raw Market/History/Entitlement handles are not a public Native API.
 type Session struct{
  State string
  Market *hub.Hub
@@ -90,14 +90,18 @@ func Run(parent context.Context,o Options,prepare func()(func(),error),factory F
  market=hub.New(conn.Provider,480,64)
  policy:=o.QuotePolicy
  if policy==(hub.QuotePolicy{}){policy=hub.DefaultQuotePolicy()}
- quotes,e:=hub.NewQuoteService(market,policy);if e!=nil{return e}
+ quotes,e:=hub.NewQuoteServiceContext(ctx,market,policy);if e!=nil{return e}
  session:=Session{State:"ok",Market:market,Quotes:quotes,Entitlement:conn.Permissions}
+ defer func(){
+  stop()
+  quotes.Drain()
+  if session.History!=nil{result=errors.Join(result,session.History.Close())}
+ }()
  if o.HistoryEnabled{
   if conn.HistorySource==nil{return fmt.Errorf("history source unavailable")}
   src,e:=conn.HistorySource(o.Scope,o.Basis);if e!=nil{return e}
   session.History,e=OpenHistory(ctx,o.DataDir,o.HistoryOptions,src)
   if e!=nil{return fmt.Errorf("initialize market database: %w",e)}
-  defer func(){result=errors.Join(result,session.History.Close())}()
   if len(o.Minute.Targets)>0{
    session.Minute,e=historysync.NewMinuteRunnerWithRepair(o.Minute,session.History.Coalescer(),session.History.Store())
    if e!=nil{return e}

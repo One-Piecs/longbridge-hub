@@ -22,7 +22,7 @@ func HandlerWithQuotePolicy(h *Hub,token string,p QuotePolicy)(http.Handler,erro
 }
 
 func guardedHandler(h *Hub,token string,g *quoteGate)http.Handler{
- return HandlerWithQuoteService(&QuoteService{hub:h,gate:g},token)
+ return HandlerWithQuoteService(newQuoteServiceWithGate(context.Background(),h,g),token)
 }
 
 // HandlerWithQuoteService borrows the session's shared admission boundary.
@@ -38,7 +38,7 @@ func HandlerWithQuoteService(service *QuoteService,token string)http.Handler{
 		v,e:=service.Pull(r.Context(),symbols)
 		respond(w,v,e)
 	})
-	m.HandleFunc("POST /v3/permissions/probe",func(w http.ResponseWriter,r *http.Request){servePermissionProbe(h,g,w,r)})
+	m.HandleFunc("POST /v3/permissions/probe",func(w http.ResponseWriter,r *http.Request){servePermissionProbe(service,w,r)})
 	m.HandleFunc("GET /v3/quote-budget",func(w http.ResponseWriter,r *http.Request){
 		if r.URL.RawQuery!=""{respond(w,nil,ErrInvalid);return}
 		write(w,200,service.Budget())

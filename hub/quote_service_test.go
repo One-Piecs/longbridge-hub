@@ -41,3 +41,33 @@ func TestQuoteServiceStreamCleanup(t *testing.T){
  if svc.Budget()["active_streams"]!=0||svc.Budget()["stream_starts_used"]!=2||h.Status()["clients"]!=0||provider.unsub!=2{t.Fatal("stream not drained",svc.Budget())}
  if e=svc.Stream(ctx,[]string{"AAPL.US"},func(context.Context,<-chan Event)error{t.Error("exhausted budget admitted");return nil});!errors.Is(e,ErrCapacity){t.Fatal(e)}
 }
+
+
+type blockingQuoteProvider struct{
+ fake
+ entered, canceled, release chan struct{}
+}
+func(p *blockingQuoteProvider)Quotes(ctx context.Context,_ []string)([]Quote,error){
+ close(p.entered);<-ctx.Done();close(p.canceled);<-p.release
+ return nil,ctx.Err()
+}
+
+func TestQuoteServiceDrainRetainsInFlightCall(t *testing.T){
+ p:=&blockingQuoteProvider{entered:make(chan struct{}),canceled:make(chan struct{}),release:make(chan struct{})}
+ h:=New(p,4,4);defer h.Close()
+ life,cancel:=context.WithCancel(context.Background());defer cancel()
+ svc,e:=NewQuoteServiceContext(life,h,DefaultQuotePolicy());if e!=nil{t.Fatal(e)}
+ defer func(){select{case <-p.release:default:close(p.release)};svc.Drain()}()
+ pull:=make(chan error,1)
+ go func(){_,e:=svc.Pull(context.Background(),[]string{"AAPL.US"});pull<-e}()
+ select{case <-p.entered:case <-time.After(2*time.Second):t.Fatal("pull not admitted")}
+ drain:=make(chan struct{})
+ go func(){svc.Drain();close(drain)}()
+ select{case <-p.canceled:case <-time.After(2*time.Second):t.Fatal("drain did not cancel call")}
+ if _,e=svc.Pull(context.Background(),[]string{"MSFT.US"});!errors.Is(e,ErrClosed){t.Fatal("late admission",e)}
+ select{case <-drain:t.Fatal("drain completed before upstream return");default:}
+ close(p.release)
+ select{case e=<-pull:if !errors.Is(e,context.Canceled){t.Fatal(e)};case <-time.After(2*time.Second):t.Fatal("pull did not return")}
+ select{case <-drain:case <-time.After(2*time.Second):t.Fatal("drain not completed")}
+ if svc.Budget()["active_pulls"]!=0{t.Fatal("budget slot leaked")}
+}
