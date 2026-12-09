@@ -94,7 +94,19 @@ func loadManagedValues(path string) (map[string]string, error) {
 	return readManagedValues(f)
 }
 func loadManagedConfig(path string)(map[string]string,error){
-	values,err:=loadManagedValues(path);if err!=nil{return nil,err};return validateManagedValues(values)
+	values,err:=loadManagedValues(path);if err!=nil{return nil,err}
+	// Linux's original installed file leaves the data path to the unit.
+	// Resolve it only for the exact standard installation, never for an
+	// arbitrary env-file or from inherited environment.
+	if runtime.GOOS=="linux"{
+		home,e:=os.UserHomeDir()
+		if e==nil&&filepath.IsAbs(home)&&filepath.Clean(path)==filepath.Join(home,".config","longbridge-hub-v3","hub.env"){
+			want:=filepath.Join(home,".longbridge-hub-v3")
+			if v:=values["LB_HUB_DATA"];v!=""&&v!=want{return nil,fmt.Errorf("installed V3 data path override refused")}
+			values["LB_HUB_DATA"]=want
+		}
+	}
+	return validateManagedValues(values)
 }
 
 func runManaged(path string, diagnostic bool, out io.Writer) error {

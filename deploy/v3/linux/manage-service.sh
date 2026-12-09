@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# Explicit user-service orchestration, never touches V2 or other owners.
+set -euo pipefail
+umask 077
+fail(){ echo "V3 service: $*" >&2; exit 1; }
+[[ $# == 1 ]] || fail 'start|stop|restart|enable|disable|auth|uninstall'
+op=$1
+case "$op" in start|stop|restart|enable|disable|auth|uninstall) ;; *) fail 'invalid operation';; esac
+[[ $(uname -s) == Linux && $(id -u) != 0 && ${HOME:-} == /* && "$HOME" != / ]] || fail 'non-root Linux required'
+[[ ${XDG_CONFIG_HOME:-"$HOME/.config"} == "$HOME/.config" ]] || fail 'standard config location required'
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+app="$HOME/.local/lib/longbridge-hub-v3"
+data="$HOME/.longbridge-hub-v3"
+cfg="$HOME/.config/longbridge-hub-v3/hub.env"
+unit="$HOME/.config/systemd/user/longbridge-hub-v3.service"
+name=longbridge-hub-v3.service
+bin="$app/longbridge-hub-v3"
+for p in "$HOME/.local" "$HOME/.local/lib" "$app" "$data" "$HOME/.config" "$HOME/.config/longbridge-hub-v3" "$HOME/.config/systemd" "$HOME/.config/systemd/user" "$unit" "$unit.d" "$cfg" "$bin"; do
+  [[ ! -L "$p" ]] || fail 'symlinked V3 path refused'
+done
+for p in "$app" "$data" "$(dirname "$cfg")"; do
+  [[ -d "$p" && -O "$p" && $(stat -c %a "$p") == 700 ]] || fail 'private installed directories required'
+done
+private(){ [[ -f "$1" && -O "$1" && $(stat -c %h "$1") == 1 && $(stat -c %a "$1") == "$2" ]]; }
+private "$bin" 700 && private "$cfg" 600 && private "$unit" 644 || fail 'invalid installed files'
+[[ ! -e "$unit.d" ]] || fail 'local unit drop-ins refused'
+# Permit the exact previous static unit or the new installable unit only.
+legacy=0
+if ! cmp -s "$unit" "$here/longbridge-hub-v3.service"; then
+  cmp -s "$unit" <(sed '/^\[Install\]/,$d' "$here/longbridge-hub-v3.service" | head -n -1) || fail 'custom unit refused'
+  legacy=1
+fi
+ctl(){ timeout 40 systemctl --user "$@"; }
+# Serialize wrapper service operations. The runtime/maintenance owner lock
+# remains the independent protection for actual DB/provider ownership.
+guard="$app/service-operation.lock"
+if [[ -e "$guard" || -L "$guard" ]]; then
+  [[ ! -L "$guard" ]] && private "$guard" 600 || fail 'invalid operation lock'
+fi
+exec 8>>"$guard"
+flock -n 8 || fail 'another service operation is active'
+ctl daemon-reload || fail 'user service manager unavailable'
+[[ $(ctl show "$name" --property=FragmentPath --value) == "$unit" ]] || fail 'unexpected effective unit path'
+[[ -z $(ctl show "$name" --property=DropInPaths --value) ]] || fail 'effective unit has drop-ins'
+state(){ ctl show "$name" --property=ActiveState --value; }
+stopped(){ local s; s=$(state) || return 1; [[ "$s" == inactive || "$s" == failed ]]; }
+stop_service(){
+  ctl stop "$name" || return 1
+  stopped
+}
+v2_stopped(){
+  local s; s=$(ctl show longbridge-hub.service --property=ActiveState --value) || return 1
+  [[ "$s" == inactive || "$s" == failed ]]
+}
+preflight(){
+  v2_stopped || fail 'stop V2 and every other account owner before starting V3'
+  # Match the existing unit's simple EnvironmentFile grammar. Never source
+  # it, and reject path overrides/escaping before handing it to systemd.
+  awk '/^[[:space:]]*#/ || /^[[:space:]]*$/ {next}
+       !/^[A-Z][A-Z0-9_]*=[A-Za-z0-9._:@+\/-]*$/ {bad=1}
+       /^LB_HUB_DATA=/ {bad=1}
+       END {exit bad}' "$cfg" || fail 'nonstandard installed configuration'
+  # Offline doctor uses immutable reads; call it only while stopped.
+  "$bin" doctor --env-file "$cfg" >/dev/null || fail 'offline configuration or schema check failed'
+}
+ready(){
+  local out rc
+  if out=$(bash "$here/check-service.sh" 2>/dev/null); then
+    printf '%s\n' "$out"; return 0
+  else rc=$?; fi
+  if [[ "$rc" == 2 ]] && python3 -c 'import json,sys; v=json.load(sys.stdin); sys.exit(0 if v.get("authenticated_status")=="auth_required" and v.get("process_liveness") is True else 1)' <<<"$out"; then
+    printf '%s\n' "$out"; return 0
+  fi
+  return 1
+}
+start_service(){
+  local s
+  s=$(state) || fail 'cannot inspect V3 state'
+  if [[ "$s" == active ]]; then ready || fail 'already active but authenticated check failed'; return; fi
+  stopped || fail 'V3 service transitioning'
+  preflight
+  if ! ctl start "$name"; then stop_service || fail 'start failed and stop not confirmed'; fail 'service start failed; left stopped'; fi
+  # Total readiness window bounded separately from command timeout.
+  local deadline=$((SECONDS+25))
+  while (( SECONDS < deadline )); do
+    s=$(state) || break
+    if [[ "$s" == active ]] && ready && [[ $(state) == active ]]; then return 0; fi
+    [[ "$s" == active || "$s" == activating ]] || break
+    sleep 1
+  done
+  stop_service || fail 'readiness failed and stop not confirmed'
+  fail 'authenticated readiness failed; service left stopped'
+}
+case "$op" in
+  start) start_service;;
+  stop) stop_service || fail 'stop not confirmed';;
+  restart)
+    v2_stopped || fail 'stop V2 and every other account owner before restarting V3'
+    stop_service || fail 'stop not confirmed'
+    start_service;;
+  enable)
+    if (( legacy )); then
+      ctl add-wants default.target "$name" || fail 'cannot enable legacy user unit'
+    else ctl enable "$name" || fail 'cannot enable user unit'; fi
+    ;;
+  disable) ctl disable "$name" || fail 'cannot disable user unit';;
+  auth)
+    v2_stopped || fail 'stop V2 and all other account owners before authorization'
+    grep -Eq '^LB_CLIENT_ID=[A-Za-z0-9][A-Za-z0-9._-]{0,127}$' "$cfg" || fail 'configure a registered client ID first'
+    stop_service || fail 'stop not confirmed'
+    preflight
+    if ! "$bin" auth --env-file "$cfg"; then fail 'authorization failed; service left stopped'; fi
+    start_service;;
+  uninstall)
+    stop_service || fail 'stop not confirmed'
+    ctl disable "$name" || fail 'cannot disable user unit'
+    bash "$here/retire-service.sh" --keep-data;;
+esac

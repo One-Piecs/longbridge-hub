@@ -71,23 +71,7 @@ LB_HUB_PERSIST=0
 LB_HUB_PERSIST_ALLOWED=0
 EOF
 unset token
-cat > "$stage/longbridge-hub-v3.service" <<'EOF'
-[Unit]
-Description=Longbridge Hub V3 (development live server)
-
-[Service]
-Type=simple
-UMask=0077
-WorkingDirectory=%h/.local/lib/longbridge-hub-v3
-Environment=LB_HUB_DATA=%h/.longbridge-hub-v3
-EnvironmentFile=%h/.config/longbridge-hub-v3/hub.env
-ExecStartPre=/bin/bash %h/.local/lib/longbridge-hub-v3/check-v2-stopped.sh
-ExecStart=%h/.local/lib/longbridge-hub-v3/longbridge-hub-v3
-Restart=no
-TimeoutStopSec=30
-KillSignal=SIGTERM
-EOF
-cat > "$stage/check-v2-stopped.sh" <<'EOF'
+install -m 644 "$root/deploy/v3/linux/longbridge-hub-v3.service" "$stage/longbridge-hub-v3.service"cat > "$stage/check-v2-stopped.sh" <<'EOF'
 #!/usr/bin/env bash
 # Local default user-unit check only; cannot detect remote/manual owners.
 set -euo pipefail

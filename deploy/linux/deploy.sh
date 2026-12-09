@@ -1,20 +1,21 @@
 #!/usr/bin/env bash
-# V3 unified deployment entry. Never touches V2. Alpha: offline maintenance.
+# V3 unified deployment entry. Never touches V2.
 set -euo pipefail
 umask 077
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")/../v3/linux" && pwd)
 fail(){ echo "V3 deploy: $*" >&2; exit 1; }
 usage(){ cat <<'EOF'
-V3 unified Linux deployment (offline alpha):
-  deploy.sh --version v3 --binary FILE --sha256 TRUSTED_DIGEST
-  deploy.sh --version v3 --from-source
+V3 unified Linux deployment (development alpha):
+  deploy.sh --version v3 --binary FILE --sha256 TRUSTED_DIGEST [--offline|--enable]
+  deploy.sh --version v3 --from-source [--offline|--enable]
   deploy.sh --upgrade --binary FILE --sha256 TRUSTED_DIGEST [--permit-backup]
   deploy.sh --rollback --sha256 TRUSTED_PREVIOUS_DIGEST [--permit-backup]
-  deploy.sh --status
-  deploy.sh --uninstall
+  deploy.sh --start|--stop|--restart|--enable|--disable|--auth|--status
+  deploy.sh --uninstall [--offline]
 Same-schema switches require stopped owners. --permit-backup authorizes a new
-private local market backup if data exists. No automatic service start or
-cross-schema migration. Uninstall retires only the V3 unit, preserving data,
+private local market backup if data exists. Install starts the user service
+unless --offline; --enable additionally enables it at user-manager startup.
+No cross-schema migration. Uninstall retires only the V3 unit, preserving data,
 config and binaries. Never use untrusted artifact digests.
 EOF
 }
@@ -25,11 +26,29 @@ op=$1; shift
 case "$op" in
   --version)
     [[ ${1:-} == v3 ]] || fail 'this development checkout supports V3 only'; shift
-    if [[ $# == 1 && $1 == --from-source ]]; then exec bash "$here/install.sh"; fi
-    [[ $# == 4 && $1 == --binary && $3 == --sha256 ]] || fail 'specify --binary FILE --sha256 DIGEST or --from-source'
-    exec bash "$here/install.sh" "$@";;
+    mode=start
+    if [[ $# -gt 0 ]]; then
+      case "${@: -1}" in --offline) mode=offline; set -- "${@:1:$#-1}";; --enable) mode=enable; set -- "${@:1:$#-1}";; esac
+    fi
+    if [[ $# == 1 && $1 == --from-source ]]; then
+      bash "$here/install.sh"
+    else
+      [[ $# == 4 && $1 == --binary && $3 == --sha256 ]] || fail 'specify --binary FILE --sha256 DIGEST or --from-source'
+      bash "$here/install.sh" "$@"
+    fi
+    if [[ "$mode" != offline ]]; then
+      bash "$here/manage-service.sh" start
+      if [[ "$mode" == enable ]]; then bash "$here/manage-service.sh" enable; fi
+    fi
+    exit 0;;
   --status) [[ $# == 0 ]] || fail 'unexpected arguments'; exec bash "$here/check-service.sh";;
-  --uninstall) [[ $# == 0 ]] || fail 'unexpected arguments'; exec bash "$here/retire-service.sh" --keep-data;;
+  --start|--stop|--restart|--enable|--disable|--auth)
+    [[ $# == 0 ]] || fail 'unexpected arguments'
+    exec bash "$here/manage-service.sh" "${op#--}";;
+  --uninstall)
+    if [[ $# == 1 && $1 == --offline ]]; then exec bash "$here/retire-service.sh" --keep-data; fi
+    [[ $# == 0 ]] || fail 'unexpected arguments'
+    exec bash "$here/manage-service.sh" uninstall;;
   --upgrade|--rollback) ;;
   *) fail 'unknown operation; use --help';;
 esac

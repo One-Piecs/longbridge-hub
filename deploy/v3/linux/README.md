@@ -1,3 +1,40 @@
+# Unified service management
+
+The unified installer now starts the V3 user service after a successful install.
+Use `--offline` for the previous file-only behavior. Add `--enable` to
+start and enable the user unit at user-manager startup (not system-wide boot;
+no linger changes or sudo). A missing client ID is a healthy degraded
+`auth_required` state, not a failed installation.
+
+```sh
+./deploy/linux/deploy.sh --version v3 --binary /path/to/candidate --sha256 TRUSTED_DIGEST --enable
+# Configure LB_CLIENT_ID in the private hub.env, then:
+./deploy/linux/deploy.sh --auth
+./deploy/linux/deploy.sh --status
+./deploy/linux/deploy.sh --restart
+./deploy/linux/deploy.sh --disable
+./deploy/linux/deploy.sh --uninstall
+```
+
+The auth workflow checks the registered client ID, stops the V3 unit, validates
+the offline configuration, performs explicit OAuth, and starts the unit only
+on success. Failed authorization leaves it stopped. No browser authorization
+during service start. Starting requires the standard unmodified local user unit,
+no effective drop-ins, and a stopped V2 user unit. Manual/remote account
+owners must still be stopped by the operator. No service management command
+changes V2, system-wide services, or user linger. Auth uses the explicit standard
+env-file; the V3 binary fills its historical fixed data directory only for
+that exact file. Start checks authenticated liveness (ok or auth_required);
+provider permissions and market readiness are not verified. Failed startup
+requests stop and checks inactive/failed state. A manager failure may leave
+installed files or an uncertain service state; no data deletion. Uninstall
+stops/disables and retires the V3 unit, preserving data, config, binary.
+For previously stopped offline maintenance, `--uninstall --offline` preserves
+the old behavior. Upgrade/rollback remain offline exact-schema until the next
+batch. Low-level install.sh remains file-only.
+
+---
+
 # Independent authorization and degraded startup
 
 The V3 binary accepts `auth` as a separate interactive command. Fill the
@@ -33,7 +70,7 @@ cause an SDK callback listener to bind, but cannot emit a browser URL or wait
 for interactive authorization. Provider connection failures after cached
 authentication are still startup errors in this phase, not a retry service.
 The status check reports degraded liveness and exits 2 (not market-ready).
-No automatic service enable or restart yet.
+The unified service management entry above supersedes manual startup instructions.
 
 ---
 
@@ -59,7 +96,7 @@ Candidates must be trusted and built with the new version command. Old builds ma
 use the original source/Go staging path. Upgrade stages and switches using existing
 checks, automatically chooses a private local backup destination when explicitly
 permitted. All switches remain offline and exact-schema V6, without factor
-registries or sidecars. No start/stop or OAuth automation yet; uninstall retires the
+registries or sidecars. See unified service management above; uninstall retires the
 unit and preserves data/config/binary. This is not a production release. The older
 maintenance scripts below remain supported internal tools.
 
