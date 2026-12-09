@@ -196,6 +196,7 @@ func NewMarketGateway(opts MarketGatewayOptions) *MarketGateway {
 		Upstream:         opts.Upstream,
 		Limiter:          limiter,
 		MaxSubscriptions: cfg.MaxSubscriptions,
+		UnifiedUSSessions: cfg.UnifiedUSSessions,
 		UnsubGrace:       time.Duration(cfg.UnsubGraceMs) * time.Millisecond,
 		Now:              nowFn,
 	})

@@ -166,6 +166,7 @@ type SubscriptionHub struct {
 	upstream             UpstreamQuoteClient
 	limiter              *PriorityRateLimiter
 	maxSubscriptions     int
+	unifiedUSSessions    bool
 	unsubGrace           time.Duration
 	now                  func() time.Time
 	quoteRefreshInterval time.Duration
@@ -225,6 +226,7 @@ type SubscriptionHubOptions struct {
 	Upstream             UpstreamQuoteClient
 	Limiter              *PriorityRateLimiter
 	MaxSubscriptions     int
+	UnifiedUSSessions    bool
 	UnsubGrace           time.Duration
 	Now                  func() time.Time
 	QuoteRefreshInterval time.Duration
@@ -248,6 +250,7 @@ func NewSubscriptionHub(opts SubscriptionHubOptions) *SubscriptionHub {
 		upstream:             opts.Upstream,
 		limiter:              opts.Limiter,
 		maxSubscriptions:     maxSubs,
+		unifiedUSSessions:    opts.UnifiedUSSessions,
 		unsubGrace:           opts.UnsubGrace,
 		now:                  nowFn,
 		quoteRefreshInterval: interval,
@@ -869,11 +872,14 @@ func (h *SubscriptionHub) handleSubscribeCandlesticks(ctx context.Context, sessi
 	if exists {
 		prevSession = entry.session
 	}
-	needsUpstreamCall := !exists || (entry.session != SessionAll && desiredSession == SessionAll)
 	effectiveSession := desiredSession
-	if exists && (entry.session == SessionAll || desiredSession == SessionAll) {
+	if h.unifiedUSSessions && market == MarketUS && isMinutePeriod(period) {
 		effectiveSession = SessionAll
 	}
+	if exists && entry.session == SessionAll {
+		effectiveSession = SessionAll
+	}
+	needsUpstreamCall := !exists || entry.session != effectiveSession
 	previousRequested, alreadyInSession := session.candleKeys[key]
 	addedToSession := !alreadyInSession
 	sessionUpgraded := exists && entry.session != effectiveSession
@@ -1101,11 +1107,19 @@ func (h *SubscriptionHub) GetLiveCandlesticks(symbol string, period PeriodKey, c
 		return nil, false
 	}
 	cached, ok := h.liveCandles[key]
-	if !ok || cached.uncertain || cached.session != session || len(cached.bars) < count {
+	if !ok || cached.uncertain || count <= 0 {
 		return nil, false
 	}
-	start := len(cached.bars) - count
-	return slices.Clone(cached.bars[start:]), true
+	if cached.session == session && len(cached.bars) >= count {
+		return slices.Clone(cached.bars[len(cached.bars)-count:]), true
+	}
+	// Never return a short RTH page just because the all-session ring
+	// contains enough rows. Let the gateway request the correct history.
+	if h.unifiedUSSessions && cached.session == SessionAll && session == SessionIntraday &&
+		MustDetectMarket(symbol) == MarketUS && isMinutePeriod(period) {
+		return projectIntradayCandles(cached.bars, count)
+	}
+	return nil, false
 }
 
 func (h *SubscriptionHub) Stats() SubscriptionStats {

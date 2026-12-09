@@ -19,3 +19,15 @@ Successful fresh requests explicitly return `"fresh": true`. A legacy Hub
 may ignore the query parameter, so consumers must not infer freshness from
 zero cache hits or a successful HTTP status alone. This is proof of the
 request path, not of vendor data entitlement or event-time freshness.
+
+## Shared US session backing (opt-in)
+
+Set `LB_HUB_UNIFIED_US_SESSIONS=true` for a standalone Hub, or
+`HubConfig.UnifiedUSSessions = true` in an embedded Hub. For US intraday
+periods the first RTH or ETH subscriber seeds a single SessionAll series.
+Additional clients consume filtered RTH or full ETH views without forcing a
+reseed. Raw RTH cache reads may project the shared ring only when enough RTH
+rows are available; otherwise normal upstream history retrieval applies.
+Daily and higher periods, non-US markets, and adjusted-price bases are not
+changed. This does not imply overnight trade entitlement or a complete tape;
+`LB_HUB_OVERNIGHT_MODE=synthesize` remains a separate explicit opt-in.
