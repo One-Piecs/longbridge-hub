@@ -67,3 +67,12 @@ Only the volatile desktop contract is widened; strict research history,
 HTTP query validation and storage coverage remain unchanged. No new
 resampling algorithm is introduced. Non-native custom intervals still
 need the V2 grouped-history adapter.
+
+Quote-driven candle preparation: the existing single SDK quote callback
+now retains cumulative OHLC/volume/turnover and the patched protobuf
+incremental volume/turnover and tag in volatile value fields. These
+fields are excluded from quote JSON/SSE. The V2 input adapter rejects
+missing required daily OHLC or missing incremental turnover; stock SDK
+quotes cannot be admitted. No second quote subscription is created.
+This is only the input boundary: daily/index live composition, socket
+loss/replay fencing and historical correction remain separate tasks.

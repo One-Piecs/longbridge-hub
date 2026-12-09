@@ -274,3 +274,12 @@ func (c *QuoteContext) HubSecurityBoard(ctx context.Context, symbol string) (str
 }
 """
 path.write_text(src)
+
+# Preserve the additional protobuf fields needed for V2 quote-driven
+# candles. Raw strings avoid loss through the stock decimal projection.
+patch_file("quote/types.go", [
+    ("type PushQuote struct {\n", "type PushQuote struct {\n\tHubCurrentVolume int64\n\tHubCurrentTurnover string\n\tHubQuoteTag int32\n\tHubCandleFields bool\n"),
+])
+patch_file("quote/core.go", [
+    ("\t\tcore.store.MergeQuote(&pb)\n", "\t\tif core.hubLife != nil {\n\t\t\tpb.HubCurrentVolume = data.GetCurrentVolume()\n\t\t\tpb.HubCurrentTurnover = data.GetCurrentTurnover()\n\t\t\tpb.HubQuoteTag = int32(data.GetTag())\n\t\t\tpb.HubCandleFields = true\n\t\t}\n\t\tcore.store.MergeQuote(&pb)\n"),
+])

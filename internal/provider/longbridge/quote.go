@@ -30,7 +30,7 @@ func (p *Provider) OnQuote(publish func(hub.Quote)) {
 		if v == nil {
 			return
 		}
-		publish(hub.Quote{Symbol: v.Symbol, Last: Price(v.LastDone), EventAt: v.Timestamp * 1000, Source: "longbridge", Quality: "unknown", Session: Session(v.TradeSession), SourceSequence: v.Sequence})
+		publish(pushQuote(v))
 	})
 }
 
