@@ -76,3 +76,14 @@ missing required daily OHLC or missing incremental turnover; stock SDK
 quotes cannot be admitted. No second quote subscription is created.
 This is only the input boundary: daily/index live composition, socket
 loss/replay fencing and historical correction remain separate tasks.
+
+Quote-driven candidate composition: USMain regular daily and V2-classified
+US index regular intraday/daily use the existing Hub quote listener, a
+native socket epoch fence, and a per-attempt quote replay ledger. Daily
+uses cumulative OHLCV, indices use the native incremental fields. Daily
+forward admission requires a current provider local-midnight label, equal
+raw/forward daily opening prices and same-day elapsed 1m evidence; otherwise
+use provider polling. Repair remains provider history based. The path is
+not live-verified; quote decoder errors that do not close the socket are
+not yet a proven loss signal. Extended index sessions and non-US markets
+are not admitted by this candidate.

@@ -1,7 +1,7 @@
 name: V3 development CI
 on:
   push:
-    branches: [v3, feat/v3-factor-export, feat/v3-unified-deployment, fix/v3-production-trade-boundary]
+    branches: [v3, feat/v3-factor-export, feat/v3-unified-deployment]
   pull_request:
     branches: [v3, feat/v3-unified-deployment]
   workflow_dispatch:
@@ -13,6 +13,9 @@ on:
         default: false
 permissions:
   contents: read
+concurrency:
+  group: v3-dev-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 jobs:
   core:
     strategy:

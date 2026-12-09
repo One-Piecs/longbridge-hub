@@ -19,11 +19,6 @@ func (p *Provider) DesktopCandleMetadata(ctx context.Context, symbol string) (hu
 	if err != nil {
 		return hub.DesktopCandleMetadata{}, ClassifyPermissionProbeError(err)
 	}
-	// The first production stream is deliberately restricted to USMain
-	// trade-driven minute bars. Index/option and extended paths follow.
-	if board != "USMain" && board != "1" {
-		return hub.DesktopCandleMetadata{}, hub.ErrUnsupported
-	}
 	loc, err := time.LoadLocation("America/New_York")
 	if err != nil {
 		return hub.DesktopCandleMetadata{}, err
@@ -42,3 +37,7 @@ func (p *Provider) DesktopCandleMetadata(ctx context.Context, symbol string) (hu
 }
 
 var _ hub.DesktopCandleMetadataProvider = (*Provider)(nil)
+
+func (p *Provider) DesktopQuoteEpoch(ctx context.Context) (<-chan struct{}, error) {
+	return p.q.HubTradeEpoch(ctx)
+}

@@ -85,3 +85,26 @@ func unixToISOUTC(sec int64) string {
 func nowISOUTC() string {
 	return time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
 }
+
+// IsIndexBoard exposes the original V2 quote-driven board classifier.
+func IsIndexBoard(board string) bool { return isIndexBoard(board) }
+
+// DailyCloseAt returns the end of the last regular span, including its
+// exchange-defined closing-auction timeout, using the installed calendar.
+func (a *Aggregator) DailyCloseAt(market MarketCode, board string, open int64) (time.Time, bool) {
+	a.core.mu.Lock()
+	defer a.core.mu.Unlock()
+	sched, ok := scheduleFor(market, board)
+	if !ok {
+		return time.Time{}, false
+	}
+	at := time.Unix(open, 0).In(sched.location)
+	_, half := a.core.halfDays[market][at.Format("2006-01-02")]
+	spans := sessionSpansFor(sched, market, TradeSessionIntraday, half, at)
+	if len(spans) == 0 {
+		return time.Time{}, false
+	}
+	last := spans[len(spans)-1]
+	midnight := time.Date(at.Year(), at.Month(), at.Day(), 0, 0, 0, 0, sched.location)
+	return midnight.Add(time.Duration(last.endSec+last.timeoutSec) * time.Second), true
+}

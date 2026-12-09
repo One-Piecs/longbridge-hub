@@ -81,6 +81,17 @@ func (s *desktopCandleState) tradeBucket(t BatchTrade) (int64, candleagg.TradeSe
 // Only a uniquely matching, session-aligned label can seed a live bucket.
 // Earlier provider rows remain untouched in the display snapshot.
 func (s *desktopCandleState) labelSession(open int64) (candleagg.TradeSessionName, bool) {
+	if s.q.Period == "1d" {
+		loc, err := time.LoadLocation("America/New_York")
+		if err != nil {
+			return "", false
+		}
+		at := time.UnixMilli(open).In(loc)
+		if at.Hour() == 0 && at.Minute() == 0 && at.Second() == 0 && at.Nanosecond() == 0 {
+			return candleagg.TradeSessionIntraday, true
+		}
+		return "", false
+	}
 	candidates := []candleagg.TradeSessionName{candleagg.TradeSessionIntraday}
 	if s.q.Session == "all" {
 		candidates = append(candidates, candleagg.TradeSessionPre, candleagg.TradeSessionPost, candleagg.TradeSessionOvernight)
@@ -99,6 +110,11 @@ func (s *desktopCandleState) labelSession(open int64) (candleagg.TradeSessionNam
 
 func (s *desktopCandleState) bucketClose(open int64) time.Time {
 	if s.agg != nil {
+		if s.q.Period == "1d" {
+			if end, ok := s.agg.DailyCloseAt(candleagg.MarketUS, s.board, open/1000); ok {
+				return end
+			}
+		}
 		if session, ok := s.labelSession(open); ok {
 			if end, ok := s.agg.CloseAt(candleagg.MarketUS, s.board, s.period(), session, open/1000); ok {
 				return end

@@ -50,17 +50,14 @@ func (s *QuoteService) desktopCandleAttempt(ctx context.Context, q Query, consum
 	if err != nil || consume == nil {
 		return ErrInvalid
 	}
-	if desktopCandlePeriod(q.Period) == 0 || !strings.HasSuffix(q.Symbol, ".US") {
+	if (desktopCandlePeriod(q.Period) == 0 && q.Period != "1d") || !strings.HasSuffix(q.Symbol, ".US") {
 		return ErrUnsupported
 	}
 	p, ok := s.hub.p.(DesktopCandleMetadataProvider)
 	if !ok {
 		return ErrUnsupported
 	}
-	if _, ok := s.hub.p.(DesktopTradeProvider); !ok {
-		return ErrUnsupported
-	}
-	call, finish, err := s.admit(ctx)
+		call, finish, err := s.admit(ctx)
 	if err != nil {
 		return err
 	}
@@ -78,6 +75,15 @@ func (s *QuoteService) desktopCandleAttempt(ctx context.Context, q Query, consum
 	state, err := newDesktopCandleState(q, meta, time.Now())
 	if err != nil {
 		return err
+	}
+	if q.Period == "1d" || candleagg.IsIndexBoard(meta.Board) {
+		if q.Session != "regular" {
+			return ErrUnsupported
+		}
+		return s.desktopQuoteCandleAttempt(call, q, state, consume)
+	}
+	if _, ok := s.hub.p.(DesktopTradeProvider); !ok {
+		return ErrUnsupported
 	}
 	seed, raw, err := s.desktopCandleSeeds(call, q, state)
 	if err != nil {
@@ -247,7 +253,7 @@ type desktopCandleState struct {
 }
 
 func newDesktopCandleState(q Query, m DesktopCandleMetadata, now time.Time) (*desktopCandleState, error) {
-	if m.Board != "USMain" && m.Board != "1" {
+	if m.Board != "USMain" && m.Board != "1" && !candleagg.IsIndexBoard(m.Board) {
 		return nil, ErrUnsupported
 	}
 	loc, err := time.LoadLocation("America/New_York")
