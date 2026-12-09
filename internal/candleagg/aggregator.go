@@ -1,0 +1,61 @@
+package candleagg
+
+import "time"
+
+// Aggregator is the V2 production aggregation core, isolated from the V2
+// gateway and SDK. It holds volatile display state only. The caller owns
+// provider subscription, calendar refresh, seed, repair and stream lifetime.
+// V2 local finality is not provider-history verification.
+type Aggregator struct {
+	core *candlestickAggregator
+}
+
+func New() *Aggregator {
+	return &Aggregator{core: newCandlestickAggregator("realtime")}
+}
+
+func (a *Aggregator) SetCalendar(market MarketCode, from, to string, tradingDays, halfDays []string, fetchedAt time.Time, ttl time.Duration) {
+	a.core.setCalendar(market, from, to, tradingDays, halfDays, fetchedAt, ttl)
+}
+
+func (a *Aggregator) SetOvernightSynthesis(enabled bool) {
+	a.core.setOvernightSynthesis(enabled)
+}
+
+// Subscribe replaces the existing symbol/period series. The owner must
+// deduplicate identical keys and isolate incompatible session/seed policies.
+func (a *Aggregator) Subscribe(symbol string, market MarketCode, period PeriodKey, session SessionMode, board string, initial []NormalizedCandlestick) []NormalizedCandlestick {
+	return a.core.subscribeSeries(symbol, market, period, session, board, initial)
+}
+
+func (a *Aggregator) Unsubscribe(symbol string, period PeriodKey) bool {
+	return a.core.unsubscribeSeries(symbol, period)
+}
+
+func (a *Aggregator) OnTrades(symbol string, market MarketCode, trades []NormalizedTrade) []NormalizedPushCandlestick {
+	return a.core.onTrades(symbol, market, trades)
+}
+
+func (a *Aggregator) OnQuote(q NormalizedPushQuote) []NormalizedPushCandlestick {
+	return a.core.onQuote(q)
+}
+
+func (a *Aggregator) FinalizeDue(now time.Time) []NormalizedPushCandlestick {
+	return a.core.FinalizeDue(now)
+}
+
+func (a *Aggregator) InvalidateSymbol(symbol, reason string, until int64) []NormalizedPushCandlestick {
+	return a.core.InvalidateSymbolWithReason(symbol, reason, until)
+}
+
+func (a *Aggregator) InvalidateAll(reason string, until int64) []NormalizedPushCandlestick {
+	return a.core.InvalidateAllWithReason(reason, until)
+}
+
+func unixToISOUTC(sec int64) string {
+	return time.Unix(sec, 0).UTC().Format("2006-01-02T15:04:05.000Z")
+}
+
+func nowISOUTC() string {
+	return time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+}
