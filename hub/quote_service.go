@@ -12,6 +12,8 @@ import (
 type QuoteService struct {
 	hub    *Hub
 	gate   *quoteGate
+	candles *quoteGate
+	pages *quoteGate
 	life   context.Context
 	cancel context.CancelFunc
 	mu     sync.Mutex
@@ -30,7 +32,12 @@ func NewQuoteServiceContext(ctx context.Context, h *Hub, p QuotePolicy) (*QuoteS
 }
 func newQuoteServiceWithGate(ctx context.Context, h *Hub, g *quoteGate) *QuoteService {
 	life, cancel := context.WithCancel(ctx)
-	return &QuoteService{hub: h, gate: g, life: life, cancel: cancel}
+	// Independent bounded interactive display lanes: recent candles are
+	// ordinary quote RPCs, offset history has a separate smaller budget.
+	recent, pages := DefaultQuotePolicy(), DefaultQuotePolicy()
+	recent.PullsPerWindow, recent.ConcurrentPulls = 24, 2
+	pages.PullsPerWindow, pages.ConcurrentPulls = 6, 1
+	return &QuoteService{hub: h, gate: g, candles: newQuoteGate(recent, g.now), pages: newQuoteGate(pages, g.now), life: life, cancel: cancel}
 }
 
 // admit binds each admitted call to both the caller and Engine lifetime.

@@ -82,3 +82,9 @@ history refresh against the same persistent quota and coalescer as SyncHistory.
 The calendar version must be explicit; closed/unknown days perform no fetch.
 This is provider history reconciliation, not native candlestick push, and
 never generates OHLCV from quote samples. No worker is started by the API.
+
+DesktopCandles is a separate nonpersistent Native display API. It uses the
+same isolated provider connection with explicit regular/all session and
+provider forward adjustment, bounded recent/offset admission lanes. It
+never writes the research store. Provider candle finality and realtime
+entitlement remain unknown; trade-driven streaming is not implemented here.

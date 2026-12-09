@@ -164,3 +164,22 @@ for name in ("quote-native.go","quote-native_test.go"):
     target=dst/"quote"/("hub_"+name.replace("quote-",""))
     if target.exists():raise SystemExit("SDK native quote path conflict")
     target.write_text((here/(name+".txt")).read_text())
+
+# Current candles need the explicit session field used by V2. The stock
+# Candlesticks method omits it. This uses the same isolated WS core.
+path=dst/"quote/core.go"
+src=path.read_text()
+src+="""
+func (c *QuoteContext) HubCandlesticks(ctx context.Context, symbol string, period Period, count int32, adjust AdjustType, session int32) ([]*Candlestick, error) {
+    if c.core.hubLife == nil || (session != 0 && session != 100) {
+        return nil, errors.New("invalid native candle request")
+    }
+    req := &quotev1.SecurityCandlestickRequest{Symbol:symbol, Period:quotev1.Period(period), Count:count, AdjustType:quotev1.AdjustType(adjust), TradeSession:session}
+    var ret quotev1.SecurityCandlestickResponse
+    if err := c.core.do(ctx, quotev1.Command_QueryCandlestick, req, &ret); err != nil {return nil,err}
+    var rows []*Candlestick
+    err := util.Copy(&rows, ret.GetCandlesticks())
+    return rows,err
+}
+"""
+path.write_text(src)
