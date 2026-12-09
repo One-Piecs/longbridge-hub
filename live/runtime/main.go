@@ -9,6 +9,7 @@ import (
 	"github.com/One-Piecs/longbridge-hub/v3/hub"
 	"github.com/One-Piecs/longbridge-hub/v3/historysync"
 	"github.com/One-Piecs/longbridge-hub/v3/internal/engine"
+ "github.com/One-Piecs/longbridge-hub/v3/owner"
 	"github.com/longbridge/openapi-go/config"
 	"github.com/longbridge/openapi-go/quote"
 	lbprovider "github.com/One-Piecs/longbridge-hub/v3/internal/provider/longbridge"
@@ -71,6 +72,7 @@ func runRuntime(parent context.Context,getenv func(string)string,factory QuoteFa
 	dir,e:=liveDataDir(getenv("LB_HUB_DATA"))
 	if e!=nil{return e}
  dir,e=filepath.Abs(dir);if e!=nil{return e}
+ providerDir,e:=owner.DefaultProviderLockDir();if e!=nil{return e}
  var listener,remote net.Listener
  // The legacy HTTP adapter still reserves its fixed local port before
  // provider startup; Engine itself has no network dependency.
@@ -98,7 +100,7 @@ func runRuntime(parent context.Context,getenv func(string)string,factory QuoteFa
   }
   return c,e
  }
- options:=engine.Options{DataDir:dir,QuotePolicy:qp,HistoryEnabled:pc.enabled,
+ options:=engine.Options{DataDir:dir,ProviderLockDir:providerDir,QuotePolicy:qp,HistoryEnabled:pc.enabled,
   HistoryOptions:engine.HistoryOptions{Guard:pc.guard,FactorSource:pc.factorSource,AllowFactorWrite:pc.factorAdminToken!=""},
   Source:pc.api.Source,Scope:pc.api.Scope,Basis:pc.api.Basis,Minute:mc}
  return engine.Run(ctx,options,prepare,connect,func(ctx context.Context,s engine.Session)error{

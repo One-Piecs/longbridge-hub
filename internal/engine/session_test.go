@@ -72,3 +72,38 @@ func TestSessionFactoryErrorClosesProvider(t *testing.T){
  },func(context.Context,Session)error{t.Fatal("failed startup entered adapter");return nil})
  if !errors.Is(e,failed)||p.closed.Load()!=1{t.Fatal(e,p.closed.Load())}
 }
+
+func TestSessionCrossDirectoryProviderOwner(t *testing.T){
+ shared:=t.TempDir()
+ first:=Options{DataDir:t.TempDir(),ProviderLockDir:shared}
+ second:=Options{DataDir:t.TempDir(),ProviderLockDir:shared}
+ calls:=0
+ factory:=func(context.Context)(Connection,error){calls++;return Connection{},ErrAuthRequired}
+ e:=Run(context.Background(),first,nil,factory,func(ctx context.Context,s Session)error{
+  if s.State!="auth_required"{t.Fatal(s.State)}
+  if e:=Run(ctx,second,nil,factory,func(context.Context,Session)error{t.Fatal("competing session entered");return nil});!errors.Is(e,owner.ErrHeld){t.Fatal(e)}
+  if calls!=1{t.Fatal("second factory called")}
+  return nil
+ })
+ if e!=nil{t.Fatal(e)}
+ e=Run(context.Background(),second,nil,factory,func(context.Context,Session)error{return nil})
+ if e!=nil||calls!=2{t.Fatal(e,calls)}
+}
+
+func TestSessionProviderLockRetainedUntilCleanupReturns(t *testing.T){
+ first:=Options{DataDir:t.TempDir(),ProviderLockDir:t.TempDir()}
+ second:=Options{DataDir:t.TempDir(),ProviderLockDir:first.ProviderLockDir}
+ entered,release,done:=make(chan struct{}),make(chan struct{}),make(chan error,1)
+ defer func(){select{case <-release:default:close(release)}}()
+ go func(){
+  done<-Run(context.Background(),first,nil,func(context.Context)(Connection,error){
+   return Connection{Cleanup:func(){close(entered);<-release}},ErrAuthRequired
+  },func(context.Context,Session)error{return nil})
+ }()
+ select{case <-entered:case <-time.After(2*time.Second):t.Fatal("cleanup not entered")}
+ factory:=func(context.Context)(Connection,error){return Connection{},ErrAuthRequired}
+ if e:=Run(context.Background(),second,nil,factory,func(context.Context,Session)error{t.Fatal("competing session entered");return nil});!errors.Is(e,owner.ErrHeld){t.Fatal(e)}
+ close(release)
+ select{case e:=<-done:if e!=nil{t.Fatal(e)};case <-time.After(2*time.Second):t.Fatal("cleanup did not exit")}
+ if e:=Run(context.Background(),second,nil,factory,func(context.Context,Session)error{return nil});e!=nil{t.Fatal(e)}
+}

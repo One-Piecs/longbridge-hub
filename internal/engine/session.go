@@ -18,6 +18,9 @@ var ErrAuthRequired=errors.New("auth_required")
 // Options are engine policy only. No listener, HTTP token or SDK types.
 type Options struct{
  DataDir string
+ // ProviderLockDir is the shared per-user OS lock directory, not DataDir.
+ // Empty is reserved for synthetic internal sessions (process-only guard).
+ ProviderLockDir string
  QuotePolicy hub.QuotePolicy
  HistoryEnabled bool
  HistoryOptions HistoryOptions
@@ -56,8 +59,9 @@ type Session struct{
 // contacting the provider, assembles shared services, and drains them when
 // use returns. A nil prepare is the no-listener path. The callback is
 // synchronous and owns its own admission/draining; no service escapes Run.
-// Same-directory exclusion is enforced here. Cross-directory/account
-// exclusion for native production use is a separate gate.
+// Provider exclusion is independent of DataDir and transport. Production
+// adapters use the same per-user OS lock path; synthetic tests may omit it.
+// This is not cross-user, cross-host or account-wide exclusion.
 func Run(parent context.Context,o Options,prepare func()(func(),error),factory Factory,use func(context.Context,Session)error)(result error){
  if parent==nil||factory==nil||use==nil||!filepath.IsAbs(o.DataDir){return fmt.Errorf("invalid engine assembly")}
  if e:=parent.Err();e!=nil{return e}
@@ -70,6 +74,10 @@ func Run(parent context.Context,o Options,prepare func()(func(),error),factory F
   if release!=nil{defer release()}
   if e!=nil{return e}
  }
+ if e=ctx.Err();e!=nil{return e}
+ providerLock,e:=owner.AcquireProvider(o.ProviderLockDir)
+ if e!=nil{return fmt.Errorf("cannot acquire provider owner: %w",e)}
+ defer func(){result=errors.Join(result,providerLock.Release())}()
  if e=ctx.Err();e!=nil{return e}
  conn,e:=factory(ctx)
  if conn.Cleanup!=nil{defer conn.Cleanup()}

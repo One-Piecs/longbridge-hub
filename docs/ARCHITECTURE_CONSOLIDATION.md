@@ -145,3 +145,14 @@ registration now use a typed facade shared by the HTTP adapter and Session,
 with owner dataset/source checks, explicit write authorization and History
 lifetime admission. HTTP tokens, input digest validation, concurrency lanes
 and wire receipts remain adapter concerns pending P4 contract consolidation.
+
+P3 provider ownership: Engine acquires an independent process-wide provider
+admission before factory initialization, plus an OS advisory lock when using
+the configured provider directory. The HTTP runtime resolves the default
+per-user directory (~/.longbridge-hub-v3-provider); the future authorized
+Native entry must use the identical path. Provider admission is retained
+through provider Close and factory cleanup. Data-directory ownership and
+legacy HTTP port exclusion are unchanged. Synthetic internal sessions can
+omit the OS lock, not the process gate. This is cooperating same-user/home
+exclusion, not protection against legacy binaries, other OS users, different
+home configurations, other hosts or account-wide concurrent access.
