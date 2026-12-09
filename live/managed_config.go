@@ -20,7 +20,7 @@ var managedKeys = append([]string{
 },minuteRefreshKeys...)
 
 // The managed file is deliberately not a shell or general dotenv file.
-func readManagedConfig(r io.Reader) (map[string]string, error) {
+func readManagedValues(r io.Reader) (map[string]string, error) {
 	allowed := make(map[string]bool)
 	for _, k := range managedKeys {
 		allowed[k] = true
@@ -53,6 +53,9 @@ func readManagedConfig(r io.Reader) (map[string]string, error) {
 	if err := s.Err(); err != nil {
 		return nil, fmt.Errorf("cannot parse managed config")
 	}
+	return values,nil
+}
+func validateManagedValues(values map[string]string)(map[string]string,error){
 	if !filepath.IsAbs(values["LB_HUB_DATA"]) {
 		return nil, fmt.Errorf("managed data path must be absolute")
 	}
@@ -68,7 +71,10 @@ func readManagedConfig(r io.Reader) (map[string]string, error) {
 	return values, nil
 }
 
-func loadManagedConfig(path string) (map[string]string, error) {
+func readManagedConfig(r io.Reader)(map[string]string,error){
+	values,err:=readManagedValues(r);if err!=nil{return nil,err};return validateManagedValues(values)
+}
+func loadManagedValues(path string) (map[string]string, error) {
 	if !filepath.IsAbs(path) {
 		return nil, fmt.Errorf("managed config path must be absolute")
 	}
@@ -84,7 +90,10 @@ func loadManagedConfig(path string) (map[string]string, error) {
 		return nil, fmt.Errorf("cannot open managed config")
 	}
 	defer f.Close()
-	return readManagedConfig(f)
+	return readManagedValues(f)
+}
+func loadManagedConfig(path string)(map[string]string,error){
+	values,err:=loadManagedValues(path);if err!=nil{return nil,err};return validateManagedValues(values)
 }
 
 func runManaged(path string, diagnostic bool, out io.Writer) error {

@@ -15,7 +15,7 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/health":
             assert not self.headers.get("Authorization")
-            payload = {"status":"running"}
+            payload = {"status":"auth_required" if H.status=="auth_required" else "running"}
         elif self.path == "/v3/status" and self.headers.get("Authorization") == "Bearer "+token:
             payload = {"status":H.status,"clients":0,"desired_symbols":0,"upstream_symbols":0,"limit":480,"epoch":1}
         else:
@@ -39,6 +39,9 @@ try:
     H.status="reconcile_required"
     r=probe()
     assert r.returncode==2 and json.loads(r.stdout)["authenticated_status"]=="reconcile_required"
+    H.status="auth_required"
+    r=probe()
+    assert r.returncode==2 and json.loads(r.stdout)["authenticated_status"]=="auth_required"
 finally:
     server.shutdown()
     server.server_close()

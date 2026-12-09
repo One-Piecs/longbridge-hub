@@ -9,7 +9,6 @@ import (
 	"github.com/One-Piecs/longbridge-hub/v3/owner"
 	"github.com/longbridge/openapi-go"
 	"github.com/longbridge/openapi-go/config"
-	"github.com/longbridge/openapi-go/oauth"
 	"github.com/longbridge/openapi-go/quote"
 	"github.com/shopspring/decimal"
 	"log"
@@ -93,6 +92,10 @@ func (p *provider) History(c context.Context, q hub.Query) (hub.Series, error) {
 	return r, nil
 }
 func main() {
+	if len(os.Args)==2&&os.Args[1]=="auth"{
+		ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM);defer stop()
+		if err:=runAuth(ctx,os.Stdout);err!=nil{log.Fatal(err)};return
+	}
 	if len(os.Args)==2&&os.Args[1]=="version"{if err:=writeVersion(os.Stdout);err!=nil{log.Fatal(err)};return}
 	if len(os.Args)==2&&os.Args[1]=="serve"{if err:=run();err!=nil{log.Fatal(err)};return}
 	if len(os.Args)>=2&&os.Args[1]=="trade-probe"{
@@ -122,7 +125,7 @@ func main() {
 		return
 	}
 	if len(os.Args) != 1 {
-		log.Fatal("usage: longbridge-hub-v3 [serve|version|doctor|schema-version|candle-sdk-audit|trade-probe FLAGS|serve-config ABS_PATH|doctor-config ABS_PATH]")
+		log.Fatal("usage: longbridge-hub-v3 [serve|auth|version|doctor|schema-version|candle-sdk-audit|trade-probe FLAGS|serve-config ABS_PATH|doctor-config ABS_PATH]")
 	}
 	if err := run(); err != nil {
 		log.Fatal(err)
@@ -130,10 +133,16 @@ func main() {
 }
 
 func run() error {
+	ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM)
+	defer stop()
+	return runContext(ctx)
+}
+func runContext(parent context.Context) error {
+	ctx,stop:=context.WithCancel(parent);defer stop()
 	token, id := os.Getenv("LB_HUB_TOKEN"), os.Getenv("LB_CLIENT_ID")
-	if token == "" || id == "" {
-		return fmt.Errorf("set LB_HUB_TOKEN and LB_CLIENT_ID")
-	}
+	if len(token)<16 {return fmt.Errorf("set LB_HUB_TOKEN of at least 16 characters")}
+	if id!=""&&!validOAuthClientID(id){return fmt.Errorf("invalid LB_CLIENT_ID")}
+
 	qp, e := readQuotePolicy(os.Getenv)
 	if e != nil {
 		return e
@@ -144,14 +153,8 @@ func run() error {
 	}
 	mc, e := readMinuteRefresh(os.Getenv, pc)
 	if e != nil { return e }
-	dir := os.Getenv("LB_HUB_DATA")
-	if dir == "" {
-		base, e := os.UserConfigDir()
-		if e != nil {
-			return fmt.Errorf("no data directory: set LB_HUB_DATA")
-		}
-		dir = filepath.Join(base, "longbridge-hub-v3")
-	}
+	dir,e:=liveDataDir(os.Getenv("LB_HUB_DATA"))
+	if e!=nil{return e}
 	lock, e := owner.Acquire(dir)
 	if e != nil {
 		return fmt.Errorf("cannot acquire owner lock: %w", e)
@@ -165,12 +168,14 @@ func run() error {
 		return fmt.Errorf("cannot reserve V3 loopback port: %w", e)
 	}
 	defer listener.Close()
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	o := oauth.New(id).OnOpenURL(func(u string) { fmt.Println("Authorize:", u) })
-	if e := o.Build(ctx); e != nil {
-		return fmt.Errorf("OAuth failed")
+	o,e:=loadCachedOAuth(id,time.Now())
+	if e!=nil{
+		log.Print("V3 started in auth_required mode; run the independent auth command with the service stopped, then restart")
+		return serveLocal(ctx,listener,authRequiredHandler(token))
 	}
+	// A usable cached token is not proof of provider authorization.
+	// The SDK may refresh it during normal operation. No interactive Build.
+
 	cfg, e := config.New(config.WithOAuthClient(o))
 	if e != nil {
 		return fmt.Errorf("config failed")
@@ -226,8 +231,13 @@ func run() error {
 		}
 		h.Publish(hub.Quote{Symbol: v.Symbol, Last: price(v.LastDone), EventAt: v.Timestamp * 1000, Source: "longbridge", Quality: "unknown", Session: session(v.TradeSession), SourceSequence: v.Sequence})
 	})
+	return serveLocal(ctx,listener,withMinuteRefreshStatus(withCapabilities(handler, token, pc.enabled, factorsMounted),token,refresh))
+}
+
+func serveLocal(ctx context.Context,listener net.Listener,handler http.Handler)error{
+	ctx,stop:=context.WithCancel(ctx);defer stop()
 	srv := &http.Server{
-		Addr: "127.0.0.1:44131", Handler: withMinuteRefreshStatus(withCapabilities(handler, token, pc.enabled, factorsMounted),token,refresh),
+		Addr: "127.0.0.1:44131", Handler: handler,
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
 		IdleTimeout: 60 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx },
@@ -238,16 +248,12 @@ func run() error {
 		<-ctx.Done()
 		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if srv.Shutdown(c) != nil {
-			_ = srv.Close()
-		}
+		if srv.Shutdown(c) != nil {_ = srv.Close()}
 	}()
-	e = srv.Serve(listener)
+	e := srv.Serve(listener)
 	stop()
 	<-done
-	if e == http.ErrServerClosed {
-		return nil
-	}
+	if e == http.ErrServerClosed {return nil}
 	return e
 }
 

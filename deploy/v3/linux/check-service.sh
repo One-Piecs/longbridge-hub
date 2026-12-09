@@ -34,11 +34,14 @@ try:
             return json.loads(body)
         finally:
             c.close()
-    if get("/health") != {"status":"running"}:
+    health = get("/health")
+    if health not in ({"status":"running"},{"status":"auth_required"}):
         raise ValueError("not V3 health")
     s = get("/v3/status", True)
-    if s.get("status") not in ("ok","closed","reconcile_required"):
+    if s.get("status") not in ("ok","closed","reconcile_required","auth_required"):
         raise ValueError("unknown V3 status")
+    if (health["status"] == "auth_required") != (s["status"] == "auth_required"):
+        raise ValueError("inconsistent auth state")
     for key in ("clients","desired_symbols","upstream_symbols","limit","epoch"):
         if type(s.get(key)) is not int or s[key] < 0:
             raise ValueError("invalid V3 counters")

@@ -1,3 +1,42 @@
+# Independent authorization and degraded startup
+
+The V3 binary accepts `auth` as a separate interactive command. Fill the
+registered client ID in the private installed hub.env first. Stop all account
+owners, including the V3 service (the command holds the V3 owner lock and
+reserves its loopback port), then run as the service user:
+
+```sh
+systemctl --user stop longbridge-hub-v3.service
+"$HOME/.local/lib/longbridge-hub-v3/longbridge-hub-v3" auth
+systemctl --user start longbridge-hub-v3.service
+```
+
+The auth command reads LB_CLIENT_ID/LB_HUB_DATA from the environment for a
+manual instance; otherwise it reads the standard private installed config
+as data, not shell. It verifies that the SDK's cache exists and is unexpired,
+not provider entitlements. Client registration remains manual. SDK cache is
+shared by client ID under ~/.longbridge/openapi/tokens; use a dedicated V3
+client ID, do not authorize concurrently with V2 or another owner.
+The SDK's callback port is 60355. Interactive URL is printed only by auth
+(or the explicitly authorized trade probe). Do not share it.
+
+Serve (including the legacy no-argument form) requires a private Hub token
+but can start with no client ID or no usable cached OAuth token. It holds
+the owner lock and port and serves /health = auth_required, authenticated
+/v3/status = auth_required; other authenticated requests return 503.
+No market or factor database is opened, no provider quote context is built.
+The normal live path loads only a private, unexpired SDK cache; SDK Build
+is passed an already-canceled context for that cache-load operation. Expired
+cache requires explicit auth again; normal SDK access-token refresh while
+running remains unchanged. A cache changing during startup may briefly
+cause an SDK callback listener to bind, but cannot emit a browser URL or wait
+for interactive authorization. Provider connection failures after cached
+authentication are still startup errors in this phase, not a retry service.
+The status check reports degraded liveness and exits 2 (not market-ready).
+No automatic service enable or restart yet.
+
+---
+
 # V3 Linux unified entry (development alpha)
 
 Use the new V3-only compatibility entry from the unified checkout:
