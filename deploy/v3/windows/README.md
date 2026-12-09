@@ -1,7 +1,8 @@
 # V3 Windows amd64 managed deployment (development candidate)
 
 Use Windows PowerShell 5.1 as a non-elevated interactive user on local NTFS.
-The task is not a system service. Source build requires Go; trusted prebuilt
+The task is not a system service. Source build requires Go and Python 3
+(`python` on PATH) and uses the verified SDK extension; trusted prebuilt
 installation does not.
 
 ```powershell
@@ -35,3 +36,8 @@ The existing low-level install.ps1 and register-task.ps1 remain available.
 Native scheduler/ACL/shutdown and real OAuth remain release gates.
 
 See [V3 network options](../NETWORK.md) for explicit upstream proxy and TLS-only LAN read access.
+
+The default deployment binary now includes the full quote Profile extension.
+`longbridge-hub-v3 version` reports `profile_extension` and
+`profile_patch_sha256` without contacting the provider. See the
+[verified SDK build documentation](../sdk-profile-candidate/README.md).

@@ -1,7 +1,8 @@
 # V3 macOS arm64 managed deployment (development candidate)
 
 Run from the unified V3 checkout, non-root GUI user. Python 3, openssl and
-plutil are required; Go only for an explicit source build.
+plutil are required; Go only for an explicit source build. Source builds
+use the same verified SDK extension as the normal V3 prebuilt candidates.
 
 ```sh
 bash deploy/v3/macos/deploy.sh --version v3 --binary FILE --sha256 TRUSTED_DIGEST --enable
@@ -36,3 +37,8 @@ Native launchd/ACL/shutdown and actual OAuth acceptance remain release gates;
 Linux mock tests and cross-build are not native validation.
 
 See [V3 network options](../NETWORK.md) for explicit upstream proxy and TLS-only LAN read access.
+
+The default deployment binary now includes the full quote Profile extension.
+`longbridge-hub-v3 version` reports `profile_extension` and
+`profile_patch_sha256` without contacting the provider. See the
+[verified SDK build documentation](../sdk-profile-candidate/README.md).

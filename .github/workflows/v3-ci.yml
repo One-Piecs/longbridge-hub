@@ -34,6 +34,12 @@ jobs:
         if: runner.os == 'Windows'
         working-directory: live
         run: go test -count=1 -run '^(TestOAuthRegistrationContract|TestEnsureManagedClient|TestDeploymentStatusContract|TestUpstreamProxyValidation|TestProxySDKTransport|TestLANConfig|TestLANAccessBoundary|TestLANActualTLSAndShutdown|TestHTTPConnectSDKTransport|TestPermissionProfileSnapshot|TestPermissionHealthContract|TestRawPermissionProfile|TestPermissionRefreshBudget|TestPermissionRefreshHTTP|TestLocalPermissionCLI|TestPermissionProbeErrorClassification)$' .
+      - name: Native Windows patched SDK tests
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          python deploy/v3/build-live.py test
+          if ($LASTEXITCODE -ne 0) { throw 'Patched SDK tests failed' }
       - name: Native Windows prebuilt identity verification
         if: runner.os == 'Windows'
         shell: powershell

@@ -142,7 +142,9 @@ optional. Retention permission and explicit scope remain required.
 installer stages the V3 live module from source, not hub-demo. It does not start
 or enable a service, authorize OAuth, contact the quote provider, or migrate
 data. Go dependency downloads may require network access. Run as the intended
-unprivileged Linux user, with Go supported by live/go.mod and openssl installed.
+unprivileged Linux user, with Go supported by live/go.mod, Python 3 and
+openssl installed. The source installer uses the verified SDK extension
+by default. Prebuilt installation does not require the SDK build tools.
 
 | Resource | V3 |
 |---|---|
@@ -430,3 +432,8 @@ curl --noproxy '*' -fsS -H "Authorization: Bearer $LB_HUB_TOKEN" \
 Use the existing private Hub token. This reads the cached startup profile;
 no extra provider requests. See [network options](../NETWORK.md#local-market-permission-diagnostics)
 for limits and security semantics.
+
+The default deployment binary now includes the full quote Profile extension.
+`longbridge-hub-v3 version` reports `profile_extension` and
+`profile_patch_sha256` without contacting the provider. See the
+[verified SDK build documentation](../sdk-profile-candidate/README.md).

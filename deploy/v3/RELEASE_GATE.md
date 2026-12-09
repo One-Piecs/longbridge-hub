@@ -10,7 +10,13 @@ Build from a clean source checkout with embedded VCS stamping. The candidate
 set consists of exactly four live executables, BUILD-INFO and SHA256SUMS.
 The verifier checks the expected full source commit, exact file set, checksum
 set, nonempty regular files, embedded main package, GOOS, GOARCH, CGO setting,
-VCS revision and clean status. CI verifies before uploading unsigned artifacts.
+VCS revision and clean status, pinned SDK version, replacement build
+metadata and exact patch input digest. CI verifies the actual Linux
+executable's profile_extension=true and profile_patch_sha256 against the
+source, then uploads one normal unsigned candidate artifact. Native Windows
+and formal macOS jobs build and inspect the same patched dependency path.
+The previous stock SDK artifact is not part of the new candidate set.
+No direct go build of live may substitute for this deployment build.
 Checksums and build metadata are not signatures, reproducibility proof, or
 test attestation. No GitHub Release, signing or updater integration.
 

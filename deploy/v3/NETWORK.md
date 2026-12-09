@@ -76,11 +76,11 @@ or HTTP-only/unknown profile mode, permissions are explicitly unavailable.
 Stock SDK v0.33.0 does not expose package validity dates or descriptive names;
 its package/market Limit and Burst fields do not correspond to the upstream
 protobuf and are not returned. Empty lists and zero top-level limits do not
-prove absent rights. Raw-profile refresh is unavailable (HTTP 501) in the
-stock build. The isolated SDK patch candidate, when explicitly built for
-development validation, adds raw profile fields and POST /v3/permissions/refresh
-on the existing WS client, at most one attempt per minute, no retry or new
-connection. GET health never triggers refresh. LAN access is denied. Member ID and
+prove absent rights. Default V3 deployment builds use the verified raw-profile
+extension and support complete provider-reported package/market fields and
+POST /v3/permissions/refresh on the existing WS client, at most one attempt
+per minute, no application retry or new connection. Raw go build/go run
+developer binaries and older stock builds report refresh unavailable (501). GET health never triggers refresh. LAN access is denied. Member ID and
 credentials are never returned. Only the local owner may request this
 view; LAN readers cannot access detailed account permission metadata.
 
