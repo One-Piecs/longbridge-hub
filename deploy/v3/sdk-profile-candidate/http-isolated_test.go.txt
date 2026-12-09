@@ -1,0 +1,41 @@
+package http
+
+import(
+	"context"
+	"io"
+	nhttp "net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/longbridge/openapi-go/log"
+	protocol "github.com/longbridge/openapi-protocol/go"
+)
+
+type hubLogCounter struct{protocol.DefaultLogger;calls atomic.Int32}
+func(l *hubLogCounter) Debugf(string,...interface{}){l.calls.Add(1)}
+
+func TestHubHTTPInstanceIsolation(t *testing.T){
+	host:=&hubLogCounter{}
+	log.SetLogger(host);defer log.SetLogger(&protocol.DefaultLogger{})
+	var calls atomic.Int32
+	s:=httptest.NewServer(nhttp.HandlerFunc(func(w nhttp.ResponseWriter,r *nhttp.Request){
+		calls.Add(1)
+		w.Header().Set("content-type","application/json")
+		if r.URL.Path=="/v1/error"{w.WriteHeader(400);io.WriteString(w,"{");return}
+		io.WriteString(w,"{\"code\":0,\"data\":{\"ok\":true}}")
+	}))
+	defer s.Close()
+	cli:=s.Client();cli.Timeout=time.Second
+	quiet,e:=New(WithURL(s.URL),WithClient(cli),WithAppKey("fixture-key"),WithAppSecret("fixture-secret"),WithAccessToken("fixture-token"),WithHubQuiet())
+	if e!=nil{t.Fatal(e)}
+	ctx:=context.Background()
+	var result struct{OK bool}
+	if e=quiet.Get(ctx,"/v1/ok",nil,&result);e!=nil||!result.OK{t.Fatal(result,e)}
+	if _,e=quiet.CallSSE(ctx,"GET","/v1/error",nil);e==nil{t.Fatal("malformed error response accepted")}
+	if calls.Load()!=2||host.calls.Load()!=0{t.Fatal("quiet client used host logger",host.calls.Load())}
+	legacy,e:=New(WithURL(s.URL),WithClient(cli),WithAppKey("fixture-key"),WithAppSecret("fixture-secret"),WithAccessToken("fixture-token"))
+	if e!=nil{t.Fatal(e)}
+	if e=legacy.Get(ctx,"/v1/ok",nil,&result);e!=nil||host.calls.Load()==0{t.Fatal("legacy logger changed",e)}
+}

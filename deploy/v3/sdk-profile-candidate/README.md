@@ -53,3 +53,8 @@ preserves CLI behavior, explicit nil means direct. No global dialer registry
 mutation. The offline CONNECT fixture checks two independent proxy instances,
 reused dial options and explicit direct mode. Reconnect shutdown and full
 SDK factory integration remain separate gates.
+
+The instance transport constructor in live/runtime never uses ambient proxy
+settings, and the patched SDK HTTP client has an opt-in quiet mode that
+bypasses global SDK debug logging. Quote error logging uses its own logger
+when instance WS proxy selection is explicit. Legacy logging is preserved.

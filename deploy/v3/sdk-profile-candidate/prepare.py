@@ -73,3 +73,56 @@ patch_file("quote/core.go", [
     ("\terr := cl.Dial(ctx, opts.quoteURL,","\tdialOpts := []client.DialOption{client.WithAuthTokenGetter(getOTP),client.AuthTimeout(opts.lbOpts.AuthTimeout),client.DialTimeout(opts.lbOpts.Timeout),client.MinGzipSize(opts.lbOpts.MinGzipSize),client.ReadBufferSize(opts.lbOpts.ReadBufferSize),client.ReadQueueSize(opts.lbOpts.ReadQueueSize),client.WriteQueueSize(opts.lbOpts.WriteQueueSize)}\n\tif opts.hubProxyExplicit { dialOpts=append(dialOpts,client.WithHubWSProxy(opts.hubProxy)) }\n\terr := cl.Dial(ctx, opts.quoteURL,"),
     ("\t\tclient.WithAuthTokenGetter(getOTP),\n\t\tclient.AuthTimeout(opts.lbOpts.AuthTimeout),\n\t\tclient.DialTimeout(opts.lbOpts.Timeout),\n\t\tclient.MinGzipSize(opts.lbOpts.MinGzipSize),\n\t\tclient.ReadBufferSize(opts.lbOpts.ReadBufferSize),\n\t\tclient.ReadQueueSize(opts.lbOpts.ReadQueueSize),\n\t\tclient.WriteQueueSize(opts.lbOpts.WriteQueueSize),\n","\t\tdialOpts...,\n"),
 ])
+
+
+# In-process HTTP calls must not consult another component's global logger
+# (the stock logger can include request bodies, response headers and bodies).
+patch_file("http/options.go", [
+    ("\tLanguage    openapi.Language\n","\tLanguage    openapi.Language\n\thubQuiet bool\n"),
+])
+with (dst/"http/options.go").open("a") as f:
+    f.write("""
+ // WithHubQuiet disables SDK HTTP debug logging for this instance only.
+ func WithHubQuiet() Option {return func(o *Options){o.hubQuiet=true}}
+""")
+patch_file("http/client.go", [
+    ("func readErrorBody(httpResp *nhttp.Response) error {","func readErrorBody(httpResp *nhttp.Response, quiet ...bool) error {"),
+    ("func decodeAPIResponse(httpResp *nhttp.Response, rb []byte) (*apiResponse, error) {","func decodeAPIResponse(httpResp *nhttp.Response, rb []byte, quiet ...bool) (*apiResponse, error) {"),
+    ('\tlog.Debugf("http call response body:%s", rb)\n\n\tapiResp, err := decodeAPIResponse(httpResp, rb)\n\tif err != nil {\n\t\treturn err\n\t}\n\treturn NewError','\tif len(quiet)==0 || !quiet[0] {log.Debugf("http call response body:%s", rb)}\n\n\tapiResp, err := decodeAPIResponse(httpResp, rb, quiet...)\n\tif err != nil {\n\t\treturn err\n\t}\n\treturn NewError'),
+    ('\t\tlog.Debugf("http call decode error response body: %v", err)','\t\tif len(quiet)==0 || !quiet[0] {log.Debugf("http call decode error response body: %v", err)}'),
+    ("\tapiResp, err := decodeAPIResponse(httpResp, rb)\n","\tapiResp, err := decodeAPIResponse(httpResp, rb,c.opts.hubQuiet)\n"),
+    ("return nil, readErrorBody(httpResp)","return nil, readErrorBody(httpResp,c.opts.hubQuiet)"),
+])
+path=dst/"http/client.go"
+src=path.read_text()
+# Only the receiver methods below the free helpers have these calls.
+a=src.index("func (c *Client) Call(ctx")
+if src[a:].count("log.Debugf(")!=6:raise SystemExit("Pinned SDK HTTP logger anchor mismatch")
+src=src[:a]+src[a:].replace("log.Debugf(","c.hubDebugf(")
+src+="""
+func(c *Client) hubDebugf(format string,args ...interface{}){
+    if !c.opts.hubQuiet{log.Debugf(format,args...)}
+}
+"""
+path.write_text(src)
+target=dst/"http/hub_isolated_test.go"
+if target.exists():raise SystemExit("SDK extension path conflict")
+target.write_text((here/"http-isolated_test.go.txt").read_text())
+
+# Use the quote instance's logger when explicit instance transport is
+# selected. Legacy CLI logging remains unchanged.
+path=dst/"quote/core.go"
+src=path.read_text()
+for name in ("faield to do sub", "failed to query quote profile"):
+    a='log.Errorf("'+name
+    if src.count(a)!=1:raise SystemExit("Pinned SDK quote logger anchor mismatch")
+    src=src.replace(a,'c.hubErrorf("'+name,1)
+if src.count('log.Errorf("quote ')!=8:raise SystemExit("Pinned SDK push logger anchor mismatch")
+src=src.replace('log.Errorf("quote ','core.hubErrorf("quote ')
+src+="""
+func(c *core) hubErrorf(format string,args ...interface{}){
+    if c.opts.hubProxyExplicit{c.opts.logger.Errorf(format,args...);return}
+    log.Errorf(format,args...)
+}
+"""
+path.write_text(src)

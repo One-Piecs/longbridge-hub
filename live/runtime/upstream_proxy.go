@@ -94,3 +94,15 @@ func configureSDKProxy(cfg *config.Config,u *url.URL)error{
 	cfg.Client=upstreamHTTPClient(u,cfg.HTTPTimeout)
 	return nil
 }
+
+
+// embeddedHTTPClient is independent of http.DefaultClient, DefaultTransport,
+// ProxyFromEnvironment and NO_PROXY. An empty proxy means explicit direct.
+// This is a construction primitive, not an authorization or SDK startup hook.
+func embeddedHTTPClient(proxyURL string)(*http.Client,error){
+	u,e:=readUpstreamProxy(func(k string)string{if k=="LB_HUB_UPSTREAM_PROXY"{return proxyURL};return ""})
+	if e!=nil{return nil,e}
+	c:=upstreamHTTPClient(u,30*time.Second)
+	if u==nil{c.Transport.(*http.Transport).Proxy=nil}
+	return c,nil
+}
