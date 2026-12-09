@@ -1197,7 +1197,7 @@ func (u *LongbridgeUpstream) Candlesticks(ctx context.Context, symbol string, pe
 	}, &resp); err != nil {
 		return nil, err
 	}
-	return normalizeCandlesticks(resp.GetCandlesticks()), nil
+	return checkedVendorCandlesticks(resp.GetCandlesticks(),session,period)
 }
 
 func (u *LongbridgeUpstream) HistoryCandlesticksByDate(ctx context.Context, symbol string, period PeriodKey, adjust AdjustMode, start, end string, session SessionMode) ([]NormalizedCandlestick, error) {
@@ -1223,7 +1223,7 @@ func (u *LongbridgeUpstream) HistoryCandlesticksByDate(ctx context.Context, symb
 	}, &resp); err != nil {
 		return nil, err
 	}
-	return normalizeCandlesticks(resp.GetCandlesticks()), nil
+	return checkedVendorCandlesticks(resp.GetCandlesticks(),session,period)
 }
 
 func (u *LongbridgeUpstream) HistoryCandlesticksByOffset(ctx context.Context, symbol string, period PeriodKey, adjust AdjustMode, forward bool, datetime string, count int, session SessionMode) ([]NormalizedCandlestick, error) {
@@ -1256,7 +1256,7 @@ func (u *LongbridgeUpstream) HistoryCandlesticksByOffset(ctx context.Context, sy
 	}, &resp); err != nil {
 		return nil, err
 	}
-	return normalizeCandlesticks(resp.GetCandlesticks()), nil
+	return checkedVendorCandlesticks(resp.GetCandlesticks(),session,period)
 }
 
 func (u *LongbridgeUpstream) Depth(ctx context.Context, symbol string) (NormalizedDepth, error) {
@@ -2544,6 +2544,22 @@ func normalizeSecurityQuote(q *quotev1.SecurityQuote) NormalizedQuote {
 		PostMarketQuote: normalizePrePost(q.GetPostMarketQuote()),
 		OvernightQuote:  normalizePrePost(q.GetOverNightQuote()),
 	}
+}
+
+// Validate the vendor page before it reaches a seed, audit or cache.
+func checkedVendorCandlesticks(raw []*quotev1.Candlestick,session SessionMode,period PeriodKey)([]NormalizedCandlestick,error){
+	rows:=normalizeCandlesticks(raw)
+	if len(rows)!=len(raw){return nil,NewHubError(502,"INVALID_VENDOR_CANDLES","Null candle in vendor page")}
+	seen:=make(map[barRevisionKey]struct{},len(rows))
+	for _,b:=range rows{
+		if !validAuditCandle(b)||(isMinutePeriod(period)&&session!=SessionAll&&b.Session!=TradeSessionIntraday){
+			return nil,NewHubError(502,"INVALID_VENDOR_CANDLES","Invalid OHLCV or trading session in vendor page")
+		}
+		key:=barRevisionKey{time:b.Time,session:b.Session}
+		if _,ok:=seen[key];ok{return nil,NewHubError(502,"INVALID_VENDOR_CANDLES","Duplicate candle identity in vendor page")}
+		seen[key]=struct{}{}
+	}
+	return rows,nil
 }
 
 func normalizeCandlesticks(rows []*quotev1.Candlestick) []NormalizedCandlestick {

@@ -1,7 +1,6 @@
 package hub
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -742,8 +741,6 @@ func sortCandlesCopy(rows []NormalizedCandlestick) []NormalizedCandlestick {
 		return make([]NormalizedCandlestick, 0)
 	}
 	out := slices.Clone(rows)
-	slices.SortFunc(out, func(a, b NormalizedCandlestick) int {
-		return cmp.Compare(a.Time, b.Time)
-	})
+	slices.SortFunc(out, compareCandleIdentity)
 	return out
 }

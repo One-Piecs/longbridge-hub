@@ -152,3 +152,7 @@ It rejects malformed or ambiguous session rows instead of defaulting to RTH.
 It is a diagnostic probe only: no automatic HTTP source selection and no
 claim that either transport matches the consumer app. Real account and
 regional HTTP availability must be checked before a production rollout.
+
+## OHLCV ingress audit
+
+WS current and historical vendor pages reject invalid OHLCV, unknown sessions, incompatible intraday sessions, null and duplicate identities before cache or aggregation. Daily cumulative quotes reject older event timestamps and same-second volume regressions; initial vendor volume cannot be replaced by a smaller bootstrap quote. Sorting uses time and session identity. No change to volume-unit mapping, trade filters, HTTP selection or official data entitlements.

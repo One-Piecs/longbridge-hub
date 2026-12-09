@@ -870,11 +870,17 @@ func (s *candleSeriesState) mergeQuoteDay(pushMode string, q NormalizedPushQuote
 		Session:   q.TradeSession,
 	}
 
+	if !validAuditCandle(bar){return nil}
 	tail := s.tails[q.TradeSession]
 	if tail != nil && barTime == tail.candle.Time {
+		// Daily quote carries cumulative OHLCV, not a delta.
+		if tail.priceTimeKnown&&(q.Time<tail.lastPriceTime||(q.Time==tail.lastPriceTime&&bar.Volume<tail.candle.Volume)){return nil}
+		if !tail.priceTimeKnown&&tail.seedOpen&&bar.Volume<tail.candle.Volume{return nil}
 		s.bars[tail.index] = bar
 		tail.candle = bar
 		tail.openUpdated = true
+		tail.priceTimeKnown=true
+		tail.lastPriceTime=q.Time
 		if pushMode == "realtime" && s.sessionAllowed(q.TradeSession) {
 			return []NormalizedPushCandlestick{s.event(bar, false)}
 		}
@@ -886,7 +892,12 @@ func (s *candleSeriesState) mergeQuoteDay(pushMode string, q NormalizedPushQuote
 			prev := tail.candle
 			confirmed = &prev
 		}
-		return s.appendNewBar(pushMode, q.TradeSession, bar, true, confirmed)
+		events:=s.appendNewBar(pushMode, q.TradeSession, bar, true, confirmed)
+		if next:=s.tails[q.TradeSession];next!=nil&&next.candle.Time==barTime{
+			next.priceTimeKnown=true
+			next.lastPriceTime=q.Time
+		}
+		return events
 	}
 	return nil
 }
