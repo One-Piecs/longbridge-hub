@@ -40,7 +40,8 @@ jobs:
           bash deploy/v3/linux/test-switch.sh
           bash deploy/v3/linux/test-retire.sh
           bash deploy/v3/linux/test-check-service.sh
-          bash -n deploy/v3/macos/install.sh
+          for f in deploy/v3/macos/*.sh; do bash -n "$f"; done
+          python3 -m py_compile deploy/v3/macos/*.py
       - name: Parse Windows deployment scripts on Linux
         shell: pwsh
         run: |

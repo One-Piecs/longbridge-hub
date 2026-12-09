@@ -1,52 +1,33 @@
-# macOS arm64 V3 independent alpha deployment
+# V3 macOS arm64 managed deployment (development candidate)
 
-First install only; no V2 upgrade, no auto start, no existing-data adoption.
-Requires non-root macOS arm64, Go matching live/go.mod, Python 3, openssl and
-plutil. Run from this V3 branch:
-
-```sh
-bash deploy/v3/macos/install.sh
-```
-
-App/config/logs: ~/Library/Application Support/longbridge-hub-v3.
-Data: ~/.longbridge-hub-v3. Agent: ~/Library/LaunchAgents/com.one-piecs.longbridge-hub-v3.plist.
-Loopback only 127.0.0.1:44131. Agent RunAtLoad and KeepAlive are false.
-The installer builds live, generates a private random token, leaves OAuth
-client ID blank and persistence disabled, and does not load the agent.
-Existing destination paths are refused. Inspect any partial installation;
-do not delete an existing database to retry.
-
-Optionally set a dedicated registered LB_CLIENT_ID in the private hub.env; explicit auth registers one if blank. No shell quoting or
-expansion. Retain the generated token. For persistence, explicitly confirm
-data retention rights and specify documented scope and local quota fields.
-Do not change the installed data path. Verify OAuth SDK cache ownership;
-this installer does not isolate SDK cache internals. Stop all same-account
-owners across machines/users, including any V2 LaunchAgent or manual
-process. A local port guard is not an account-wide lock.
+Run from the unified V3 checkout, non-root GUI user. Python 3, openssl and
+plutil are required; Go only for an explicit source build.
 
 ```sh
-app="$HOME/Library/Application Support/longbridge-hub-v3"
-"$app/longbridge-hub-v3" doctor-config "$app/hub.env"
-# Initial OAuth, if needed: run independent auth before loading agent.
-"$app/longbridge-hub-v3" auth --env-file "$app/hub.env"
-# After the foreground process has completely exited:
-launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.one-piecs.longbridge-hub-v3.plist"
-launchctl kickstart "gui/$(id -u)/com.one-piecs.longbridge-hub-v3"
-curl --fail --max-time 3 http://127.0.0.1:44131/health
+bash deploy/v3/macos/deploy.sh --version v3 --binary FILE --sha256 TRUSTED_DIGEST --enable
+# Alternatively: --version v3 --from-source
+bash deploy/v3/macos/deploy.sh --auth
+bash deploy/v3/macos/deploy.sh --status
+bash deploy/v3/macos/deploy.sh --restart
+bash deploy/v3/macos/deploy.sh --stop
+bash deploy/v3/macos/deploy.sh --start
+bash deploy/v3/macos/deploy.sh --disable
+bash deploy/v3/macos/deploy.sh --uninstall
 ```
 
-The health response only proves liveness. Check authenticated capabilities and
-status separately; no automatic fallback. Log files may contain OAuth URLs;
-keep private and avoid sharing them. Stop/retire using explicit bootout:
-
-```sh
-launchctl bootout "gui/$(id -u)/com.one-piecs.longbridge-hub-v3"
-```
-
-Verify actual process exit and account release before restarting V2.
-Do not delete the V3 config, data, or credentials; the plist remains on disk
-and should be moved to a private archive if retiring permanently, after
-bootout. No automatic upgrade, rollback or backup on macOS yet. Linux
-flock/systemd maintenance scripts are not portable. Native launchd, ACL,
-OAuth and shutdown verification are pending; syntax and cross-build are
-not a native installation test.
+Default install starts; --offline installs only. --enable sets RunAtLoad
+for future GUI logins (not boot); --disable clears it, without stopping the
+current instance. The low-level install.sh remains file-only. Only trusted
+digest-selected candidates declaring market V6 and factor V1 are accepted.
+The wrapper refuses custom plist definitions, uses a private operation lock,
+and requires the default V2 agent unloaded before start/auth/restart.
+Other labels and remote/manual owners must be stopped by the operator.
+The service is local loopback, auth_required is accepted on normal start;
+auth explicitly registers a dedicated client if missing and requires ok
+after restart. Failure leaves the service stopped when stop can be confirmed.
+Status exit 0=ok, 2=degraded, 1=invalid/unavailable; never certifies market
+readiness. Stop confirms the owner lock and port are free. Uninstall retires
+only the plist, retaining all data, credentials and config. Keep logs private.
+No automatic restart policy, same-schema upgrade or backup on macOS yet.
+Native launchd/ACL/shutdown and actual OAuth acceptance remain release gates;
+Linux mock tests and cross-build are not native validation.

@@ -3,10 +3,12 @@
 set -euo pipefail
 umask 077
 fail() { printf 'V3 macOS install: %s\n' "$*" >&2; exit 1; }
-[[ $# == 0 ]] || fail 'first install only; no path overrides'
+candidate= digest=
+if [[ $# == 4 && $1 == --binary && $3 == --sha256 && $4 =~ ^[0-9a-f]{64}$ ]]; then candidate=$2; digest=$4; shift 4; fi
+[[ $# == 0 ]] || fail 'first install only; use --binary FILE --sha256 DIGEST'
 [[ $(uname -s) == Darwin && $(uname -m) == arm64 && $(id -u) != 0 ]] || fail 'non-root macOS arm64 only'
 [[ ${HOME:-} == /* && "$HOME" != / ]] || fail 'absolute HOME required'
-for cmd in go python3 openssl plutil; do command -v "$cmd" >/dev/null || fail "missing $cmd"; done
+for cmd in python3 openssl plutil; do command -v "$cmd" >/dev/null || fail "missing $cmd"; done
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 app="$HOME/Library/Application Support/longbridge-hub-v3"
 data="$HOME/.longbridge-hub-v3"
@@ -21,7 +23,12 @@ done
 grep -qx 'module github.com/One-Piecs/longbridge-hub/v3/live' "$root/live/go.mod" || fail 'not the V3 live module'
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
-(cd "$root/live" && CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -mod=readonly -trimpath -o "$stage/longbridge-hub-v3" .)
+if [[ -n "$candidate" ]]; then
+  python3 "$root/deploy/v3/macos/verify-prebuilt.py" "$candidate" "$digest" "$stage/longbridge-hub-v3"
+else
+  command -v go >/dev/null || fail 'Go required for source build'
+  (cd "$root/live" && CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -mod=readonly -trimpath -o "$stage/longbridge-hub-v3" .)
+fi
 token=$(openssl rand -hex 32)
 [[ $token =~ ^[0-9a-f]{64}$ ]] || fail 'token generation failed'
 cat > "$stage/hub.env" <<EOF
