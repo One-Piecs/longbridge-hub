@@ -28,6 +28,7 @@ type TradeProducer struct {
 	seedMinutes,maxAttempts,attempts int
 	current *ProducerAttempt
 	closed bool
+	routeIssued bool // one stable diagnostic router per producer
 }
 
 // ProducerAttempt is an opaque lease, issued before subscription.
@@ -107,6 +108,7 @@ func(p *TradeProducer) LoadSeed(ctx context.Context,a *ProducerAttempt,r Referen
 }
 func(p *TradeProducer) Handlers(a *ProducerAttempt,token string,clock func()time.Time)(http.Handler,http.Handler,error){
 	p.mu.Lock();defer p.mu.Unlock()
+	if p.routeIssued{return nil,nil,ErrStreamExists}
 	e,err:=p.admitted(a)
 	if err!=nil{return nil,nil,err}
 	return p.owner.Handlers(e,token,clock)
