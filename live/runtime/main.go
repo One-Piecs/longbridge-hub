@@ -21,6 +21,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"sort"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -183,7 +184,7 @@ func runContext(parent context.Context) error {
 
 // runRuntime is the shared assembly path. Only the CLI factory may modify
 // process-wide SDK configuration; embedded callers inject their own factory.
-func runRuntime(parent context.Context,getenv func(string)string,factory QuoteFactory,ready func(string)) error {
+func runRuntime(parent context.Context,getenv func(string)string,factory QuoteFactory,ready func(string)) (result error) {
 	ctx,stop:=context.WithCancel(parent);defer stop()
 	if e:=ctx.Err();e!=nil{return e}
 	token, id := getenv("LB_HUB_TOKEN"), getenv("LB_CLIENT_ID")
@@ -210,7 +211,7 @@ func runRuntime(parent context.Context,getenv func(string)string,factory QuoteFa
 	if e != nil {
 		return fmt.Errorf("cannot acquire owner lock: %w", e)
 	}
-	defer lock.Release()
+	defer func(){result=errors.Join(result,lock.Release())}()
 	// Reserve the fixed loopback port before OAuth or any provider session.
 	// A second local live instance with a different data directory must
 	// fail here, rather than briefly creating another upstream owner.
@@ -241,7 +242,7 @@ func runRuntime(parent context.Context,getenv func(string)string,factory QuoteFa
 	permissions:=newPermissionService(transport,q,time.Now())
 	p := &provider{q:q,probeWS:transport==""||strings.EqualFold(strings.TrimSpace(transport),"ws")}
 	h := hub.New(p, 480, 64)
-	defer h.Close()
+	defer func(){stop();result=errors.Join(result,h.Close())}()
 	handler, e := hub.HandlerWithQuotePolicy(h, token, qp)
 	if e != nil {
 		return e
@@ -257,7 +258,7 @@ func runRuntime(parent context.Context,getenv func(string)string,factory QuoteFa
 		if e != nil {
 			return fmt.Errorf("initialize market database: %w", e)
 		}
-		defer store.Close()
+		defer func(){result=errors.Join(result,store.Close())}()
 		defer history.Close()
 		handler = withCandleQuality(combineHandlers(handler, history),token,store)
 		factorsMounted = history.factors != nil
@@ -310,10 +311,30 @@ func cliQuoteFactory(ctx context.Context,o QuoteOptions)(*quote.QuoteContext,str
 	return q,cfg.QuoteTransport,cleanup,nil
 }
 
+// Drain admissions before closing persistence. Shutdown does not wait
+// for hijacked WebSockets; track handler lifetime explicitly as well.
+type drainingHandler struct{
+	mu sync.Mutex
+	closed bool
+	active sync.WaitGroup
+	next http.Handler
+}
+func(d *drainingHandler) ServeHTTP(w http.ResponseWriter,r *http.Request){
+	d.mu.Lock()
+	if d.closed{d.mu.Unlock();http.Error(w,"service closing",http.StatusServiceUnavailable);return}
+	d.active.Add(1)
+	d.mu.Unlock()
+	defer d.active.Done()
+	d.next.ServeHTTP(w,r)
+}
+func(d *drainingHandler) stop(){
+	d.mu.Lock();d.closed=true;d.mu.Unlock()
+}
 func serveLocal(ctx context.Context,listener net.Listener,handler http.Handler)error{
 	ctx,stop:=context.WithCancel(ctx);defer stop()
+	drain:=&drainingHandler{next:handler}
 	srv := &http.Server{
-		Addr: listener.Addr().String(), Handler: handler,
+		Addr: listener.Addr().String(), Handler: drain,
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
 		IdleTimeout: 60 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx },
@@ -322,6 +343,7 @@ func serveLocal(ctx context.Context,listener net.Listener,handler http.Handler)e
 	go func() {
 		defer close(done)
 		<-ctx.Done()
+		drain.stop()
 		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if srv.Shutdown(c) != nil {_ = srv.Close()}
@@ -329,6 +351,9 @@ func serveLocal(ctx context.Context,listener net.Listener,handler http.Handler)e
 	e := srv.Serve(listener)
 	stop()
 	<-done
+	// If a buggy handler ignores cancellation, keep the owner and storage
+	// until it exits. Close(ctx) may time out but never claims release.
+	drain.active.Wait()
 	if e == http.ErrServerClosed {return nil}
 	return e
 }

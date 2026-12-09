@@ -28,3 +28,10 @@ fixed port are retained. Stop/disable all competing local/V2/remote owners.
 This is not an account-wide lock.
 
 Test: cd live && go test -race ./runtime
+
+The service stops accepting requests before shutdown and explicitly drains
+active handlers (including hijacked WebSocket handlers) before releasing
+persistence, SDK and owner resources. A stuck handler/factory may delay
+Close: the runtime retains ownership rather than falsely report success.
+Tests exercise actual HTTP readiness, offline SQLite startup/reopen,
+competing owner rejection and cancellation during blocked initialization.

@@ -33,7 +33,7 @@ jobs:
       - name: Native Windows managed OAuth registration tests
         if: runner.os == 'Windows'
         working-directory: live
-        run: go test -count=1 -run '^(TestOAuthRegistrationContract|TestEnsureManagedClient|TestDeploymentStatusContract|TestUpstreamProxyValidation|TestProxySDKTransport|TestLANConfig|TestLANAccessBoundary|TestLANActualTLSAndShutdown|TestHTTPConnectSDKTransport|TestPermissionProfileSnapshot|TestPermissionHealthContract|TestRawPermissionProfile|TestPermissionRefreshBudget|TestPermissionRefreshHTTP|TestLocalPermissionCLI|TestPermissionProbeErrorClassification|TestChildPipeLifetime|TestChildInstallationBoundary|TestChildActualLifecycle|TestEmbeddedRuntimeLifecycle|TestEmbeddedRuntimeRejectsMissingFactory)$' ./runtime
+        run: go test -count=1 -run '^(TestOAuthRegistrationContract|TestEnsureManagedClient|TestDeploymentStatusContract|TestUpstreamProxyValidation|TestProxySDKTransport|TestLANConfig|TestLANAccessBoundary|TestLANActualTLSAndShutdown|TestHTTPConnectSDKTransport|TestPermissionProfileSnapshot|TestPermissionHealthContract|TestRawPermissionProfile|TestPermissionRefreshBudget|TestPermissionRefreshHTTP|TestLocalPermissionCLI|TestPermissionProbeErrorClassification|TestChildPipeLifetime|TestChildInstallationBoundary|TestChildActualLifecycle|TestEmbeddedRuntimeLifecycle|TestEmbeddedRuntimeRejectsMissingFactory|TestEmbeddedPersistentRuntimeOffline|TestEmbeddedCloseTimeoutRetainsOwner|TestServerDrainWaitsForHandler|TestImportableRuntimeOffline)$' ./runtime
       - name: Native Windows patched SDK tests
         if: runner.os == 'Windows'
         shell: powershell
