@@ -85,38 +85,7 @@ jobs:
           bash deploy/v3/linux/test-paired-backup.sh
       - name: Offline live doctor and port guard
         working-directory: live
-        run: go test -race -count=1 -run '^(TestDoctorOffline|TestLivePortConflictBeforeProvider|TestManagedConfig|TestCapabilities|TestNativeOccupiedHTTPPort|TestNativeHTTPProcessExclusion) ./runtime
-  candidates:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.24.x'
-          cache: false
-      - name: Build independent V3 candidates
-        run: bash deploy/v3/build-candidates.sh "$RUNNER_TEMP/v3-candidates"
-      - name: Verify candidate manifest
-        run: |
-          python3 deploy/v3/verify-candidates.py "$RUNNER_TEMP/v3-candidates" "$(git rev-parse HEAD)"
-      - name: Verify actual candidate offline identity without target Go
-        run: |
-          candidate="$RUNNER_TEMP/v3-candidates/longbridge-hub-v3-linux-amd64"
-          digest=$(sha256sum < "$candidate"); digest=${digest%% *}
-          bash deploy/v3/linux/verify-prebuilt.sh "$digest" "$candidate" "$RUNNER_TEMP/verified-prebuilt"
-          cmp "$candidate" "$RUNNER_TEMP/verified-prebuilt"
-          chmod 700 "$RUNNER_TEMP/verified-prebuilt"
-          bash deploy/v3/linux/factor-compatible.sh "$RUNNER_TEMP/verified-prebuilt" "$RUNNER_TEMP/verified-prebuilt"
-          patch=$(python3 deploy/v3/sdk-profile-candidate/patch-digest.py)
-          "$RUNNER_TEMP/verified-prebuilt" version | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["profile_extension"] is True and v["profile_patch_sha256"]==sys.argv[1]' "$patch"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: longbridge-hub-v3-alpha-candidates
-          path: ${{ runner.temp }}/v3-candidates/
-          if-no-files-found: error
-          retention-days: 7
- ./runtime
+        run: go test -race -count=1 -run '^(TestDoctorOffline|TestLivePortConflictBeforeProvider|TestManagedConfig|TestCapabilities|TestNativeOccupiedHTTPPort|TestNativeHTTPProcessExclusion)$' ./runtime
   candidates:
     runs-on: ubuntu-latest
     timeout-minutes: 30
