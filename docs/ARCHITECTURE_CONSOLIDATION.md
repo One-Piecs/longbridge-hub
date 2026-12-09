@@ -163,3 +163,11 @@ joined reconnect/keepalive work and idempotent Close. Legacy callers do not
 select this option. Synthetic worker tests are not proof of full socket
 shutdown. Quote OTP/constructor lifetime and WS callback/queue draining
 remain gates; the authorized Native factory is still disabled.
+
+P3 native WS candidate separates socket worker/queue ownership from the
+legacy transport, with close-only cancellation, bounded queues, receiver
+registration before send and joining active callbacks before replacement.
+The native client uses a fixed WS dialer and explicit proxy selection.
+Local socket tests exercise immediate responses and blocked callback drain.
+Authorized Native startup remains gated on quote/OTP lifetime and the
+actual authenticated reconnect/resubscription fixture.

@@ -9,8 +9,8 @@ import (
 )
 
 // WithHubLifetime opts into cancellation-aware, joined reconnect scheduling.
-// This is an integration candidate, not a complete native WS shutdown
-// contract: connection reader/writer/packet draining is a separate gate.
+// Native sockets join their own workers before replacement or owner release.
+// Callbacks must return and must not synchronously close their own client.
 func WithHubLifetime(parent context.Context) ClientOption {
  return func(c *client){
   if parent==nil{return}
@@ -48,7 +48,7 @@ func(h *hubLifecycle) request(fn func()){
  h.mu.Lock()
  defer h.mu.Unlock()
  if h.closed||h.ctx.Err()!=nil{return}
- if !h.initialized{h.pending=true;return}
+ if !h.initialized||h.running{h.pending=true;return}
  h.launch(fn)
 }
 // launch requires mu. Signals caused by closing the old connection during
@@ -59,7 +59,7 @@ func(h *hubLifecycle) launch(fn func()){
  h.wg.Add(1)
  go func(){
   defer h.wg.Done()
-  defer func(){h.mu.Lock();h.running=false;h.mu.Unlock()}()
+  defer func(){h.mu.Lock();h.running=false;if h.pending{h.pending=false;h.launch(fn)};h.mu.Unlock()}()
   if h.ctx.Err()==nil{fn()}
  }()
 }
@@ -92,7 +92,10 @@ func(c *client) hubReconnectLoop(){
  c.Unlock()
  defer func(){c.Lock();c.doReconnectting=false;c.Unlock()}()
  err:=hubRetry(c.Context,time.Second,c.hubReconnectOnce)
- if err==nil&&c.Context.Err()==nil&&c.afterReconnected!=nil{c.afterReconnected()}
+ if err==nil&&c.Context.Err()==nil{
+  c.hubCallbacks.RLock();fn:=c.afterReconnected;c.hubCallbacks.RUnlock()
+  if fn!=nil{fn()}
+ }
  // Do not call Close from a tracked worker: Close joins that worker.
  if err==ErrHitMaxReconnect{c.hubLife.stop()}
 }
@@ -104,11 +107,18 @@ func(c *client) hubReconnectOnce()error{
  if err:=c.Context.Err();err!=nil{return err}
  if c.dialOptions.MaxReconnect>0&&c.reconnectCount>=c.dialOptions.MaxReconnect{return ErrHitMaxReconnect}
  c.reconnectCount++
- c.Lock()
+ c.RLock()
  old:=c.conn
+ c.RUnlock()
+ if old!=nil{
+  old.Close(errors.New("close old conn for reconnect"))
+  if ws,ok:=old.(*hubWSConn);ok{ws.wait()}
+ }
+ // Packet callbacks may still inspect c.conn while draining. Only detach
+ // after all callbacks and socket workers have returned.
+ c.Lock()
  c.conn=nil
  c.Unlock()
- if old!=nil{old.Close(errors.New("close old conn for reconnect"))}
  if err:=c.Context.Err();err!=nil{return err}
  // Native mode explicitly uses the instance WS transport, not a mutable
  // process-wide dialer registry. The initial dial has a separate gate.
@@ -126,12 +136,18 @@ func(c *client) hubClose(err error)error{
   c.hubLife.stop()
   close(c.closeCh)
   c.hubLife.wait()
-  c.Lock()
+  c.RLock()
   conn:=c.conn
+  c.RUnlock()
+  if conn!=nil{
+   conn.Close(errors.New("close by client"))
+   if ws,ok:=conn.(*hubWSConn);ok{ws.wait()}
+  }
+  c.Lock()
   c.conn=nil
   c.Unlock()
-  if conn!=nil{conn.Close(errors.New("close by client"))}
-  if c.onClose!=nil{c.onClose(err)}
+  c.hubCallbacks.RLock();fn:=c.onClose;c.hubCallbacks.RUnlock()
+  if fn!=nil{fn(err)}
  })
  return nil
 }

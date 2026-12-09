@@ -1,0 +1,180 @@
+package client
+
+import (
+ "context"
+ "errors"
+ "sync"
+ "time"
+
+ "github.com/gorilla/websocket"
+ control "github.com/longbridge/openapi-protobufs/gen/go/control"
+ protocol "github.com/longbridge/openapi-protocol/go"
+ "google.golang.org/protobuf/proto"
+)
+
+// hubWSConn uses a close-only signal rather than closing queues that still
+// have producers. Close requests termination; only the client owner waits.
+// A user callback must return and may not synchronously join its own worker.
+type hubWSConn struct {
+ conn *websocket.Conn
+ qctx *protocol.Context
+ p protocol.Protocol
+ life context.Context
+ done chan struct{}
+ writes chan []byte
+ packets chan *protocol.Packet
+ mu sync.Mutex
+ closed,started,failed bool
+ cause error
+ onClose func(error)
+ wg sync.WaitGroup
+}
+
+var _ ClientConn=(*hubWSConn)(nil)
+
+func newHubWSConn(life context.Context,conn *websocket.Conn,qctx *protocol.Context,p protocol.Protocol,o *DialOptions)*hubWSConn{
+ c:=&hubWSConn{conn:conn,qctx:qctx,p:p,life:life,done:make(chan struct{}),writes:make(chan []byte,o.WriteQueueSize),packets:make(chan *protocol.Packet,o.ReadQueueSize)}
+ // The protocol context must not be tied to the short dial timeout.
+ c.qctx.Context=life
+ conn.SetReadLimit(16<<20)
+ conn.SetPingHandler(func(data string)error{
+  if err:=conn.WriteControl(websocket.PongMessage,[]byte(data),time.Now().Add(3*time.Second));err!=nil{return err}
+  p:=protocol.MustNewRequest(c.qctx,uint32(control.Command_CMD_HEARTBEAT),[]byte(data))
+  return c.enqueuePacket(&p)
+ })
+ conn.SetPongHandler(func(data string)error{
+  p:=protocol.MustNewResponse(c.qctx,uint32(control.Command_CMD_HEARTBEAT),0,[]byte(data))
+  var beat control.Heartbeat
+  if proto.Unmarshal([]byte(data),&beat)==nil&&beat.HeartbeatId!=nil{p.Metadata.RequestId=uint32(beat.GetHeartbeatId())}
+  return c.enqueuePacket(&p)
+ })
+ return c
+}
+func(c *hubWSConn) Context()*protocol.Context{return c.qctx}
+func(c *hubWSConn) NeedHandleControl()bool{return false}
+func(c *hubWSConn) OnClose(fn func(error)){
+ c.mu.Lock();defer c.mu.Unlock()
+ if !c.started&&!c.closed{c.onClose=fn}
+}
+func(c *hubWSConn) OnPacket(fn func(*protocol.Packet,error)){
+ c.mu.Lock()
+ defer c.mu.Unlock()
+ if c.closed||c.started||fn==nil{return}
+ c.started=true
+ c.wg.Add(4)
+ go func(){defer c.wg.Done();c.read()}()
+ go func(){defer c.wg.Done();c.writeLoop()}()
+ go func(){defer c.wg.Done();c.dispatch(fn)}()
+ go func(){
+  defer c.wg.Done()
+  select{case <-c.life.Done():c.Close(c.life.Err());case <-c.done:}
+ }()
+}
+
+func(c *hubWSConn) stop(err error,failed bool){
+ c.mu.Lock()
+ if c.closed{c.mu.Unlock();return}
+ c.closed=true;c.cause=err;c.failed=failed
+ close(c.done)
+ c.mu.Unlock()
+ _=c.conn.Close()
+}
+func(c *hubWSConn) Close(err error){c.stop(err,false)}
+func(c *hubWSConn) wait(){c.wg.Wait()}
+func(c *hubWSConn) enqueuePacket(p *protocol.Packet)error{
+ c.mu.Lock()
+ defer c.mu.Unlock()
+ if c.closed{return errConnClosed}
+ select{case c.packets<-p:return nil;default:return errors.New("native WS packet queue full")}
+}
+func(c *hubWSConn) read(){
+ for{
+  select{case <-c.done:return;default:}
+  kind,data,err:=c.conn.ReadMessage()
+  if err!=nil{c.stop(err,true);return}
+  if kind!=websocket.BinaryMessage&&kind!=websocket.TextMessage{continue}
+  p,err:=c.p.UnpackBytes(c.qctx,data)
+  if err!=nil||p==nil||p.Metadata==nil{c.stop(errors.New("invalid native WS packet"),true);return}
+  if err=c.enqueuePacket(p);err!=nil{c.stop(err,true);return}
+ }
+}
+func(c *hubWSConn) dispatch(fn func(*protocol.Packet,error)){
+ defer func(){
+  c.mu.Lock();failed,cause,closeFn:=c.failed,c.cause,c.onClose;c.mu.Unlock()
+  if failed&&closeFn!=nil{closeFn(cause)}
+ }()
+ for{
+  select{
+  case <-c.done:return
+  case p:=<-c.packets:
+   // No new packet callback after observing cancellation; already admitted
+   // callbacks are joined before the connection can be replaced.
+   select{case <-c.done:return;default:}
+   fn(p,nil)
+  }
+ }
+}
+func(c *hubWSConn) Write(p *protocol.Packet,opts ...protocol.PackOption)error{
+ select{case <-c.done:return errConnClosed;default:}
+ if p.IsPing()||p.IsClose(){
+  kind:=websocket.PingMessage
+  if p.IsClose(){kind=websocket.CloseMessage}
+  err:=c.conn.WriteControl(kind,p.Body,time.Now().Add(3*time.Second))
+  if err!=nil{c.stop(err,true)}
+  return err
+ }
+ data,err:=c.p.Pack(c.qctx,p,opts...)
+ if err!=nil{return err}
+ c.mu.Lock()
+ defer c.mu.Unlock()
+ if c.closed{return errConnClosed}
+ select{case c.writes<-data:return nil;default:return errors.New("native WS write queue full")}
+}
+func(c *hubWSConn) writeLoop(){
+ for{
+  select{
+  case <-c.done:return
+  case data:=<-c.writes:
+   select{case <-c.done:return;default:}
+   if err:=c.conn.SetWriteDeadline(time.Now().Add(10*time.Second));err!=nil{c.stop(err,true);return}
+   if err:=c.conn.WriteMessage(websocket.BinaryMessage,data);err!=nil{c.stop(err,true);return}
+  }
+ }
+}
+
+// Native calls register their receiver before publishing a packet. A socket
+// failure immediately cancels its waiters; no old response channel survives
+// replacement of the connection.
+func(c *client) hubDo(ctx context.Context,req *Request,opts ...RequestOption)(*protocol.Packet,error){
+ if ctx==nil||req==nil{return nil,errors.New("invalid native request")}
+ if err:=ctx.Err();err!=nil{return nil,err}
+ c.RLock()
+ defer c.RUnlock()
+ if err:=c.Context.Err();err!=nil{return nil,err}
+ conn,ok:=c.conn.(*hubWSConn)
+ if !ok{return nil,errConnClosed}
+ rp,err:=protocol.NewRequest(conn.Context(),req.Cmd,req.Body)
+ if err!=nil{return nil,err}
+ for k,v:=range req.Metadata{rp.SetMetadata(k,v)}
+ call,cancel:=context.WithTimeout(ctx,newRequestOptions(opts...).timeout)
+ defer cancel()
+ id:=rp.Metadata.RequestId
+ ch:=make(chan *protocol.Packet,1)
+ c.recvsMu.Lock()
+ if _,exists:=c.recvs[id];exists{c.recvsMu.Unlock();return nil,errors.New("duplicate native request id")}
+ c.recvs[id]=ch
+ c.recvsMu.Unlock()
+ defer func(){c.recvsMu.Lock();delete(c.recvs,id);c.recvsMu.Unlock()}()
+ if err=call.Err();err!=nil{return nil,err}
+ if err=c.write(&rp);err!=nil{return nil,err}
+ select{
+ case <-conn.done:return nil,errConnClosed
+ case <-c.Context.Done():return nil,c.Context.Err()
+ case <-call.Done():return nil,call.Err()
+ case res:=<-ch:
+  if err=call.Err();err!=nil{return nil,err}
+  if err=c.Context.Err();err!=nil{return nil,err}
+  if res==nil{return nil,errConnClosed}
+  return res,res.Err()
+ }
+}

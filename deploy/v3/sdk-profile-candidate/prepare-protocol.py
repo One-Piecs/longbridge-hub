@@ -67,3 +67,34 @@ for name in ("protocol-lifecycle.go", "protocol-lifecycle_test.go"):
     target=dst/"client"/("hub_"+name.replace("protocol-",""))
     if target.exists():raise SystemExit("Protocol lifecycle extension path conflict")
     target.write_text((here/(name+".txt")).read_text())
+
+# Native sockets own their workers and queues separately from legacy wsConn.
+patch("client/options.go", [
+    ("\thubProxyExplicit bool\n","\thubProxyExplicit bool\n\thubWSLife context.Context\n"),
+])
+patch("client/ws_conn.go", [
+    ("\tc := &wsConn{\n","\tif o.hubWSLife != nil { return newHubWSConn(o.hubWSLife,conn,qctx,p,o),nil }\n\tc := &wsConn{\n"),
+])
+patch("client/client.go", [
+    ("\thubCloseOnce sync.Once\n","\thubCloseOnce sync.Once\n\thubCallbacks sync.RWMutex\n\thubBeatMu sync.Mutex\n"),
+    ("\tdialer, ok := GetDialer(uri.Scheme)\n","\tvar dialer DialConnFunc\n\tvar ok bool\n\tif c.hubLife != nil { if uri.Scheme != \"ws\" && uri.Scheme != \"wss\" {return errors.New(\"native WS required\")}; dialer,ok=dialWSConn,true } else {dialer,ok=GetDialer(uri.Scheme)}\n"),
+    ("\tc.dialOptions = dopts\n","\tif c.hubLife != nil { if !dopts.hubProxyExplicit {return errors.New(\"explicit native WS proxy required\")}; dopts.hubWSLife=c.Context }\n\tc.dialOptions = dopts\n"),
+    ("\t\tc.conn.OnPacket(c.onPacket)\n\t\tc.conn.OnClose(c.onConnClose)","\t\tif c.hubLife != nil { c.conn.OnClose(c.onConnClose); c.conn.OnPacket(c.onPacket) } else { c.conn.OnPacket(c.onPacket); c.conn.OnClose(c.onConnClose) }"),
+    ("func (c *client) Do(ctx context.Context, req *Request, opts ...RequestOption) (res *protocol.Packet, err error) {\n","func (c *client) Do(ctx context.Context, req *Request, opts ...RequestOption) (res *protocol.Packet, err error) {\n\tif c.hubLife != nil {return c.hubDo(ctx,req,opts...)}\n"),
+    ("func (c *client) Subscribe(cmd uint32, sub func(*protocol.Packet)) {\n","func (c *client) Subscribe(cmd uint32, sub func(*protocol.Packet)) {\n\tif c.hubLife != nil {c.hubCallbacks.Lock();defer c.hubCallbacks.Unlock()}\n"),
+    ("\tsubs, ok := c.subs[packet.CMD()]\n","\tif c.hubLife != nil {c.hubCallbacks.RLock()}\n\tsubs, ok := c.subs[packet.CMD()]\n\tif c.hubLife != nil {subs=append([]func(*protocol.Packet)(nil),subs...);c.hubCallbacks.RUnlock()}\n"),
+    ("\tc.afterReconnected = fn\n","\tif c.hubLife != nil {c.hubCallbacks.Lock();defer c.hubCallbacks.Unlock()}\n\tc.afterReconnected = fn\n"),
+    ("\tc.onPing = fn\n","\tif c.hubLife != nil {c.hubCallbacks.Lock();defer c.hubCallbacks.Unlock()}\n\tc.onPing = fn\n"),
+    ("\tc.onPong = fn\n","\tif c.hubLife != nil {c.hubCallbacks.Lock();defer c.hubCallbacks.Unlock()}\n\tc.onPong = fn\n"),
+    ("\tc.onClose = fn\n","\tif c.hubLife != nil {c.hubCallbacks.Lock();defer c.hubCallbacks.Unlock()}\n\tc.onClose = fn\n"),
+    ("\tif c.onPing != nil {\n\t\tc.onPing(packet)\n\t}","\tif c.hubLife != nil {c.hubCallbacks.RLock();fn:=c.onPing;c.hubCallbacks.RUnlock();if fn!=nil{fn(packet)};return}\n\tif c.onPing != nil {\n\t\tc.onPing(packet)\n\t}"),
+    ("\tif c.onPong != nil {\n\t\tc.onPong(packet)\n\t}","\tif c.hubLife != nil {c.hubCallbacks.RLock();fn:=c.onPong;c.hubCallbacks.RUnlock();if fn!=nil{fn(packet)};c.hubBeatMu.Lock();c.lastPongAt=time.Now();c.hubBeatMu.Unlock();return}\n\tif c.onPong != nil {\n\t\tc.onPong(packet)\n\t}"),
+    ("\tc.lastKeepaliveId = 0\n","\tif c.hubLife != nil {c.hubBeatMu.Lock()}\n\tc.lastKeepaliveId = 0\n\tif c.hubLife != nil {c.lastPongAt=time.Now();c.hubBeatMu.Unlock()}\n"),
+    ("\tc.lastPongAt = now\n","\tif c.hubLife != nil {c.hubBeatMu.Lock()}\n\tc.lastPongAt = now\n\tif c.hubLife != nil {c.hubBeatMu.Unlock()}\n"),
+    ("\tcheck := func() error {\n","\tcheck := func() error {\n\t\tif c.hubLife != nil {c.hubBeatMu.Lock();defer c.hubBeatMu.Unlock()}\n"),
+    ("\t\tc.lastKeepaliveId = id\n","\t\tif c.hubLife != nil {c.hubBeatMu.Lock()}\n\t\tc.lastKeepaliveId = id\n\t\tif c.hubLife != nil {c.hubBeatMu.Unlock()}\n"),
+])
+for name in ("protocol-ws.go", "protocol-ws_test.go"):
+    target=dst/"client"/("hub_"+name.replace("protocol-",""))
+    if target.exists():raise SystemExit("Protocol WS extension path conflict")
+    target.write_text((here/(name+".txt")).read_text())

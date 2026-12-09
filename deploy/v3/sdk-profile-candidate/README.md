@@ -67,3 +67,12 @@ cover pending/duplicate admission and blocked reconnect cancellation. This
 option is deliberately not wired to the quote factory yet: OTP lifetime,
 WS reader/writer/packet draining, callback synchronization and actual
 socket reconnect fixtures must pass before authorized native startup.
+
+The opt-in native WebSocket implementation now uses stop-only signals,
+bounded queues, joined reader/writer/dispatch/lifetime workers and receiver
+registration before sending. Remote socket failure cancels request waiters;
+explicit Close discards queued packets and joins active callbacks before
+replacement or shutdown. Local WebSocket tests exercise immediate responses
+and a deliberately blocked push callback. Quote factory wiring and real
+reconnect/auth fixtures remain separate gates. Legacy socket behavior is
+unchanged unless the native lifetime option is selected.

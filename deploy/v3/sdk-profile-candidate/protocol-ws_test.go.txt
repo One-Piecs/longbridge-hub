@@ -1,0 +1,84 @@
+package client
+
+import (
+ "context"
+ "net/http"
+ "net/http/httptest"
+ "sync"
+ "sync/atomic"
+ "testing"
+ "time"
+
+ "github.com/gorilla/websocket"
+ protocol "github.com/longbridge/openapi-protocol/go"
+)
+
+func TestHubWSSocketDrain(t *testing.T){
+ // A real local WebSocket delivers a push; the deliberately blocked callback
+ // prevents client Close from reporting completion until it returns.
+ release,entered,finished:=make(chan struct{}),make(chan struct{}),make(chan struct{})
+ defer func(){select{case <-release:default:close(release)}}()
+ send:=make(chan struct{})
+ defer func(){select{case <-send:default:close(send)}}()
+ server:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+  u:=websocket.Upgrader{}
+  conn,err:=u.Upgrade(w,r,nil);if err!=nil{return}
+  defer conn.Close()
+  <-send
+  pc:=protocol.NewContext(context.Background(),protocol.ServerSide);pc.Codec=protocol.CodecProtobuf;pc.Version=1
+  p,err:=protocol.GetProtocol(1);if err!=nil{t.Error(err);return}
+  packet:=protocol.MustNewPush(pc,111,[]byte("fixture"))
+  raw,err:=p.Pack(pc,&packet);if err!=nil{t.Error(err);return}
+  if err=conn.WriteMessage(websocket.BinaryMessage,raw);err!=nil{return}
+  _,_,_=conn.ReadMessage()
+ }))
+ defer server.Close()
+ ctx,cancel:=context.WithTimeout(context.Background(),8*time.Second);defer cancel()
+ c:=New(WithHubLifetime(ctx))
+ defer func(){select{case <-release:default:close(release)};_ = c.Close(nil)}()
+ var calls atomic.Int32
+ c.Subscribe(111,func(*protocol.Packet){calls.Add(1);close(entered);<-release;close(finished)})
+ if err:=c.Dial(ctx,"ws"+server.URL[4:],&protocol.Handshake{Version:1,Codec:protocol.CodecProtobuf,Platform:protocol.PlatformOpenapi},WithHubWSProxy(nil));err!=nil{t.Fatal(err)}
+ close(send)
+ select{case <-entered:case <-ctx.Done():t.Fatal("push callback not reached")}
+ done:=make(chan struct{})
+ go func(){_ = c.Close(nil);close(done)}()
+ select{case <-c.(*client).Context.Done():case <-ctx.Done():t.Fatal("not cancelled")}
+ select{case <-done:t.Fatal("Close returned while callback active");default:}
+ close(release)
+ select{case <-done:case <-ctx.Done():t.Fatal("Close did not drain")}
+ select{case <-finished:default:t.Fatal("callback still active")}
+ if calls.Load()!=1{t.Fatal(calls.Load())}
+ if err:=c.Close(nil);err!=nil{t.Fatal(err)}
+}
+
+func TestHubWSImmediateResponse(t *testing.T){
+ var connections atomic.Int32
+ var serverWG sync.WaitGroup
+ server:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+  u:=websocket.Upgrader{}
+  conn,err:=u.Upgrade(w,r,nil);if err!=nil{return}
+  serverWG.Add(1);defer serverWG.Done();defer conn.Close()
+  connections.Add(1)
+  pc:=protocol.NewContext(context.Background(),protocol.ServerSide);pc.Codec=protocol.CodecProtobuf;pc.Version=1
+  p,err:=protocol.GetProtocol(1);if err!=nil{t.Error(err);return}
+  for{
+   _,raw,err:=conn.ReadMessage();if err!=nil{return}
+   req,err:=p.UnpackBytes(pc,raw);if err!=nil{t.Error(err);return}
+   res:=protocol.MustNewResponse(pc,req.CMD(),protocol.StatusSuccess,nil,protocol.WithRequestId(req.Metadata.RequestId))
+   raw,err=p.Pack(pc,&res);if err!=nil{t.Error(err);return}
+   if err=conn.WriteMessage(websocket.BinaryMessage,raw);err!=nil{return}
+  }
+ }))
+ defer server.Close()
+ ctx,cancel:=context.WithTimeout(context.Background(),8*time.Second);defer cancel()
+ c:=New(WithHubLifetime(ctx));defer c.Close(nil)
+ if err:=c.Dial(ctx,"ws"+server.URL[4:],&protocol.Handshake{Version:1,Codec:protocol.CodecProtobuf,Platform:protocol.PlatformOpenapi},WithHubWSProxy(nil));err!=nil{t.Fatal(err)}
+ for i:=0;i<32;i++{
+  res,err:=c.Do(ctx,&Request{Cmd:111},RequestTimeout(time.Second))
+  if err!=nil||res==nil||res.CMD()!=111{t.Fatal(i,err)}
+ }
+ if err:=c.Close(nil);err!=nil{t.Fatal(err)}
+ serverWG.Wait()
+ if connections.Load()!=1{t.Fatal("unexpected reconnect",connections.Load())}
+}
