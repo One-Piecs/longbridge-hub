@@ -187,3 +187,10 @@ factory does not acquire ownership itself and is not yet used by production
 composition roots. Missing-cache and host-global isolation tests run in both
 stock and verified builds. Authenticated reconnect/resubscribe and public
 Native API acceptance remain outstanding.
+
+P3.7 authenticated WS integration fixture covers both valid-session resume
+and expired-session reauthentication through the actual patched SDK, with
+OTP, startup/refresh profile, subscribe, push, server disconnect, resubscribe,
+post-reconnect quote pull and final socket closure. CI acceptance is required
+before the production Native composition root is enabled. This is offline
+protocol evidence, not a live Longbridge account validation.

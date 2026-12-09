@@ -117,7 +117,7 @@ def main():
         mod = prepare(Path(tmp))
         if args.command == "test":
             run("go", "test", "-modfile=" + str(mod), "-mod=readonly", "-race", "-count=1",
-                "github.com/longbridge/openapi-go/quote", "-run", "^TestHub(RawProfileCandidate|NativeOTPCancellation|NativeQuotePreflight)$")
+                "github.com/longbridge/openapi-go/quote", "-run", "^TestHub(RawProfileCandidate|NativeOTPCancellation|NativeQuotePreflight|NativeAuthenticatedReconnect)$")
             run("go", "test", "-modfile=" + str(mod), "-mod=readonly", "-race", "-count=1",
                 "github.com/longbridge/openapi-go/oauth", "-run", "^TestHubCachedOAuthIsolation$")
             run("go", "test", "-modfile=" + str(mod), "-mod=readonly", "-race", "-count=1",

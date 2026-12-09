@@ -89,3 +89,10 @@ integration tests. The corresponding provider factory binds directly to
 NewHubCachedQuote; a stock developer build refuses isolated startup, and
 selecting the tag against a stock SDK fails at compile time. No existing
 composition root selects the new factory yet.
+
+An authenticated local WS fixture now exercises two distinct reconnect paths
+(session resume and expired-session OTP reauthentication), including cached
+startup profile, explicit refresh, initial subscribe/push, server disconnect,
+resubscribe/push, post-reconnect quote pull, wire request counts and shutdown.
+These tests use synthetic credentials and loopback endpoints only. They do
+not establish live account entitlements or provider behavior.

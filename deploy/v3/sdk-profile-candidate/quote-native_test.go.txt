@@ -2,6 +2,7 @@ package quote
 
 import (
  "context"
+ "io"
  "net/http"
  "net/http/httptest"
  "sync/atomic"
@@ -10,6 +11,10 @@ import (
 
  "github.com/gorilla/websocket"
  sdkhttp "github.com/longbridge/openapi-go/http"
+ control "github.com/longbridge/openapi-protobufs/gen/go/control"
+ quotev1 "github.com/longbridge/openapi-protobufs/gen/go/quote"
+ protocol "github.com/longbridge/openapi-protocol/go"
+ "google.golang.org/protobuf/proto"
 )
 
 func TestHubNativeOTPCancellation(t *testing.T){
@@ -53,4 +58,115 @@ func TestHubNativeQuotePreflight(t *testing.T){
  ctx,cancel:=context.WithCancel(context.Background());cancel()
  if q,err:=NewHubCachedQuote(ctx,"fixture",t.TempDir(),nil,nil);err==nil||q!=nil{t.Fatal("cancelled constructor admitted")}
  if q,err:=NewHubCachedQuote(context.Background(),"fixture",t.TempDir(),nil,nil);err==nil||q!=nil{t.Fatal("implicit HTTP client admitted")}
+}
+
+ // Exercise the actual patched SDK, not a fake protocol Client: OTP, AUTH,
+ // profile, subscribe/push, remote close, session resume or full reauth,
+ // resubscribe/push, request/response and final socket shutdown.
+func TestHubNativeAuthenticatedReconnect(t *testing.T){
+ for _,expire:=range []bool{false,true}{
+  name:="resume";if expire{name="reauth"}
+  t.Run(name,func(t *testing.T){testHubNativeReconnect(t,expire)})
+ }
+}
+
+func testHubNativeReconnect(t *testing.T,expire bool){
+ ctx,cancel:=context.WithTimeout(context.Background(),15*time.Second)
+ defer cancel()
+ var otp,connections,auth,resume,profiles,subs,pulls atomic.Int32
+ api:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+  if r.Method!="GET"||r.URL.Path!="/v2/socket/token"{t.Error("unexpected HTTP route",r.Method,r.URL.Path);w.WriteHeader(404);return}
+  otp.Add(1)
+  w.Header().Set("Content-Type","application/json")
+  _,_=io.WriteString(w,`{"code":0,"data":{"otp":"fixture-otp"}}`)
+ }))
+ defer api.Close()
+ disconnect:=make(chan struct{})
+ exited:=make(chan int32,4)
+ ws:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+  u:=websocket.Upgrader{}
+  conn,err:=u.Upgrade(w,r,nil);if err!=nil{return}
+  n:=connections.Add(1)
+  defer func(){_ = conn.Close();exited<-n}()
+  if n>2{t.Error("unexpected socket generation",n);return}
+  pc:=protocol.NewContext(ctx,protocol.ServerSide);pc.Codec=protocol.CodecProtobuf;pc.Version=1
+  p,err:=protocol.GetProtocol(1);if err!=nil{t.Error(err);return}
+  send:=func(packet protocol.Packet)bool{
+   raw,err:=p.Pack(pc,&packet);if err!=nil{t.Error(err);return false}
+   if err=conn.WriteMessage(websocket.BinaryMessage,raw);err!=nil{t.Error(err);return false}
+   return true
+  }
+  authorized:=false
+  for{
+   _,raw,err:=conn.ReadMessage();if err!=nil{return}
+   req,err:=p.UnpackBytes(pc,raw);if err!=nil||req==nil{t.Error("bad request",err);return}
+   var body proto.Message
+   push:=false
+   switch req.CMD(){
+   case uint32(control.Command_CMD_AUTH):
+    var a control.AuthRequest
+    if req.Unmarshal(&a)!=nil||a.Token!="fixture-otp"||authorized||(n==2&&!expire){t.Error("unexpected auth",n);return}
+    auth.Add(1);authorized=true
+    at:=time.Now().Add(time.Hour)
+    if n==1&&expire{at=time.Now().Add(-time.Minute)}
+    body=&control.AuthResponse{SessionId:"fixture-session",Expires:at.UnixMilli()}
+   case uint32(control.Command_CMD_RECONNECT):
+    var a control.ReconnectRequest
+    if req.Unmarshal(&a)!=nil||a.SessionId!="fixture-session"||n!=2||expire||authorized{t.Error("unexpected resume",n);return}
+    resume.Add(1);authorized=true
+    body=&control.AuthResponse{SessionId:"fixture-session",Expires:time.Now().Add(time.Hour).UnixMilli()}
+   case uint32(quotev1.Command_QueryUserQuoteProfile):
+    if !authorized{t.Error("profile before auth");return}
+    profiles.Add(1)
+    body=&quotev1.UserQuoteProfileResponse{QuoteLevel:"fixture",SubscribeLimit:12}
+   case uint32(quotev1.Command_Subscribe):
+    var s quotev1.SubscribeRequest
+    if !authorized||req.Unmarshal(&s)!=nil||len(s.Symbol)!=1||s.Symbol[0]!="AAPL.US"||len(s.SubType)!=1||!s.IsFirstPush{t.Error("bad subscribe",n);return}
+    subs.Add(1);push=true
+   case uint32(quotev1.Command_QuerySecurityQuote):
+    if !authorized||n!=2{t.Error("pull before reconnect");return}
+    pulls.Add(1)
+    body=&quotev1.SecurityQuoteResponse{SecuQuote:[]*quotev1.SecurityQuote{{Symbol:"AAPL.US",LastDone:"123.45",PrevClose:"120",Open:"121",High:"124",Low:"120",Turnover:"0",Timestamp:1700000000}}}
+   default:t.Error("unexpected command",req.CMD());return
+   }
+   if !send(protocol.MustNewResponse(pc,req.CMD(),protocol.StatusSuccess,body,protocol.WithRequestId(req.Metadata.RequestId))){return}
+   if push{
+    payload:=&quotev1.PushQuote{Symbol:"AAPL.US",Sequence:int64(n),LastDone:"123.45",Open:"121",High:"124",Low:"120",Turnover:"0",CurrentTurnover:"0",Timestamp:1700000000}
+    if !send(protocol.MustNewPush(pc,uint32(quotev1.Command_PushQuoteData),payload)){return}
+    if n==1{
+     select{case <-disconnect:return;case <-ctx.Done():return}
+    }
+   }
+  }
+ }))
+ defer ws.Close()
+ client:=api.Client();client.Timeout=3*time.Second
+ h,err:=sdkhttp.New(sdkhttp.WithClient(client),sdkhttp.WithURL(api.URL),sdkhttp.WithAppKey("fixture"),sdkhttp.WithAppSecret("fixture"),sdkhttp.WithAccessToken("fixture"),sdkhttp.WithHubQuiet())
+ if err!=nil{t.Fatal(err)}
+ q,err:=newHubQuote(ctx,h,"ws"+ws.URL[4:],nil)
+ if err!=nil{t.Fatal("startup",err)}
+ defer q.Close()
+ // Startup profile is cached, and explicit refresh still uses the same socket.
+ if p:=q.RawQuoteProfile();p==nil||p.QuoteLevel!="fixture"||p.SubscribeLimit!=12{t.Fatal("bad startup profile")}
+ if p,err:=q.RefreshQuoteProfile(ctx);err!=nil||p==nil||p.QuoteLevel!="fixture"{t.Fatal("refresh",err)}
+ pushes:=make(chan int64,4)
+ q.OnQuote(func(v *PushQuote){if v==nil||v.Symbol!="AAPL.US"{t.Error("bad push");return};pushes<-v.Sequence})
+ if err=q.Subscribe(ctx,[]string{"AAPL.US"},[]SubType{SubTypeQuote},true);err!=nil{t.Fatal("initial subscribe",err)}
+ waitPush:=func(n int64){t.Helper();select{case seq:=<-pushes:if seq!=n{t.Fatal("wrong socket push",seq,n)};case <-ctx.Done():t.Fatal("missing push",n)}}
+ waitPush(1)
+ close(disconnect)
+ waitPush(2)
+ rows,err:=q.Quote(ctx,[]string{"AAPL.US"})
+ if err!=nil||len(rows)!=1||rows[0].Symbol!="AAPL.US"||rows[0].LastDone==nil||rows[0].LastDone.String()!="123.45"{t.Fatal("post-reconnect quote",err)}
+ if err=q.Close();err!=nil{t.Fatal(err)}
+ if err=q.Close();err!=nil{t.Fatal(err)}
+ seen:=map[int32]bool{}
+ for len(seen)<2{select{case n:=<-exited:seen[n]=true;case <-ctx.Done():t.Fatal("socket not released",seen)}}
+ wantAuth,wantResume:=int32(1),int32(1)
+ if expire{wantAuth,wantResume=2,0}
+ if connections.Load()!=2||auth.Load()!=wantAuth||otp.Load()!=wantAuth||resume.Load()!=wantResume||profiles.Load()!=2||subs.Load()!=2||pulls.Load()!=1{
+  t.Fatal("unexpected wire counts",connections.Load(),auth.Load(),otp.Load(),resume.Load(),profiles.Load(),subs.Load(),pulls.Load())
+ }
+ if _,err=q.Quote(context.Background(),[]string{"AAPL.US"});err==nil{t.Fatal("closed quote admitted")}
+ if connections.Load()!=2{t.Fatal("new socket after close")}
 }
