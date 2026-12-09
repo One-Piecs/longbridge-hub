@@ -258,3 +258,19 @@ func (c *QuoteContext) HubUnsubscribeTrade(ctx context.Context, symbol string) e
 }
 """
 path.write_text(src)
+
+# The stock StaticInfo projection drops Board. Preserve the provider board
+# for the production candle classifier; do not infer it from the ticker.
+path=dst/"quote/core.go"
+src=path.read_text()
+src+="""
+func (c *QuoteContext) HubSecurityBoard(ctx context.Context, symbol string) (string,error) {
+    if c.core.hubLife == nil {return "",errors.New("native transport required")}
+    var ret quotev1.SecurityStaticInfoResponse
+    if err:=c.core.do(ctx,quotev1.Command_QuerySecurityStaticInfo,&quotev1.MultiSecurityRequest{Symbol:[]string{symbol}},&ret);err!=nil{return "",err}
+    rows:=ret.GetSecuStaticInfo()
+    if len(rows)!=1 || rows[0]==nil || rows[0].GetSymbol()!=symbol || rows[0].GetBoard()=="" {return "",errors.New("security board unavailable")}
+    return rows[0].GetBoard(),nil
+}
+"""
+path.write_text(src)

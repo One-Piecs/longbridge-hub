@@ -32,6 +32,10 @@ func (a *Aggregator) Unsubscribe(symbol string, period PeriodKey) bool {
 	return a.core.unsubscribeSeries(symbol, period)
 }
 
+func (a *Aggregator) CalendarSkipReason(market MarketCode, session TradeSessionName, eventTime, now time.Time) string {
+	return a.core.CalendarSkipReason(market, session, eventTime, now)
+}
+
 func (a *Aggregator) OnTrades(symbol string, market MarketCode, trades []NormalizedTrade) []NormalizedPushCandlestick {
 	return a.core.onTrades(symbol, market, trades)
 }
