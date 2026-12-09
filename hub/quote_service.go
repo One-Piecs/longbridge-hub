@@ -10,15 +10,15 @@ import (
 // permission probes and subscriptions. One instance per Engine session;
 // all adapters must share it. The low-level Hub is not a client API.
 type QuoteService struct {
-	hub    *Hub
-	gate   *quoteGate
+	hub     *Hub
+	gate    *quoteGate
 	candles *quoteGate
-	pages *quoteGate
-	life   context.Context
-	cancel context.CancelFunc
-	mu     sync.Mutex
-	closed bool
-	active sync.WaitGroup
+	pages   *quoteGate
+	life    context.Context
+	cancel  context.CancelFunc
+	mu      sync.Mutex
+	closed  bool
+	active  sync.WaitGroup
 }
 
 func NewQuoteService(h *Hub, p QuotePolicy) (*QuoteService, error) {
