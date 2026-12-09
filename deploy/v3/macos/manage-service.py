@@ -43,7 +43,10 @@ class Service:
         require(self.ctl("print",self.domain).returncode==0,"GUI launchd domain unavailable")
     def loaded(self,name):
         p=self.ctl("print",name)
-        if p.returncode==0:return True
+        if p.returncode==0:
+            if name==self.service:
+                require(any(line.strip()=="path = "+str(self.plist) for line in p.stdout.splitlines()),"unexpected loaded LaunchAgent path")
+            return True
         # Refuse ambiguous manager failures, not just arbitrary nonzero status.
         require(p.returncode==113 or "Could not find service" in p.stderr,"cannot inspect LaunchAgent")
         return False
@@ -93,6 +96,9 @@ class Service:
             raise
     def login(self,on):
         # This changes future login behavior, not the current loaded instance.
+        if on:
+            self.no_v2()
+            require(not os.path.lexists(self.plist.parent/"com.onepiecs.longbridge-hub.plist"),"retire default V2 login plist before enabling V3")
         self.spec["RunAtLoad"]=on
         fd,tmp=tempfile.mkstemp(prefix=".v3-agent.",dir=self.plist.parent)
         try:

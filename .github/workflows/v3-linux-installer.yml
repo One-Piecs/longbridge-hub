@@ -42,6 +42,7 @@ jobs:
           bash deploy/v3/linux/test-check-service.sh
           for f in deploy/v3/macos/*.sh; do bash -n "$f"; done
           python3 -m py_compile deploy/v3/macos/*.py
+          python3 deploy/v3/macos/test-managed.py
       - name: Parse Windows deployment scripts on Linux
         shell: pwsh
         run: |

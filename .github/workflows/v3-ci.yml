@@ -34,6 +34,24 @@ jobs:
         if: runner.os == 'Windows'
         working-directory: live
         run: go test -count=1 -run '^(TestOAuthRegistrationContract|TestEnsureManagedClient|TestDeploymentStatusContract)$' .
+      - name: Native Windows prebuilt identity verification
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $env:CGO_ENABLED='0'
+          $candidate=Join-Path $env:RUNNER_TEMP 'hub-v3-candidate.exe'
+          $verified=Join-Path $env:RUNNER_TEMP 'hub-v3-verified.exe'
+          Push-Location live
+          try {
+            go build -mod=readonly -trimpath -o $candidate .
+            if ($LASTEXITCODE -ne 0) { throw 'Candidate build failed' }
+          } finally { Pop-Location }
+          $digest=(Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash.ToLowerInvariant()
+          & .\deploy\v3\windows\verify-prebuilt.ps1 -Binary $candidate -Sha256 $digest -Destination $verified
+          if ((Get-FileHash -LiteralPath $verified -Algorithm SHA256).Hash.ToLowerInvariant() -cne $digest) { throw 'Verified bytes mismatch' }
+          $rejected=$false
+          try { & .\deploy\v3\windows\verify-prebuilt.ps1 -Binary $candidate -Sha256 ('0'*64) -Destination (Join-Path $env:RUNNER_TEMP 'hub-v3-rejected.exe') } catch { $rejected=$true }
+          if (-not $rejected) { throw 'Invalid digest accepted' }
       - if: runner.os == 'Linux'
         run: go test ./realtime -run '^$' -bench '^BenchmarkStream1000$' -benchmem -benchtime=300ms -count=3
   sqlite:

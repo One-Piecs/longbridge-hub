@@ -21,7 +21,10 @@ current instance. The low-level install.sh remains file-only. Only trusted
 digest-selected candidates declaring market V6 and factor V1 are accepted.
 The wrapper refuses custom plist definitions, uses a private operation lock,
 and requires the default V2 agent unloaded before start/auth/restart.
-Other labels and remote/manual owners must be stopped by the operator.
+Before enabling login startup, the default V2 login plist must also be
+retired by the operator. Other labels and remote/manual owners must be
+stopped by the operator. Direct launchctl and future login bypass the
+wrapper; do not enable another same-account owner alongside V3.
 The service is local loopback, auth_required is accepted on normal start;
 auth explicitly registers a dedicated client if missing and requires ok
 after restart. Failure leaves the service stopped when stop can be confirmed.

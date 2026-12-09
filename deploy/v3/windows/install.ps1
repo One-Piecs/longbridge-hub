@@ -32,7 +32,11 @@ foreach ($sid in @($identity.User, (New-Object Security.Principal.SecurityIdenti
 [IO.Directory]::CreateDirectory($data, $acl) | Out-Null
 $bin = Join-Path $app 'longbridge-hub-v3.exe'
 if ($Binary) {
-    & (Join-Path $PSScriptRoot 'verify-prebuilt.ps1') -Binary $Binary -Sha256 $Sha256 -Destination $bin
+    $stage=Join-Path $app ('.candidate-'+[Guid]::NewGuid().ToString('N')+'.exe')
+    try {
+        & (Join-Path $PSScriptRoot 'verify-prebuilt.ps1') -Binary $Binary -Sha256 $Sha256 -Destination $stage
+        [IO.File]::Move($stage,$bin)
+    } finally { if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Force } }
 } else {
 $previous = @{}
 foreach ($key in @('CGO_ENABLED','GOOS','GOARCH')) { $previous[$key] = [Environment]::GetEnvironmentVariable($key,'Process') }
