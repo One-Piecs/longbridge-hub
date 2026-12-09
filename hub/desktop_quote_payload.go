@@ -90,8 +90,8 @@ func quoteCandleInput(q Quote, market candleagg.MarketCode, daily bool, now time
 		Symbol: symbol, Market: market, LastDone: &last,
 		Open: o, High: h, Low: l, Time: q.EventAt / 1000,
 		Timestamp: time.UnixMilli(q.EventAt).UTC().Format(time.RFC3339Nano),
-		Volume: d.Volume, Turnover: turnover, TradeSession: session,
-		TradeStatus: strconv.FormatInt(int64(d.TradeStatus), 10),
+		Volume:    d.Volume, Turnover: turnover, TradeSession: session,
+		TradeStatus:   strconv.FormatInt(int64(d.TradeStatus), 10),
 		CurrentVolume: d.CurrentVolume, CurrentTurnover: delta,
 	}, nil
 }
