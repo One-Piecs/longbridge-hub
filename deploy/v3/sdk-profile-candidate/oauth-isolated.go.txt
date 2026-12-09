@@ -55,3 +55,44 @@ func(o *OAuth) hubTokenHTTPContext(ctx context.Context)context.Context{
 	}
 	return withTokenHTTPClient(ctx)
 }
+
+
+// HubAuthorizeFresh is explicit interactive production authorization. The
+// caller owns the provider lock. Unlike Build it never loads or overwrites
+// an existing token or falls through to implicit refresh. It returns no token.
+func HubAuthorizeFresh(ctx context.Context,id,home string,client *http.Client,open func(string))error{
+ return hubAuthorizeFresh(ctx,id,home,oauthBaseURL,defaultCallbackPort,client,open)
+}
+
+func hubAuthorizeFresh(ctx context.Context,id,home,base string,port int,client *http.Client,open func(string))error{
+ if ctx==nil||!hubClientID.MatchString(id)||!filepath.IsAbs(home)||client==nil||client.Transport==nil||client.Timeout<=0||open==nil{return errors.New("invalid isolated authorization")}
+ if err:=ctx.Err();err!=nil{return err}
+ dir:=home
+ for _,part:=range []string{".longbridge","openapi","tokens"}{
+  dir=filepath.Join(dir,part)
+  if err:=os.Mkdir(dir,0700);err!=nil&&!os.IsExist(err){return errors.New("cannot create OAuth cache directory")}
+  st,err:=os.Lstat(dir)
+  if err!=nil||!st.IsDir()||st.Mode()&os.ModeSymlink!=0{return errors.New("unsafe OAuth cache directory")}
+ }
+ path:=filepath.Join(dir,id)
+ if _,err:=os.Lstat(path);!os.IsNotExist(err){return errors.New("OAuth client cache already exists or cannot be inspected")}
+ copyClient:=*client
+ o:=&OAuth{clientID:id,baseURL:base,callbackPort:port,openURL:open,hubTokenPath:path,hubHTTPClient:&copyClient}
+ tok,err:=o.authorizeFlow(ctx)
+ if ctx.Err()!=nil{return ctx.Err()}
+ if err!=nil||tok==nil||strings.TrimSpace(tok.AccessToken)==""||tok.isExpired(){return errors.New("OAuth authorization failed")}
+ raw,err:=json.Marshal(tok)
+ if err!=nil||len(raw)>32768{return errors.New("invalid OAuth cache record")}
+ // Publish complete private bytes exclusively. No replacement of an
+ // existing credential, even if another process races the authorization.
+ temp,err:=os.CreateTemp(dir,".hub-auth-")
+ if err!=nil{return errors.New("cannot create OAuth cache")}
+ defer os.Remove(temp.Name())
+ _,err=temp.Write(raw)
+ if err==nil{err=temp.Sync()}
+ closeErr:=temp.Close()
+ if err!=nil||closeErr!=nil{return errors.New("cannot save OAuth cache")}
+ if err=ctx.Err();err!=nil{return err}
+ if err=os.Link(temp.Name(),path);err!=nil{return errors.New("cannot publish fresh OAuth cache")}
+ return nil
+}

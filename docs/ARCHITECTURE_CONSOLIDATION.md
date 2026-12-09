@@ -305,3 +305,11 @@ formatting workflow is removed after adoption; ordinary CI is read-only.
 The Windows formatter gate exposed checkout line-ending differences. Go source
 checkout is now explicitly LF through .gitattributes, preserving canonical
 source bytes and the same strict gofmt gate on every platform.
+
+Desktop OAuth foundation: Native AuthorizeDesktop holds the same provider
+lock, registers a new public client and invokes an explicit isolated SDK
+PKCE flow. The SDK's ordinary Native cached Build remains load-only. A fresh
+cache is published exclusively, never replacing another client credential.
+The callback listener exists only during interactive authorization; no
+market listener or history store is opened. Mock registration, callback
+state/PKCE, exclusive cache and owner-admission tests precede UI adoption.

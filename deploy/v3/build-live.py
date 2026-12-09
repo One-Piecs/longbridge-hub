@@ -119,7 +119,7 @@ def main():
             run("go", "test", "-modfile=" + str(mod), "-mod=readonly", "-race", "-count=1",
                 "github.com/longbridge/openapi-go/quote", "-run", "^TestHub(RawProfileCandidate|NativeOTPCancellation|NativeQuotePreflight|NativeAuthenticatedReconnect)$")
             run("go", "test", "-modfile=" + str(mod), "-mod=readonly", "-race", "-count=1",
-                "github.com/longbridge/openapi-go/oauth", "-run", "^TestHubCachedOAuthIsolation$")
+                "github.com/longbridge/openapi-go/oauth", "-run", "^TestHub(CachedOAuthIsolation|FreshOAuthAuthorization)$")
             run("go", "test", "-modfile=" + str(mod), "-mod=readonly", "-race", "-count=1",
                 "github.com/longbridge/openapi-protocol/go/client", "-run", "^TestHub(WSProxyIsolation|ReconnectLifecycle|ReconnectRetryCancellation|WSSocketDrain|WSImmediateResponse)$")
             run("go", "test", "-modfile=" + str(mod), "-mod=readonly", "-race", "-count=1",

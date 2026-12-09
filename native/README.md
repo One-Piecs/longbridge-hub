@@ -59,3 +59,9 @@ Capabilities returns the shared deployment capability schema with Native-specifi
 route names, no I/O and no private configuration. Auth-required sessions
 advertise no market routes; certification and automatic fallback are false.
 The legacy HTTP provider_kline route is intentionally not exposed by Native.
+
+AuthorizeDesktop is an explicit fresh production OAuth registration and
+browser authorization API for desktop applications. Close the old Engine
+first. The per-user provider lock covers registration and the transient
+loopback PKCE callback; no market listener or token is returned. A stock
+SDK build rejects the operation. Never log the authorization URL.

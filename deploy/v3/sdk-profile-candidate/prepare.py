@@ -51,6 +51,7 @@ patch_file("oauth/oauth.go", [
     ("client := withTokenHTTPClient(ctx).Value(oauth2.HTTPClient).(*http.Client)","client := o.hubTokenHTTPContext(ctx).Value(oauth2.HTTPClient).(*http.Client)"),
     ("cfg.TokenSource(withTokenHTTPClient(ctx),","cfg.TokenSource(o.hubTokenHTTPContext(ctx),"),
     ("cfg.Exchange(withTokenHTTPClient(ctx),","cfg.Exchange(o.hubTokenHTTPContext(ctx),"),
+    ("srv := &http.Server{Handler: mux}", "srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5*time.Second, ReadTimeout: 10*time.Second, WriteTimeout: 10*time.Second, IdleTimeout: 10*time.Second, MaxHeaderBytes: 16384}"),
 ])
 for name in ("oauth-isolated.go","oauth-isolated_test.go"):
     target=dst/"oauth"/("hub_"+name.replace("oauth-",""))

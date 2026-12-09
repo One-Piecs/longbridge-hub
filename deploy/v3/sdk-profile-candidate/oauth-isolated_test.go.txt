@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+ "net/url"
+ "strings"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -51,4 +53,43 @@ func TestHubCachedOAuthIsolation(t *testing.T){
 	if _,e=newHubCachedOAuth("missing",home,server.URL,client);e==nil||calls.Load()!=1{t.Fatal("missing cache triggered I/O")}
 	if _,e=NewHubCachedOAuth("../fixture",home,client);e==nil{t.Fatal("unsafe client ID")}
 	prod,e:=NewHubCachedOAuth("fixture",home,client);if e!=nil||prod.baseURL!=oauthBaseURL{t.Fatal("inherited staging endpoint",e)}
+}
+
+
+func TestHubFreshOAuthAuthorization(t *testing.T){
+ home:=t.TempDir()
+ var calls atomic.Int32
+ server:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+  calls.Add(1)
+  if r.URL.Path!="/oauth2/token"||r.ParseForm()!=nil||r.Form.Get("code")!="fixture-code"||r.Form.Get("code_verifier")==""{t.Error("invalid token exchange")}
+  w.Header().Set("Content-Type","application/json")
+  io.WriteString(w,`{"access_token":"fixture-access","refresh_token":"fixture-refresh","expires_in":7200,"token_type":"Bearer"}`)
+ }))
+ defer server.Close()
+ client:=server.Client();client.Timeout=2*time.Second
+ ctx,cancel:=context.WithTimeout(context.Background(),5*time.Second);defer cancel()
+ done:=make(chan error,1)
+ open:=func(raw string){
+  u,e:=url.Parse(raw)
+  if e!=nil||u.Query().Get("code_challenge_method")!="S256"||u.Query().Get("state")==""{t.Error("invalid authorization URL");cancel();return}
+  q:=u.Query()
+  go func(){
+   redirect:=strings.Replace(q.Get("redirect_uri"),"localhost","127.0.0.1",1)
+   for _,state:=range []string{"wrong",q.Get("state")}{
+    resp,err:=client.Get(redirect+"?"+url.Values{"state":{state},"code":{"fixture-code"}}.Encode())
+    if err!=nil{done<-err;return}
+    resp.Body.Close()
+    want:=200;if state=="wrong"{want=400}
+    if resp.StatusCode!=want{t.Error(resp.StatusCode)}
+   }
+   done<-nil
+  }()
+ }
+ if err:=hubAuthorizeFresh(ctx,"fresh",home,server.URL,0,client,open);err!=nil{t.Fatal(err)}
+ if err:=<-done;err!=nil{t.Fatal(err)}
+ if _,err:=newHubCachedOAuth("fresh",home,server.URL,client);err!=nil||calls.Load()!=1{t.Fatal(err,calls.Load())}
+ if err:=hubAuthorizeFresh(ctx,"fresh",home,server.URL,0,client,func(string){t.Error("reused credential")});err==nil{t.Fatal("cache overwrite admitted")}
+ cancelled,cancelNow:=context.WithCancel(context.Background());cancelNow()
+ if err:=hubAuthorizeFresh(cancelled,"cancelled",home,server.URL,0,client,func(string){t.Error("cancelled authorization opened browser")});err==nil{t.Fatal("cancel ignored")}
+ if calls.Load()!=1{t.Fatal(calls.Load())}
 }
