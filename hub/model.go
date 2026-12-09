@@ -21,15 +21,16 @@ var (
 // Prices are decimal strings; empty means missing, never a fabricated zero.
 // All timestamps on the wire are Unix milliseconds.
 type Quote struct {
-	Symbol         string `json:"symbol"`
-	Last           string `json:"last"`
-	PrevClose      string `json:"prev_close,omitempty"`
-	EventAt        int64  `json:"event_at"`
-	ReceivedAt     int64  `json:"received_at"`
-	Session        string `json:"session"`
-	Quality        string `json:"quality"` // unknown, delayed, realtime, demo
-	Source         string `json:"source"`
-	SourceSequence int64  `json:"source_sequence,omitempty"`
+	Symbol         string             `json:"symbol"`
+	Last           string             `json:"last"`
+	PrevClose      string             `json:"prev_close,omitempty"`
+	EventAt        int64              `json:"event_at"`
+	ReceivedAt     int64              `json:"received_at"`
+	Session        string             `json:"session"`
+	Quality        string             `json:"quality"` // unknown, delayed, realtime, demo
+	Source         string             `json:"source"`
+	SourceSequence int64              `json:"source_sequence,omitempty"`
+	Candle         DesktopQuoteFields `json:"-"` // volatile, never part of the HTTP/SSE contract
 }
 type Bar struct {
 	OpenAt    int64  `json:"open_at"`

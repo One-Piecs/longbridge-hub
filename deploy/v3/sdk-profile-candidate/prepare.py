@@ -221,3 +221,65 @@ func hubRemoveSubTypes(old, removed []SubType) []SubType {
 }
 """
 path.write_text(src)
+
+# Trade pushes for the native production transport are explicitly owned by
+# the caller. Do not auto-resubscribe them from the SDK quote ledger.
+# A malformed native trade packet must revoke the consumer, not vanish.
+path=dst/"quote/core.go"
+src=path.read_text()
+for message in ("quote trade push event, unmarshal error:%v", "quote trade push event, copy data error:%v"):
+    anchor='core.hubErrorf("'+message+'", err)\n\t\t\treturn'
+    if src.count(anchor)!=1:raise SystemExit("Pinned SDK trade decode anchor mismatch")
+    src=src.replace(anchor,anchor.replace("\n\t\t\treturn","\n\t\t\tif core.hubLife!=nil{f(nil)}\n\t\t\treturn"),1)
+src+="""
+func (c *QuoteContext) HubTradeEpoch(ctx context.Context) (<-chan struct{}, error) {
+    if c.core.hubLife == nil { return nil, errors.New("native transport required") }
+    cl, err := c.core.ws(ctx)
+    if err != nil { return nil, err }
+    e, ok := cl.(interface{HubSocketEpoch() (<-chan struct{}, error)})
+    if !ok { return nil, errors.New("native socket epoch unavailable") }
+    return e.HubSocketEpoch()
+}
+func (c *QuoteContext) HubSubscribeTrade(ctx context.Context, symbol string) error {
+    if c.core.hubLife == nil {return errors.New("native transport required")}
+    c.core.mu.Lock()
+    defer c.core.mu.Unlock()
+    return c.core.wsDo(ctx, quotev1.Command_Subscribe, &quotev1.SubscribeRequest{
+        Symbol: []string{symbol}, SubType: []quotev1.SubType{quotev1.SubType_TRADE}, IsFirstPush: false,
+    },nil)
+}
+func (c *QuoteContext) HubUnsubscribeTrade(ctx context.Context, symbol string) error {
+    if c.core.hubLife == nil {return errors.New("native transport required")}
+    c.core.mu.Lock()
+    defer c.core.mu.Unlock()
+    return c.core.wsDo(ctx, quotev1.Command_Unsubscribe, &quotev1.UnsubscribeRequest{
+        Symbol: []string{symbol}, SubType: []quotev1.SubType{quotev1.SubType_TRADE}, UnsubAll: false,
+    },nil)
+}
+"""
+path.write_text(src)
+
+# The stock StaticInfo projection drops Board. Preserve the provider board
+# for the production candle classifier; do not infer it from the ticker.
+path=dst/"quote/core.go"
+src=path.read_text()
+src+="""
+func (c *QuoteContext) HubSecurityBoard(ctx context.Context, symbol string) (string,error) {
+    if c.core.hubLife == nil {return "",errors.New("native transport required")}
+    var ret quotev1.SecurityStaticInfoResponse
+    if err:=c.core.do(ctx,quotev1.Command_QuerySecurityStaticInfo,&quotev1.MultiSecurityRequest{Symbol:[]string{symbol}},&ret);err!=nil{return "",err}
+    rows:=ret.GetSecuStaticInfo()
+    if len(rows)!=1 || rows[0]==nil || rows[0].GetSymbol()!=symbol || rows[0].GetBoard()=="" {return "",errors.New("security board unavailable")}
+    return rows[0].GetBoard(),nil
+}
+"""
+path.write_text(src)
+
+# Preserve the additional protobuf fields needed for V2 quote-driven
+# candles. Raw strings avoid loss through the stock decimal projection.
+patch_file("quote/types.go", [
+    ("type PushQuote struct {\n", "type PushQuote struct {\n\tHubCurrentVolume int64\n\tHubCurrentTurnover string\n\tHubQuoteTag int32\n\tHubCandleFields bool\n"),
+])
+patch_file("quote/core.go", [
+    ("\t\tcore.store.MergeQuote(&pb)\n", "\t\tif core.hubLife != nil {\n\t\t\tpb.HubCurrentVolume = data.GetCurrentVolume()\n\t\t\tpb.HubCurrentTurnover = data.GetCurrentTurnover()\n\t\t\tpb.HubQuoteTag = int32(data.GetTag())\n\t\t\tpb.HubCandleFields = true\n\t\t}\n\t\tcore.store.MergeQuote(&pb)\n"),
+])

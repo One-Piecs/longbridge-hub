@@ -66,11 +66,18 @@ func TestHubNativeQuotePreflight(t *testing.T){
 func TestHubNativeAuthenticatedReconnect(t *testing.T){
  for _,expire:=range []bool{false,true}{
   name:="resume";if expire{name="reauth"}
-  t.Run(name,func(t *testing.T){testHubNativeReconnect(t,expire)})
+  t.Run(name,func(t *testing.T){testHubNativeReconnect(t,expire,false)})
  }
 }
 
-func testHubNativeReconnect(t *testing.T,expire bool){
+func TestHubNativeOwnedTradeReconnect(t *testing.T){
+ for _,expire:=range []bool{false,true}{
+  name:="resume";if expire{name="reauth"}
+  t.Run(name,func(t *testing.T){testHubNativeReconnect(t,expire,true)})
+ }
+}
+
+func testHubNativeReconnect(t *testing.T,expire,owned bool){
  ctx,cancel:=context.WithTimeout(context.Background(),15*time.Second)
  defer cancel()
  var otp,connections,auth,resume,profiles,subs,pulls,unsubs atomic.Int32
@@ -131,7 +138,10 @@ func testHubNativeReconnect(t *testing.T,expire bool){
      if n!=1||len(s.SubType)!=1||s.SubType[0]!=quotev1.SubType_TRADE||s.IsFirstPush{t.Error("initial trade subscription",s.SubType);return}
      disconnectAfterACK=true
     case 3:
-     if n!=2||len(s.SubType)!=2||s.SubType[0]!=quotev1.SubType_QUOTE||s.SubType[1]!=quotev1.SubType_TRADE||!s.IsFirstPush{t.Error("reconnect lost a subtype",s.SubType);return}
+     if n!=2||!s.IsFirstPush{t.Error("bad reconnect subscribe");return}
+     if owned{
+      if len(s.SubType)!=1||s.SubType[0]!=quotev1.SubType_QUOTE{t.Error("owned trades automatically restored",s.SubType);return}
+     }else if len(s.SubType)!=2||s.SubType[0]!=quotev1.SubType_QUOTE||s.SubType[1]!=quotev1.SubType_TRADE{t.Error("reconnect lost a subtype",s.SubType);return}
      push=true
     default:t.Error("unexpected subscribe",attempt);return
     }
@@ -170,10 +180,20 @@ func testHubNativeReconnect(t *testing.T,expire bool){
  if err=q.Subscribe(ctx,[]string{"AAPL.US"},[]SubType{SubTypeQuote},true);err!=nil{t.Fatal("initial subscribe",err)}
  waitPush:=func(n int64){t.Helper();select{case seq:=<-pushes:if seq!=n{t.Fatal("wrong socket push",seq,n)};case <-ctx.Done():t.Fatal("missing push",n)}}
  waitPush(1)
- if err=q.Subscribe(ctx,[]string{"AAPL.US"},[]SubType{SubTypeTrade},false);err!=nil{t.Fatal("trade subscribe",err)}
+ epoch,err:=q.HubTradeEpoch(ctx)
+ if err!=nil||epoch==nil{t.Fatal("missing original socket epoch",err)}
+ if owned{err=q.HubSubscribeTrade(ctx,"AAPL.US")}else{err=q.Subscribe(ctx,[]string{"AAPL.US"},[]SubType{SubTypeTrade},false)}
+ if err!=nil{t.Fatal("trade subscribe",err)}
  close(disconnect)
+ select{case <-epoch:case <-ctx.Done():t.Fatal("old epoch did not close")}
  waitPush(2)
- if err=q.Unsubscribe(ctx,false,[]string{"AAPL.US"},[]SubType{SubTypeTrade});err!=nil{t.Fatal("partial unsubscribe",err)}
+ for {
+  next,e:=q.HubTradeEpoch(ctx)
+  if e==nil&&next!=nil&&next!=epoch{break}
+  select{case <-ctx.Done():t.Fatal("replacement epoch not ready",e);case <-time.After(time.Millisecond):}
+ }
+ if owned{err=q.HubUnsubscribeTrade(ctx,"AAPL.US")}else{err=q.Unsubscribe(ctx,false,[]string{"AAPL.US"},[]SubType{SubTypeTrade})}
+ if err!=nil{t.Fatal("partial unsubscribe",err)}
  q.core.mu.Lock()
  remaining:=append([]SubType(nil),q.core.subscriptions["AAPL.US"]...)
  q.core.mu.Unlock()
