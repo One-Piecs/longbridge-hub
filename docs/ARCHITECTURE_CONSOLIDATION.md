@@ -129,3 +129,11 @@ A direct synthetic blocked pull verifies cancellation, late-admission
 rejection, and that drain cannot complete before the upstream call returns.
 Legacy count-history and raw history/permission handles still require
 adapter-level draining. Native API exposure remains gated.
+
+P3 history admission: a typed HistoryService binds cache views, coverage,
+snapshot/event cursors, repair reads and explicit fills to the owner identity
+and History lifetime. HTTP borrows the same admission, store, coalescer and
+persistent budget as the internal session facade. Close cancels and drains
+admitted service calls before joining coalesced work and closing databases.
+Raw factor and candle-quality access remain internal adapter paths; they are
+not a public Native API. HTTP wire validation and status mapping stay intact.

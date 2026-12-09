@@ -46,6 +46,7 @@ type Session struct{
  Market *hub.Hub
  Quotes *hub.QuoteService
  History *History
+ HistoryService *HistoryService
  Entitlement *entitlement.Service
  Minute *historysync.MinuteRunner
 }
@@ -102,6 +103,8 @@ func Run(parent context.Context,o Options,prepare func()(func(),error),factory F
   src,e:=conn.HistorySource(o.Scope,o.Basis);if e!=nil{return e}
   session.History,e=OpenHistory(ctx,o.DataDir,o.HistoryOptions,src)
   if e!=nil{return fmt.Errorf("initialize market database: %w",e)}
+  session.HistoryService,e=NewHistoryService(session.History,o.Source,o.Scope,o.Basis)
+  if e!=nil{return e}
   if len(o.Minute.Targets)>0{
    session.Minute,e=historysync.NewMinuteRunnerWithRepair(o.Minute,session.History.Coalescer(),session.History.Store())
    if e!=nil{return e}

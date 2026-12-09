@@ -10,7 +10,9 @@ import (
 func HistoryHandler(h *engine.History,c historyapi.Config,factorSource,adminToken string)(http.Handler,error){
  var factors historyapi.FactorReader
  if h.Factors()!=nil{factors=h.Factors()}
- handler,e:=historyapi.NewWithFactors(h.Store(),h.Coalescer(),c,h.Budget,factors,factorSource)
+ service,e:=engine.NewHistoryService(h,c.Source,c.Scope,c.Basis)
+ if e!=nil{return nil,e}
+ handler,e:=historyapi.NewWithFactors(service,service,c,h.Budget,factors,factorSource)
  if e!=nil{return nil,e}
  if adminToken!=""{return historyapi.WithFactorImport(handler,c,factorSource,adminToken,h.Factors())}
  return handler,nil
