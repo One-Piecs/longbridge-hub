@@ -3,12 +3,13 @@
 package longbridge
 
 import (
- "context"
- "net/http"
- "github.com/longbridge/openapi-go/quote"
+	"context"
+	"github.com/longbridge/openapi-go/quote"
+	"net/http"
 )
 
-const isolatedSDKAvailable=false
-func openIsolatedQuote(context.Context,IsolatedOptions,*http.Client)(*quote.QuoteContext,error){
- return nil,ErrIsolatedSDKUnavailable
+const isolatedSDKAvailable = false
+
+func openIsolatedQuote(context.Context, IsolatedOptions, *http.Client) (*quote.QuoteContext, error) {
+	return nil, ErrIsolatedSDKUnavailable
 }

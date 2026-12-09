@@ -43,7 +43,7 @@ type Store struct {
 	views      *viewLRU
 	closed     bool
 	databaseID string
-	quality CandleQuality
+	quality    CandleQuality
 }
 
 func Open(db *sql.DB) (*Store, error) {
@@ -221,8 +221,12 @@ func (s *Store) put(ctx context.Context, d Dataset, in []Observation, coverage *
 				return 0, errors.New("conflicting observations at same receipt time")
 			}
 			qualityDelta.Revisions++
-			if o.Bar.Confirmed!=nil&&*o.Bar.Confirmed{qualityDelta.ConfirmedRevisions++}
-			if candleShrank(old,o){qualityDelta.OHLCVRegression++}
+			if o.Bar.Confirmed != nil && *o.Bar.Confirmed {
+				qualityDelta.ConfirmedRevisions++
+			}
+			if candleShrank(old, o) {
+				qualityDelta.OHLCVRegression++
+			}
 			typ = "bar.revised"
 		} else if !errors.Is(e, sql.ErrNoRows) {
 			return 0, e
@@ -268,9 +272,9 @@ func (s *Store) put(ctx context.Context, d Dataset, in []Observation, coverage *
 	if e != nil {
 		return 0, e
 	}
-	s.quality.Revisions+=qualityDelta.Revisions
-	s.quality.ConfirmedRevisions+=qualityDelta.ConfirmedRevisions
-	s.quality.OHLCVRegression+=qualityDelta.OHLCVRegression
+	s.quality.Revisions += qualityDelta.Revisions
+	s.quality.ConfirmedRevisions += qualityDelta.ConfirmedRevisions
+	s.quality.OHLCVRegression += qualityDelta.OHLCVRegression
 	return commit, nil
 }
 

@@ -1,33 +1,37 @@
 package longbridge
 
-import(
- "context"
- "errors"
- "fmt"
- "sort"
- "time"
- protocol "github.com/longbridge/openapi-protocol/go"
- "github.com/One-Piecs/longbridge-hub/v3/calendar"
- "github.com/One-Piecs/longbridge-hub/v3/hub"
- "github.com/longbridge/openapi-go"
- "github.com/longbridge/openapi-go/quote"
- "github.com/shopspring/decimal"
+import (
+	"context"
+	"errors"
+	"fmt"
+	"github.com/One-Piecs/longbridge-hub/v3/calendar"
+	"github.com/One-Piecs/longbridge-hub/v3/hub"
+	"github.com/longbridge/openapi-go"
+	"github.com/longbridge/openapi-go/quote"
+	protocol "github.com/longbridge/openapi-protocol/go"
+	"github.com/shopspring/decimal"
+	"sort"
+	"time"
 )
 
-type Provider struct{ q *quote.QuoteContext; probeWS bool }
+type Provider struct {
+	q       *quote.QuoteContext
+	probeWS bool
+}
 
-func NewProvider(q *quote.QuoteContext,probeWS bool)*Provider{
- return &Provider{q:q,probeWS:probeWS}
+func NewProvider(q *quote.QuoteContext, probeWS bool) *Provider {
+	return &Provider{q: q, probeWS: probeWS}
 }
 
 // OnQuote maps push data once at the provider boundary.
-func(p *Provider) OnQuote(publish func(hub.Quote)){
- p.q.OnQuote(func(v *quote.PushQuote){
-  if v==nil{return}
-  publish(hub.Quote{Symbol:v.Symbol,Last:Price(v.LastDone),EventAt:v.Timestamp*1000,Source:"longbridge",Quality:"unknown",Session:Session(v.TradeSession),SourceSequence:v.Sequence})
- })
+func (p *Provider) OnQuote(publish func(hub.Quote)) {
+	p.q.OnQuote(func(v *quote.PushQuote) {
+		if v == nil {
+			return
+		}
+		publish(hub.Quote{Symbol: v.Symbol, Last: Price(v.LastDone), EventAt: v.Timestamp * 1000, Source: "longbridge", Quality: "unknown", Session: Session(v.TradeSession), SourceSequence: v.Sequence})
+	})
 }
-
 
 func Price(d *decimal.Decimal) string {
 	if d == nil {
@@ -75,20 +79,25 @@ func (p *Provider) Quotes(c context.Context, ss []string) ([]hub.Quote, error) {
 	}
 	return out, nil
 }
+
 // Restrict active diagnostics to the already connected WS transport;
 // SDK HTTP retry behavior is not covered by the one-attempt local budget.
-func(p *Provider) SupportsQuoteProbe()bool{return p.probeWS}
-func(p *Provider) ProbeQuote(ctx context.Context,s string)([]hub.Quote,error){
-	if !p.probeWS{return nil,hub.ErrUnsupported}
-	rows,e:=p.Quotes(ctx,[]string{s})
-	return rows,ClassifyPermissionProbeError(e)
+func (p *Provider) SupportsQuoteProbe() bool { return p.probeWS }
+func (p *Provider) ProbeQuote(ctx context.Context, s string) ([]hub.Quote, error) {
+	if !p.probeWS {
+		return nil, hub.ErrUnsupported
+	}
+	rows, e := p.Quotes(ctx, []string{s})
+	return rows, ClassifyPermissionProbeError(e)
 }
-func ClassifyPermissionProbeError(e error)error{
+func ClassifyPermissionProbeError(e error) error {
 	var upstream *protocol.LBError
-	if errors.As(e,&upstream){
-		switch upstream.Code{
-		case 301603:return hub.ErrQuoteSymbolNotFound
-		case 301604:return hub.ErrQuotePermissionDenied
+	if errors.As(e, &upstream) {
+		switch upstream.Code {
+		case 301603:
+			return hub.ErrQuoteSymbolNotFound
+		case 301604:
+			return hub.ErrQuotePermissionDenied
 		}
 	}
 	return e

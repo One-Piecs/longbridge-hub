@@ -73,7 +73,7 @@ func TestDoctorOffline(t *testing.T) {
 	if err := doctor(get, &out); err == nil {
 		t.Fatal("sidecar accepted")
 	}
-	if err := os.Remove(path+"-wal"); err != nil {
+	if err := os.Remove(path + "-wal"); err != nil {
 		t.Fatal(err)
 	}
 	db, err = sql.Open("sqlite", path)

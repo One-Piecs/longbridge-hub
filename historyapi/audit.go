@@ -10,7 +10,7 @@ import (
 	"github.com/One-Piecs/longbridge-hub/v3/calendar"
 	"github.com/One-Piecs/longbridge-hub/v3/historysync"
 	"github.com/One-Piecs/longbridge-hub/v3/hub"
- "github.com/One-Piecs/longbridge-hub/v3/internal/marketcontract"
+	"github.com/One-Piecs/longbridge-hub/v3/internal/marketcontract"
 )
 
 // auditHandler compares current stored observations to an explicitly selected
@@ -42,14 +42,14 @@ func auditHandler(reader Reader, c Config, now func() time.Time) http.HandlerFun
 			fail(w, 400, "invalid_request")
 			return
 		}
-		v,err:=marketcontract.Audit(r.Context(),reader,d,i,version,now())
+		v, err := marketcontract.Audit(r.Context(), reader, d, i, version, now())
 		switch {
 		case err == nil:
 			send(w, 200, v)
 		case errors.Is(err, calendar.ErrOutOfCoverage):
-			fail(w,404,"calendar_version_unavailable")
+			fail(w, 404, "calendar_version_unavailable")
 		case errors.Is(err, marketcontract.ErrCalendarUnavailable):
-			fail(w,503,"calendar_unavailable")
+			fail(w, 503, "calendar_unavailable")
 		case errors.Is(err, hub.ErrInvalid):
 			fail(w, 400, "invalid_request")
 		case errors.Is(err, hub.ErrUnsupported):

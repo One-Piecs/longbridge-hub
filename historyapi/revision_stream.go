@@ -9,9 +9,9 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/One-Piecs/longbridge-hub/v3/hub"
+	"github.com/One-Piecs/longbridge-hub/v3/internal/marketcontract"
 	"github.com/One-Piecs/longbridge-hub/v3/storage"
- "github.com/One-Piecs/longbridge-hub/v3/hub"
- "github.com/One-Piecs/longbridge-hub/v3/internal/marketcontract"
 )
 
 const streamPageLimit = marketcontract.RevisionPageLimit
@@ -76,12 +76,16 @@ func revisionStreamHandler(reader Reader, c Config, poll, lifetime time.Duration
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), lifetime)
 		defer cancel()
-  ctx,release,err:=revisionLease(ctx,cr)
-  if err!=nil{
-   if errors.Is(err,hub.ErrCapacity){fail(w,429,"stream_busy")}else{fail(w,503,"cursor_read_failed")}
-   return
-  }
-  defer release()
+		ctx, release, err := revisionLease(ctx, cr)
+		if err != nil {
+			if errors.Is(err, hub.ErrCapacity) {
+				fail(w, 429, "stream_busy")
+			} else {
+				fail(w, 503, "cursor_read_failed")
+			}
+			return
+		}
+		defer release()
 		// Validate the first page before sending a streaming success status.
 		read := func() (storage.EventPage, wireEventPage, error) {
 			v, e := cr.ReadEvents(ctx, d, after, streamPageLimit)
@@ -156,7 +160,9 @@ func revisionStreamHandler(reader Reader, c Config, poll, lifetime time.Duration
 			}
 			next := v.Cursor
 			after = &next
-   if marketcontract.WaitRevision(ctx,v.More,poll)!=nil{return}
+			if marketcontract.WaitRevision(ctx, v.More, poll) != nil {
+				return
+			}
 			v, page, err = read()
 			if err != nil {
 				code := "cursor_read_failed"
@@ -174,7 +180,11 @@ func revisionStreamHandler(reader Reader, c Config, poll, lifetime time.Duration
 
 // Production readers share owner-level admission across SSE, WS and Native.
 // Keep the local handler slots for compatibility with arbitrary test readers.
-func revisionLease(ctx context.Context,r cursorReader)(context.Context,func(),error){
- if owner,ok:=r.(interface{BeginRevisionStream(context.Context)(context.Context,func(),error)});ok{return owner.BeginRevisionStream(ctx)}
- return ctx,func(){},nil
+func revisionLease(ctx context.Context, r cursorReader) (context.Context, func(), error) {
+	if owner, ok := r.(interface {
+		BeginRevisionStream(context.Context) (context.Context, func(), error)
+	}); ok {
+		return owner.BeginRevisionStream(ctx)
+	}
+	return ctx, func() {}, nil
 }

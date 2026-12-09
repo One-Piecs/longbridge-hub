@@ -1,31 +1,41 @@
 package diagnostics
 
-import("context";"database/sql";"encoding/json";"fmt";"io";"net/url";"os";"path/filepath";"runtime";"strings";"time"
- "github.com/One-Piecs/longbridge-hub/v3/internal/marketcontract"
- _ "modernc.org/sqlite"
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"github.com/One-Piecs/longbridge-hub/v3/internal/marketcontract"
+	"io"
+	_ "modernc.org/sqlite"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
 )
 
 const MarketSchemaVersion = marketcontract.MarketSchemaVersion
 
 type Report struct {
-	Mode            string `json:"mode"`
-	Persistence     bool   `json:"persistence"`
-	Database        string `json:"database"`
-	SchemaVersion   int    `json:"schema_version,omitempty"`
-	ExpectedSchema  int    `json:"expected_schema"`
-	MinuteRefreshConfigured bool `json:"minute_refresh_configured"`
-	ProviderChecked bool   `json:"provider_checked"`
-	ClientIDConfigured bool `json:"client_id_configured"`
-	UpstreamProxyConfigured bool `json:"upstream_proxy_configured"`
-	LANConfigured bool `json:"lan_configured"`
+	Mode                    string `json:"mode"`
+	Persistence             bool   `json:"persistence"`
+	Database                string `json:"database"`
+	SchemaVersion           int    `json:"schema_version,omitempty"`
+	ExpectedSchema          int    `json:"expected_schema"`
+	MinuteRefreshConfigured bool   `json:"minute_refresh_configured"`
+	ProviderChecked         bool   `json:"provider_checked"`
+	ClientIDConfigured      bool   `json:"client_id_configured"`
+	UpstreamProxyConfigured bool   `json:"upstream_proxy_configured"`
+	LANConfigured           bool   `json:"lan_configured"`
 }
-
 
 // CheckMarket verifies only schema and database identity on a quiescent
 // private directory. The caller must stop all writers before invoking it.
-func CheckMarket(dir string,r Report,out io.Writer)error{
+func CheckMarket(dir string, r Report, out io.Writer) error {
 	if r.Persistence {
-		
+
 		if dir == "" {
 			base, err := os.UserConfigDir()
 			if err != nil {
@@ -92,5 +102,5 @@ func CheckMarket(dir string,r Report,out io.Writer)error{
 		}
 	}
 
- return json.NewEncoder(out).Encode(r)
+	return json.NewEncoder(out).Encode(r)
 }

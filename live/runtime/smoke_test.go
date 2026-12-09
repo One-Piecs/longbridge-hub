@@ -1,10 +1,10 @@
 package runtime
 
 import (
-	lbprovider "github.com/One-Piecs/longbridge-hub/v3/internal/provider/longbridge"
 	"context"
 	"encoding/json"
 	"fmt"
+	lbprovider "github.com/One-Piecs/longbridge-hub/v3/internal/provider/longbridge"
 	"os"
 	"path/filepath"
 	"testing"
@@ -40,7 +40,7 @@ func liveProvider(t *testing.T, ctx context.Context) *lbprovider.Provider {
 	if e != nil {
 		t.Fatalf("quote context: %v", e)
 	}
-	return lbprovider.NewProvider(q,false)
+	return lbprovider.NewProvider(q, false)
 }
 
 // TestLiveSubscribeSmoke checks that repeating Subscribe for the same symbol

@@ -10,7 +10,7 @@ import (
 	"strings"
 
 	"github.com/One-Piecs/longbridge-hub/v3/hub"
- "github.com/One-Piecs/longbridge-hub/v3/internal/marketcontract"
+	"github.com/One-Piecs/longbridge-hub/v3/internal/marketcontract"
 	"github.com/One-Piecs/longbridge-hub/v3/storage"
 )
 
@@ -61,7 +61,9 @@ func parseCursor(token string, snapshot bool) (storage.SnapshotCursor, error) {
 	}
 	return c, nil
 }
-func cursorMatches(d storage.Dataset,c storage.EventCursor)bool{return marketcontract.CursorMatches(d,c)}
+func cursorMatches(d storage.Dataset, c storage.EventCursor) bool {
+	return marketcontract.CursorMatches(d, c)
+}
 
 // The new wire protocol uses decimal strings for durable IDs, including those
 // embedded in observation metadata. Legacy history/events remain unchanged.
@@ -118,7 +120,9 @@ func cursorHandler(reader Reader, c Config, snapshot bool) http.HandlerFunc {
 			}
 		}
 		span := maxSpan
-		if snapshot {span=marketcontract.SnapshotSpan(q.Get("period"),q.Get("session"),q.Get("adjustment"))}
+		if snapshot {
+			span = marketcontract.SnapshotSpan(q.Get("period"), q.Get("session"), q.Get("adjustment"))
+		}
 		d, i, err := (request{Symbol: q.Get("symbol"), Period: q.Get("period"), Session: q.Get("session"), Adjustment: q.Get("adjustment"), From: from, To: to}).datasetWithSpan(c, span)
 		limit := 1000
 		if err == nil && q.Has("limit") {
@@ -216,8 +220,12 @@ type wireEventPage struct {
 }
 
 func checkedEventPage(d storage.Dataset, after *storage.EventCursor, limit int, v storage.EventPage) (wireEventPage, error) {
- if err:=marketcontract.ValidateEventPage(d,after,limit,v);err!=nil{return wireEventPage{},err}
- events:=make([]wireEvent,0,len(v.Events))
- for _,ev:=range v.Events{events=append(events,wireEvent{strconv.FormatInt(ev.ID,10),ev.Type,wireBar(ev.Observation)})}
- return wireEventPage{d,eventToken(v.Cursor),events,v.More},nil
+	if err := marketcontract.ValidateEventPage(d, after, limit, v); err != nil {
+		return wireEventPage{}, err
+	}
+	events := make([]wireEvent, 0, len(v.Events))
+	for _, ev := range v.Events {
+		events = append(events, wireEvent{strconv.FormatInt(ev.ID, 10), ev.Type, wireBar(ev.Observation)})
+	}
+	return wireEventPage{d, eventToken(v.Cursor), events, v.More}, nil
 }

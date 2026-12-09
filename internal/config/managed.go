@@ -1,23 +1,23 @@
 // Package config owns syntax and file layout, not service startup or SDK state.
 package config
 
-import(
- "bufio"
- "fmt"
- "io"
- "os"
- "path/filepath"
- "runtime"
- "strings"
- "regexp"
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
 )
 
-var minuteRefreshKeys=[]string{"LB_HUB_MINUTE_REFRESH","LB_HUB_MINUTE_SYMBOLS","LB_HUB_MINUTE_CALENDAR_VERSION","LB_HUB_MINUTE_INTERVAL","LB_HUB_MINUTE_BATCHES","LB_HUB_MINUTE_REPAIR"}
-var clientIDPattern=regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+var minuteRefreshKeys = []string{"LB_HUB_MINUTE_REFRESH", "LB_HUB_MINUTE_SYMBOLS", "LB_HUB_MINUTE_CALENDAR_VERSION", "LB_HUB_MINUTE_INTERVAL", "LB_HUB_MINUTE_BATCHES", "LB_HUB_MINUTE_REPAIR"}
+var clientIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
-func ValidOAuthClientID(id string)bool{return clientIDPattern.MatchString(id)}
-func Keys()[]string{return append([]string(nil),managedKeys...)}
-func MinuteRefreshKeys()[]string{return append([]string(nil),minuteRefreshKeys...)}
+func ValidOAuthClientID(id string) bool { return clientIDPattern.MatchString(id) }
+func Keys() []string                    { return append([]string(nil), managedKeys...) }
+func MinuteRefreshKeys() []string       { return append([]string(nil), minuteRefreshKeys...) }
 
 var managedKeys = append([]string{
 	"LB_CLIENT_ID", "LB_HUB_TOKEN", "LB_HUB_DATA", "LB_HUB_PERSIST",
@@ -28,7 +28,7 @@ var managedKeys = append([]string{
 	"LB_HUB_FACTOR_SOURCE", "LB_HUB_FACTOR_IMPORT_ALLOWED", "LB_HUB_FACTOR_ADMIN_TOKEN",
 	"LB_HUB_QUOTE_SYMBOLS", "LB_HUB_QUOTE_REQUESTS", "LB_HUB_QUOTE_CONCURRENT",
 	"LB_HUB_EVENT_STARTS", "LB_HUB_EVENT_CONCURRENT", "LB_HUB_QUOTE_WINDOW", "LB_HUB_EVENT_LIFETIME",
-},minuteRefreshKeys...)
+}, minuteRefreshKeys...)
 
 // The managed file is deliberately not a shell or general dotenv file.
 func ReadManagedValues(r io.Reader) (map[string]string, error) {
@@ -64,7 +64,7 @@ func ReadManagedValues(r io.Reader) (map[string]string, error) {
 	if err := s.Err(); err != nil {
 		return nil, fmt.Errorf("cannot parse managed config")
 	}
-	return values,nil
+	return values, nil
 }
 
 func LoadManagedValues(path string) (map[string]string, error) {
@@ -83,23 +83,29 @@ func LoadManagedValues(path string) (map[string]string, error) {
 		return nil, fmt.Errorf("cannot open managed config")
 	}
 	defer f.Close()
-	opened,err:=f.Stat()
-	if err!=nil||!os.SameFile(st,opened)||!opened.Mode().IsRegular()||opened.Size()>16384||(runtime.GOOS!="windows"&&opened.Mode().Perm()&0077!=0){return nil,fmt.Errorf("managed config changed while opening")}
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(st, opened) || !opened.Mode().IsRegular() || opened.Size() > 16384 || (runtime.GOOS != "windows" && opened.Mode().Perm()&0077 != 0) {
+		return nil, fmt.Errorf("managed config changed while opening")
+	}
 	return ReadManagedValues(f)
 }
-func LoadInstalledValues(path string)(map[string]string,error){
-	values,err:=LoadManagedValues(path);if err!=nil{return nil,err}
+func LoadInstalledValues(path string) (map[string]string, error) {
+	values, err := LoadManagedValues(path)
+	if err != nil {
+		return nil, err
+	}
 	// Linux's original installed file leaves the data path to the unit.
 	// Resolve it only for the exact standard installation, never for an
 	// arbitrary env-file or from inherited environment.
-	if runtime.GOOS=="linux"{
-		home,e:=os.UserHomeDir()
-		if e==nil&&filepath.IsAbs(home)&&filepath.Clean(path)==filepath.Join(home,".config","longbridge-hub-v3","hub.env"){
-			want:=filepath.Join(home,".longbridge-hub-v3")
-			if v:=values["LB_HUB_DATA"];v!=""&&v!=want{return nil,fmt.Errorf("installed V3 data path override refused")}
-			values["LB_HUB_DATA"]=want
+	if runtime.GOOS == "linux" {
+		home, e := os.UserHomeDir()
+		if e == nil && filepath.IsAbs(home) && filepath.Clean(path) == filepath.Join(home, ".config", "longbridge-hub-v3", "hub.env") {
+			want := filepath.Join(home, ".longbridge-hub-v3")
+			if v := values["LB_HUB_DATA"]; v != "" && v != want {
+				return nil, fmt.Errorf("installed V3 data path override refused")
+			}
+			values["LB_HUB_DATA"] = want
 		}
 	}
-	return values,nil
+	return values, nil
 }
-

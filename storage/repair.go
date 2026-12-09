@@ -94,16 +94,16 @@ func repairByID(ctx context.Context, tx *sql.Tx, id int64) (RepairTask, error) {
 // increasing generation. It does not guess a repair interval from a gap flag.
 // One database-wide cap; no silent eviction or reset on restart.
 func (s *Store) EnqueueRepair(ctx context.Context, d Dataset, i Interval, reason RepairReason, at time.Time) (RepairTask, error) {
-	return s.enqueueRepair(ctx,d,i,reason,at,false)
+	return s.enqueueRepair(ctx, d, i, reason, at, false)
 }
 
 // EnsureRepair records a repeatedly observed diagnostic range only once.
 // Existing tasks retain their generation, reason and retry history.
-func (s *Store) EnsureRepair(ctx context.Context,d Dataset,i Interval,at time.Time)(RepairTask,error){
-	return s.enqueueRepair(ctx,d,i,RepairExplicitGap,at,true)
+func (s *Store) EnsureRepair(ctx context.Context, d Dataset, i Interval, at time.Time) (RepairTask, error) {
+	return s.enqueueRepair(ctx, d, i, RepairExplicitGap, at, true)
 }
 
-func (s *Store) enqueueRepair(ctx context.Context,d Dataset,i Interval,reason RepairReason,at time.Time,ensure bool)(RepairTask,error){
+func (s *Store) enqueueRepair(ctx context.Context, d Dataset, i Interval, reason RepairReason, at time.Time, ensure bool) (RepairTask, error) {
 	key, err := repairKey(d, i, reason, at)
 	if err != nil {
 		return RepairTask{}, err
@@ -118,7 +118,9 @@ func (s *Store) enqueueRepair(ctx context.Context,d Dataset,i Interval,reason Re
 	t, err := scanRepair(tx.QueryRowContext(ctx, repairSelect+" WHERE d.identity=? AND r.start_at=? AND r.end_at=?", key, i.Start, i.End))
 	switch {
 	case err == nil:
-		if ensure{return t,nil}
+		if ensure {
+			return t, nil
+		}
 		if at.UnixMilli() < max(t.RaisedAt, t.AttemptedAt) || t.Generation == math.MaxInt64 {
 			return RepairTask{}, hub.ErrInvalid
 		}

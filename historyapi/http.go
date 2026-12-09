@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/One-Piecs/longbridge-hub/v3/historysync"
- "github.com/One-Piecs/longbridge-hub/v3/internal/marketcontract"
 	"github.com/One-Piecs/longbridge-hub/v3/hub"
+	"github.com/One-Piecs/longbridge-hub/v3/internal/marketcontract"
 	"github.com/One-Piecs/longbridge-hub/v3/storage"
 )
 
@@ -56,10 +56,12 @@ func (q request) dataset(c Config) (storage.Dataset, storage.Interval, error) {
 }
 
 func (q request) datasetWithSpan(c Config, span int64) (storage.Dataset, storage.Interval, error) {
-	d,err:=(marketcontract.Identity{Source:c.Source,Scope:c.Scope,Basis:c.Basis}).Dataset(q.Symbol,q.Period,q.Session,q.Adjustment)
- if err!=nil{return d,storage.Interval{},err}
- i,err:=marketcontract.Range(q.From,q.To,span)
- return d,i,err
+	d, err := (marketcontract.Identity{Source: c.Source, Scope: c.Scope, Basis: c.Basis}).Dataset(q.Symbol, q.Period, q.Session, q.Adjustment)
+	if err != nil {
+		return d, storage.Interval{}, err
+	}
+	i, err := marketcontract.Range(q.From, q.To, span)
+	return d, i, err
 }
 
 type QuotaReader func(context.Context) (storage.BudgetView, error)
@@ -69,26 +71,28 @@ func New(reader Reader, filler Filler, c Config) (http.Handler, error) {
 }
 
 func NewWithQuota(reader Reader, filler Filler, c Config, quota QuotaReader) (http.Handler, error) {
-	return NewWithFactors(reader,filler,c,quota,nil,"")
+	return NewWithFactors(reader, filler, c, quota, nil, "")
 }
 
-func NewWithFactors(reader Reader, filler Filler,c Config,quota QuotaReader,factors FactorReader,factorSource string)(http.Handler,error){
-	if (factors==nil)!=(factorSource=="") || len(factorSource)>64 || (factors!=nil&&(c.Source!="longbridge"||c.Basis!="date-v1")){return nil,hub.ErrInvalid}
+func NewWithFactors(reader Reader, filler Filler, c Config, quota QuotaReader, factors FactorReader, factorSource string) (http.Handler, error) {
+	if (factors == nil) != (factorSource == "") || len(factorSource) > 64 || (factors != nil && (c.Source != "longbridge" || c.Basis != "date-v1")) {
+		return nil, hub.ErrInvalid
+	}
 	if reader == nil || len(c.Token) < 16 || c.Source == "" || len(c.Source) > 64 || c.Scope == "" || len(c.Scope) > 128 || c.Basis == "" || len(c.Basis) > 128 {
 		return nil, hub.ErrInvalid
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /health",func(w http.ResponseWriter,r *http.Request){
-		send(w,200,map[string]string{"status":"running"})
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
+		send(w, 200, map[string]string{"status": "running"})
 	})
-	mux.HandleFunc("GET /v3/capabilities",capabilityHandler(c,filler!=nil,factors!=nil,quota!=nil))
-	mux.HandleFunc("GET /v3/factors",factorHandler(c,factors,factorSource))
-	mux.HandleFunc("GET /v3/sync-plan",syncPlanHandler(reader,c,time.Now))
+	mux.HandleFunc("GET /v3/capabilities", capabilityHandler(c, filler != nil, factors != nil, quota != nil))
+	mux.HandleFunc("GET /v3/factors", factorHandler(c, factors, factorSource))
+	mux.HandleFunc("GET /v3/sync-plan", syncPlanHandler(reader, c, time.Now))
 	mux.HandleFunc("GET /v3/compat/v2/history", compatHistory(reader, c))
 	mux.HandleFunc("GET /v3/snapshot", cursorHandler(reader, c, true))
 	mux.HandleFunc("GET /v3/revisions", cursorHandler(reader, c, false))
-	mux.HandleFunc("GET /v3/revision-stream", revisionStreamHandler(reader,c,marketcontract.RevisionPoll,marketcontract.RevisionLifetime,marketcontract.RevisionMaxClients,marketcontract.RevisionMaxPages))
-	mux.HandleFunc("GET /v3/revision-ws", revisionWSHandler(reader,c,marketcontract.RevisionPoll,marketcontract.RevisionLifetime,marketcontract.RevisionMaxClients,marketcontract.RevisionMaxPages))
+	mux.HandleFunc("GET /v3/revision-stream", revisionStreamHandler(reader, c, marketcontract.RevisionPoll, marketcontract.RevisionLifetime, marketcontract.RevisionMaxClients, marketcontract.RevisionMaxPages))
+	mux.HandleFunc("GET /v3/revision-ws", revisionWSHandler(reader, c, marketcontract.RevisionPoll, marketcontract.RevisionLifetime, marketcontract.RevisionMaxClients, marketcontract.RevisionMaxPages))
 	mux.HandleFunc("GET /v3/repairs", repairsHandler(reader, c))
 	mux.HandleFunc("GET /v3/audit", auditHandler(reader, c, time.Now))
 	mux.HandleFunc("GET /v3/cache", func(w http.ResponseWriter, r *http.Request) {
@@ -185,8 +189,11 @@ func NewWithFactors(reader Reader, filler Filler,c Config,quota QuotaReader,fact
 		}
 		// Optional for legacy callers; new clients require this precondition
 		// before any filler admission or provider request.
-		if scopes:=r.Header.Values("X-Hub-Expected-Scope");len(scopes)>0 {
-			if len(scopes)!=1||scopes[0]!=c.Scope{fail(w,409,"scope_mismatch");return}
+		if scopes := r.Header.Values("X-Hub-Expected-Scope"); len(scopes) > 0 {
+			if len(scopes) != 1 || scopes[0] != c.Scope {
+				fail(w, 409, "scope_mismatch")
+				return
+			}
 		}
 		if filler == nil {
 			fail(w, 501, "sync_disabled")
@@ -266,7 +273,7 @@ func NewWithFactors(reader Reader, filler Filler,c Config,quota QuotaReader,fact
 		}{d, result.Pages, result.Missing, result.Complete && e == nil, code, result.RefreshPending, result.Joined})
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path!="/health" && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+c.Token)) != 1 {
+		if r.URL.Path != "/health" && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+c.Token)) != 1 {
 			fail(w, 401, "unauthorized")
 			return
 		}

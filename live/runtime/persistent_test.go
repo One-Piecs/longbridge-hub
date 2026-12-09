@@ -71,12 +71,12 @@ func TestPersistentHistoryBootstrapAndGuardedRoutes(t *testing.T) {
 	src := bootstrapSource(func(_ context.Context, d storage.Dataset, i storage.Interval, _ int) (historysync.Page, error) {
 		calls++
 		return historysync.Page{
-			Dataset: d,
+			Dataset:  d,
 			Coverage: storage.CoverageRange{Interval: i, Status: storage.CoverageUnknown, Evidence: "synthetic test"},
-			Bars: []storage.Observation{{Bar: hub.Bar{OpenAt: 10, Open: "10", High: "12", Low: "9", Close: "11", Volume: 1}, ReceivedAt: time.Now().UnixMilli()}},
+			Bars:     []storage.Observation{{Bar: hub.Bar{OpenAt: 10, Open: "10", High: "12", Low: "9", Close: "11", Volume: 1}, ReceivedAt: time.Now().UnixMilli()}},
 		}, nil
 	})
-	history, err := openPersistentHistory(context.Background(),dir, c, src)
+	history, err := openPersistentHistory(context.Background(), dir, c, src)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +127,7 @@ func TestPersistentHistoryBootstrapAndGuardedRoutes(t *testing.T) {
 	if err = history.Close(); err != nil {
 		t.Fatal(err)
 	}
-	history2, err := openPersistentHistory(context.Background(),dir,c,src)
+	history2, err := openPersistentHistory(context.Background(), dir, c, src)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,18 +157,26 @@ func TestPersistentHistoryBootstrapAndGuardedRoutes(t *testing.T) {
 	}
 }
 
-func TestPersistenceConservativeDefaults(t *testing.T){
-	env:=persistenceEnv()
-	for _,k:=range []string{"LB_HUB_HISTORY_REQUESTS","LB_HUB_HISTORY_SYMBOLS","LB_HUB_HISTORY_WINDOW"}{delete(env,k)}
-	get:=func(k string)string{return env[k]}
-	c,e:=readPersistenceConfig(get,"private-token-123456")
-	if e!=nil||!c.enabled||c.guard.MaxRequests!=6||c.guard.MaxSymbols!=3||c.guard.Window!=30*time.Second{t.Fatal(c,e)}
-	for _,k:=range []string{"LB_HUB_HISTORY_REQUESTS","LB_HUB_HISTORY_SYMBOLS","LB_HUB_HISTORY_WINDOW"}{
-		env[k]="invalid"
-		if _,e=readPersistenceConfig(get,"private-token-123456");e==nil{t.Fatal(k)}
-		delete(env,k)
+func TestPersistenceConservativeDefaults(t *testing.T) {
+	env := persistenceEnv()
+	for _, k := range []string{"LB_HUB_HISTORY_REQUESTS", "LB_HUB_HISTORY_SYMBOLS", "LB_HUB_HISTORY_WINDOW"} {
+		delete(env, k)
 	}
-	env["LB_HUB_HISTORY_REQUESTS"]="2"
-	c,e=readPersistenceConfig(get,"private-token-123456")
-	if e!=nil||c.guard.MaxRequests!=2||c.guard.MaxSymbols!=3{t.Fatal(c,e)}
+	get := func(k string) string { return env[k] }
+	c, e := readPersistenceConfig(get, "private-token-123456")
+	if e != nil || !c.enabled || c.guard.MaxRequests != 6 || c.guard.MaxSymbols != 3 || c.guard.Window != 30*time.Second {
+		t.Fatal(c, e)
+	}
+	for _, k := range []string{"LB_HUB_HISTORY_REQUESTS", "LB_HUB_HISTORY_SYMBOLS", "LB_HUB_HISTORY_WINDOW"} {
+		env[k] = "invalid"
+		if _, e = readPersistenceConfig(get, "private-token-123456"); e == nil {
+			t.Fatal(k)
+		}
+		delete(env, k)
+	}
+	env["LB_HUB_HISTORY_REQUESTS"] = "2"
+	c, e = readPersistenceConfig(get, "private-token-123456")
+	if e != nil || c.guard.MaxRequests != 2 || c.guard.MaxSymbols != 3 {
+		t.Fatal(c, e)
+	}
 }
