@@ -40,19 +40,7 @@ func (h *SubscriptionHub) auditOneCandleSeries() {
 	var key string
 	var target *candleSubEntry
 	for k, sub := range h.candleSubs {
-		if sub.refCount <= 0 || sub.bootstrap != nil || sub.session != SessionAll ||
-			MustDetectMarket(sub.symbol) != MarketUS || !isMinutePeriod(sub.period) {
-			continue
-		}
-		live := h.liveCandles[k]
-		if live == nil || live.uncertain {
-			continue
-		}
-		delay := candleAuditIdleInterval
-		if !sub.lastActivity.IsZero() && now.Sub(sub.lastActivity) < 2*candleAuditIdleInterval {
-			delay = candleAuditActiveInterval
-		}
-		if !sub.lastAudit.IsZero() && now.Sub(sub.lastAudit) < delay {
+		if !h.candleAuditEligibleLocked(k, sub) || !candleAuditDue(sub, now) {
 			continue
 		}
 		if target == nil || sub.lastAudit.Before(target.lastAudit) ||

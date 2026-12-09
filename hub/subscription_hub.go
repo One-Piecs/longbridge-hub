@@ -18,6 +18,7 @@ const (
 	maxTradeRing                = 200
 	defaultQuoteRefreshInterval = time.Minute
 	quoteRefreshTimeout         = 10 * time.Second
+	quoteRefreshBatchSize       = 50
 	rollbackWireTimeout         = 10 * time.Second
 	// recoveryRebuildTimeout bounds one series rebuild after an epoch change. It is
 	// deliberately shorter than a normal request timeout so Close stays bounded.
@@ -168,6 +169,13 @@ type SubscriptionStats struct {
 	CandleAuditFailures int64 `json:"candleAuditFailures,omitzero"`
 	CandleAuditMismatches int64 `json:"candleAuditMismatches,omitzero"`
 	CandleAuditDirtySeries int `json:"candleAuditDirtySeries,omitzero"`
+	// Due counts include work currently waiting for a scheduler slot.
+	// Attempt age is scheduler telemetry, not the exchange quote timestamp.
+	QuoteRefreshDue int `json:"quoteRefreshDue"`
+	QuoteRefreshMissingSnapshots int `json:"quoteRefreshMissingSnapshots"`
+	QuoteRefreshOldestAttemptMs int64 `json:"quoteRefreshOldestAttemptMs"`
+	CandleAuditDue int `json:"candleAuditDue"`
+	CandleAuditOldestAttemptMs int64 `json:"candleAuditOldestAttemptMs"`
 }
 
 // SubscriptionHub multiplexes upstream WebSocket subscriptions with refcounting,
@@ -623,6 +631,7 @@ func (h *SubscriptionHub) handleSubscribe(ctx context.Context, session *ClientSe
 	var newlyActivatedQuote []string
 	quoteGenerations := make(map[string]*marketSubEntry)
 	quoteEpochs := make(map[string]uint64)
+	var seedTransportEpoch int64
 	var addedSessionKeys []string
 	createdEntries := make(map[string]*marketSubEntry)
 
@@ -640,6 +649,7 @@ func (h *SubscriptionHub) handleSubscribe(ctx context.Context, session *ClientSe
 		h.mu.Unlock()
 		return err
 	}
+	seedTransportEpoch = h.upstreamEpoch
 	for _, ch := range channels {
 		var activatedForCh []string
 		for _, sym := range symbols {
@@ -749,7 +759,7 @@ func (h *SubscriptionHub) handleSubscribe(ctx context.Context, session *ClientSe
 				return h.upstream.Quote(c, missingSnapshot)
 			})
 			h.mu.Lock()
-			if err == nil {
+			if err == nil && h.upstreamEpoch == seedTransportEpoch {
 				for _, snap := range snapshots {
 					generation := quoteGenerations[snap.Symbol]
 					if generation != nil && h.marketSubs[snap.Symbol+":quote"] == generation && generation.refCount > 0 && !h.closed {
@@ -763,6 +773,9 @@ func (h *SubscriptionHub) handleSubscribe(ctx context.Context, session *ClientSe
 		for symbol, generation := range quoteGenerations {
 			if h.marketSubs[symbol+":quote"] == generation {
 				generation.quoteRefreshing = false
+				if h.upstreamEpoch != seedTransportEpoch || h.liveQuotes[symbol] == nil {
+					generation.lastQuoteAttempt = time.Time{}
+				}
 			}
 		}
 		h.scheduleQuoteRefreshLocked(nil)
@@ -1158,7 +1171,13 @@ func (h *SubscriptionHub) Stats() SubscriptionStats {
 	for _, sub := range h.candleSubs {
 		if sub.auditMismatch { dirty++ }
 	}
+	load := h.schedulerLoadLocked(h.now())
 	return SubscriptionStats{
+		QuoteRefreshDue: load.quoteDue,
+		QuoteRefreshMissingSnapshots: load.quoteMissing,
+		QuoteRefreshOldestAttemptMs: load.quoteAge,
+		CandleAuditDue: load.candleDue,
+		CandleAuditOldestAttemptMs: load.candleAge,
 		ConnectedClients:         len(h.clients),
 		UniqueSymbols:            len(h.activeUniqueSymbolsLocked()),
 		MaxSubscriptions:         h.maxSubscriptions,
@@ -1465,9 +1484,14 @@ func (h *SubscriptionHub) scheduleQuoteRefreshLocked(_ *marketSubEntry) {
 	if len(eligible) == 0 {
 		return
 	}
-	slices.SortFunc(eligible, func(a, b *marketSubEntry) int { return a.lastQuoteAttempt.Compare(b.lastQuoteAttempt) })
-	if len(eligible) > 50 {
-		eligible = eligible[:50]
+	slices.SortFunc(eligible, func(a, b *marketSubEntry) int {
+		if order := a.lastQuoteAttempt.Compare(b.lastQuoteAttempt); order != 0 { return order }
+		if a.symbol < b.symbol { return -1 }
+		if a.symbol > b.symbol { return 1 }
+		return 0
+	})
+	if len(eligible) > quoteRefreshBatchSize {
+		eligible = eligible[:quoteRefreshBatchSize]
 	}
 	for _, sub := range eligible {
 		sub.quoteRefreshing = true
@@ -2125,6 +2149,7 @@ func (h *SubscriptionHub) handleTransportEpochChange(epoch int64) {
 				continue
 			}
 			pending.events = nil
+			pending.notices = nil
 			pending.overflow = false
 			pending.ambiguous = true
 			client.candlePending[key] = pending

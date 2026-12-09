@@ -93,3 +93,18 @@ for RTH views; queue overflow fails closed. Stale rejected pushes cannot
 mark a clean row dirty. The concurrent subscription regression exercises
 32 mixed RTH/ETH clients sharing one upstream seed (mock upstream, not a
 live entitlement or throughput benchmark).
+
+## Scheduler load and capacity acceptance
+
+The default unique-symbol subscription budget is global (480 in the Hub
+configuration, not an assertion of actual vendor entitlement). Multiple
+clients and chart periods share that symbol budget. Mock tests cover
+100, 300, 480 and a rejected incremental request to reach 500, plus a
+480-symbol refresh sweep in ten batches of at most 50. Quote refresh uses
+a deterministic oldest-attempt order. Health exposes due refresh/audit
+counts, missing quote cache entries and oldest attempted request ages.
+These metrics do not assert exchange freshness. With one audit per five
+seconds, 12 active series/minute is only a theoretical upper bound before
+wire latency and limiter contention; 60 seconds is not a guaranteed SLA.
+Old transport-generation initial quote snapshots are discarded; pending
+candle notices are cleared along with old events at epoch invalidation.
