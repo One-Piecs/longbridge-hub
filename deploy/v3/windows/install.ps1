@@ -1,6 +1,6 @@
 # Windows PowerShell 5.1, non-elevated, Windows amd64. First install only.
 [CmdletBinding()]
-param()
+param([string]$Binary, [string]$Sha256)
 $ErrorActionPreference = 'Stop'
 if ($args.Count -ne 0 -or $PSVersionTable.PSEdition -ne 'Desktop' -or
     [Environment]::OSVersion.Platform -ne 'Win32NT' -or
@@ -16,7 +16,8 @@ $data = Join-Path $app 'data'
 if (Test-Path -LiteralPath $app) { throw 'Existing V3 directory refused; no adoption or overwrite' }
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 if (-not (Select-String -LiteralPath (Join-Path $root 'live\go.mod') -Pattern '^module github\.com/One-Piecs/longbridge-hub/v3/live$' -Quiet)) { throw 'Not V3 live module' }
-Get-Command go -ErrorAction Stop | Out-Null
+if ([bool]$Binary -ne [bool]$Sha256 -or ($Binary -and $Sha256 -cnotmatch '^[0-9a-f]{64}$')) { throw 'Specify Binary and trusted lowercase Sha256 together' }
+if (-not $Binary) { Get-Command go -ErrorAction Stop | Out-Null }
 # Explicit private DACL from directory creation; children inherit only user and SYSTEM.
 $acl = New-Object Security.AccessControl.DirectorySecurity
 $acl.SetAccessRuleProtection($true, $false)
@@ -30,6 +31,9 @@ foreach ($sid in @($identity.User, (New-Object Security.Principal.SecurityIdenti
 [IO.Directory]::CreateDirectory($app, $acl) | Out-Null
 [IO.Directory]::CreateDirectory($data, $acl) | Out-Null
 $bin = Join-Path $app 'longbridge-hub-v3.exe'
+if ($Binary) {
+    & (Join-Path $PSScriptRoot 'verify-prebuilt.ps1') -Binary $Binary -Sha256 $Sha256 -Destination $bin
+} else {
 $previous = @{}
 foreach ($key in @('CGO_ENABLED','GOOS','GOARCH')) { $previous[$key] = [Environment]::GetEnvironmentVariable($key,'Process') }
 Push-Location (Join-Path $root 'live')
@@ -40,6 +44,7 @@ try {
 } finally {
     Pop-Location
     foreach ($key in $previous.Keys) { [Environment]::SetEnvironmentVariable($key,$previous[$key],'Process') }
+}
 }
 $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
 try {

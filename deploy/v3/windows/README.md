@@ -1,58 +1,35 @@
-# Windows amd64 V3 independent alpha deployment
+# V3 Windows amd64 managed deployment (development candidate)
 
-Requires Windows PowerShell 5.1, non-elevated amd64 session, Go supported by
-live/go.mod, local NTFS user profile and Task Scheduler. This is not a
-Windows service running as SYSTEM. No V2 files, tasks or data are migrated.
-
-```powershell
-.\deploy\v3\windows\install.ps1
-```
-
-App/config/data are under LocalAppData\longbridge-hub-v3; config hub.env
-is private via an explicit directory DACL for the current user and SYSTEM.
-Existing app paths are refused. Task name longbridge-hub-v3, root task path,
-on-demand only, interactive logged-in user, no automatic trigger.
-Installation does not register the task, start OAuth or call the provider.
-Inspect partial installations; do not delete existing databases to retry.
-
-Optionally set a dedicated registered LB_CLIENT_ID in hub.env; explicit auth registers one if blank. Preserve the generated token.
-The managed file accepts literal KEY=value, not PowerShell expressions,
-quotes, shell expansion or extra variables. Use UTF-8 without BOM. Confirm
-actual data retention rights before enabling persistence and setting local
-history budgets/scope. Keep the fixed installed data path. Verify NTFS ACLs
-on all files; Windows native ACL and reparse-point acceptance remain pending.
-
-Stop all other same-account owners including V2 tasks, manual processes and
-remote machines. Initial OAuth may need a foreground run; exit it fully
-before starting the task. Verify the SDK credential cache belongs to the
-intended user and client ID.
+Use Windows PowerShell 5.1 as a non-elevated interactive user on local NTFS.
+The task is not a system service. Source build requires Go; trusted prebuilt
+installation does not.
 
 ```powershell
-$app = Join-Path $env:LOCALAPPDATA 'longbridge-hub-v3'
-$bin = Join-Path $app 'longbridge-hub-v3.exe'
-$config = Join-Path $app 'hub.env'
-& $bin doctor-config $config
-# If required, independent OAuth before task start:
-& $bin auth --env-file $config
-.\deploy\v3\windows\register-task.ps1
-Start-ScheduledTask -TaskName 'longbridge-hub-v3' -TaskPath '\'
-Invoke-RestMethod 'http://127.0.0.1:44131/health'
+.\deploy\v3\windows\deploy.ps1 -Version v3 -Binary FILE -Sha256 TRUSTED_DIGEST -Enable
+# Or -Version v3 -FromSource
+.\deploy\v3\windows\deploy.ps1 -Operation auth
+.\deploy\v3\windows\deploy.ps1 -Operation status
+.\deploy\v3\windows\deploy.ps1 -Operation restart
+.\deploy\v3\windows\deploy.ps1 -Operation stop
+.\deploy\v3\windows\deploy.ps1 -Operation start
+.\deploy\v3\windows\deploy.ps1 -Operation disable
+.\deploy\v3\windows\deploy.ps1 -Operation uninstall
 ```
 
-Registration refuses an existing task and runs offline doctor. It does not
-start or enable a logon trigger. Health is liveness only; separately check
-authenticated capabilities/status. Do not expose credentials in commands
-or logs. Windows task stop may be abrupt: prefer graceful foreground
-shutdown where possible, and verify persistence recovery before reuse.
-
-```powershell
-Stop-ScheduledTask -TaskName 'longbridge-hub-v3' -TaskPath '\'
-Get-ScheduledTask -TaskName 'longbridge-hub-v3' -TaskPath '\'
-# After verifying process exit and account release, if retiring:
-Unregister-ScheduledTask -TaskName 'longbridge-hub-v3' -TaskPath '\' -Confirm
-```
-
-Retain configuration, credentials and all data. Do not restart V2 until
-the V3 owner is gone. No Windows automatic upgrade, backup/restore or
-data adoption. Native task registration, shutdown, ACLs, OAuth and
-recovery remain unverified; cross compilation is not runtime acceptance.
+Default install registers and starts the V3 task; -Offline installs files
+only, and -Operation register can subsequently register the on-demand task.
+-Enable adds a current-user logon trigger, not boot startup. Enable/disable
+stop and re-register the exact V3 task, restoring a previously running
+instance. A failure may leave the task stopped; inspect before retrying.
+No V2 task/configuration is changed. Stop default V2 and all other owners
+before starting or authorizing V3; disable default V2's login task before
+enabling V3 login. Custom V2 tasks and remote owners are operator checks.
+The wrapper validates its task action/principal/trigger and private install
+ACL. Status uses authenticated loopback, not provider readiness; normal
+start accepts auth_required, auth restart requires ok. Stop-ScheduledTask
+may terminate abruptly; owner/port release is checked, but persistence
+integrity and graceful native Windows shutdown are not yet certified.
+Uninstall removes only the validated V3 task. Config, data, binary and
+credentials are retained. No automatic upgrade, backup or data adoption.
+The existing low-level install.ps1 and register-task.ps1 remain available.
+Native scheduler/ACL/shutdown and real OAuth remain release gates.
