@@ -394,6 +394,7 @@ type UpstreamMeta struct {
 type UpstreamListeners struct {
 	OnQuote       func(NormalizedPushQuote)
 	OnCandlestick func(NormalizedPushCandlestick)
+	OnCandlePricePreview func(CandlePricePreview)
 	OnDepth       func(NormalizedDepth)
 	OnTrades      func(symbol string, trades []NormalizedTrade)
 	OnBrokers     func(NormalizedBrokers)

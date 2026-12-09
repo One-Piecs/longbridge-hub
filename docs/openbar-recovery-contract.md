@@ -31,3 +31,15 @@ rows are available; otherwise normal upstream history retrieval applies.
 Daily and higher periods, non-US markets, and adjusted-price bases are not
 changed. This does not imply overnight trade entitlement or a complete tape;
 `LB_HUB_OVERNIGHT_MODE=synthesize` remains a separate explicit opt-in.
+
+## Quote-driven candle price preview
+
+Unified-session reliable connections advertise `candle_price_preview`.
+For USMain intraday series a `candle_price_preview` frame carries a
+calendar-validated session, barTime, eventTime, price and hasTradeActivity.
+Both times are Unix seconds. It is a disposable display hint, not an OHLCV
+revision, and does not mutate the Hub candle cache or assert finality. RTH
+clients receive only Intraday previews. Clients must reject old observations,
+keep previews out of alerts/strategies/history, and reconcile from the normal
+candle stream or fresh K-line endpoint. Maintenance, unknown coverage, stale
+quotes and inherited packet prices cannot produce previews.

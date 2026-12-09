@@ -270,6 +270,7 @@ func NewSubscriptionHub(opts SubscriptionHubOptions) *SubscriptionHub {
 	h.upstream.SetListeners(UpstreamListeners{
 		OnQuote:         h.handleQuotePush,
 		OnCandlestick:   h.handleCandlestickPush,
+		OnCandlePricePreview: h.handleCandlePricePreview,
 		OnDepth:         h.handleDepthPush,
 		OnTrades:        h.handleTradesPush,
 		OnBrokers:       h.handleBrokersPush,

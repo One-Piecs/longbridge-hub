@@ -266,7 +266,7 @@ func stampReliableEnvelope(frame map[string]json.RawMessage, connectionID, strea
 
 // SendCapabilities emits the mandatory first frame. It goes through SendClass,
 // so it is the frame that receives sequence 1.
-func (r *reliableOutboundSocket) SendCapabilities(clientID int64, maxSubscriptions int, recoveryState string, upstreamEpoch int64) error {
+func (r *reliableOutboundSocket) SendCapabilities(clientID int64, maxSubscriptions int, recoveryState string, upstreamEpoch int64, additionalFeatures ...string) error {
 	if recoveryState == "" {
 		recoveryState = "UNKNOWN"
 	}
@@ -279,7 +279,7 @@ func (r *reliableOutboundSocket) SendCapabilities(clientID int64, maxSubscriptio
 		"clientId":         clientID,
 		"maxSubscriptions": maxSubscriptions,
 		"sequenceScope":    reliableSequenceScope,
-		"features":         append([]string(nil), reliableFeatures...),
+		"features":         append(append([]string(nil), reliableFeatures...), additionalFeatures...),
 	}
 	raw, err := json.Marshal(frame)
 	if err != nil {

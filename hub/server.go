@@ -638,7 +638,11 @@ func (s *HubServer) handleStreamUpgrade(w http.ResponseWriter, r *http.Request) 
 	if reliableSocket != nil {
 		// Capabilities is the mandatory first frame, so it is sent before any
 		// subscription traffic can enqueue behind it and it receives sequence 1.
-		if err := reliableSocket.SendCapabilities(session.ID, s.gateway.Subscriptions.MaxSubscriptions(), recoveryState, upstreamEpoch); err != nil {
+		var features []string
+		if s.gateway.Subscriptions.unifiedUSSessions {
+			features = append(features, "candle_price_preview")
+		}
+		if err := reliableSocket.SendCapabilities(session.ID, s.gateway.Subscriptions.MaxSubscriptions(), recoveryState, upstreamEpoch, features...); err != nil {
 			_ = wsConn.Close(1011, "capabilities unavailable")
 			s.gateway.Subscriptions.RemoveClient(session)
 			return

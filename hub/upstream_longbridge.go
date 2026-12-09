@@ -2258,6 +2258,14 @@ func (u *LongbridgeUpstream) handlePushPacket(item incomingPush) {
 		pq := u.mergeAndNormalizePushQuote(symbol, market, &pb)
 
 		u.pushCandleQuote(symbol, market, pq, listeners)
+		// Only an actual price in the current packet may drive a preview.
+		// mergeAndNormalizePushQuote can carry a previous packet's LastDone.
+		if u.config.UnifiedUSSessions && listeners.OnCandlePricePreview != nil &&
+			!isEmptyOrZeroDecimalStr(pb.GetLastDone()) {
+			for _, preview := range u.candleAgg.quotePricePreviews(pq, time.Now()) {
+				listeners.OnCandlePricePreview(preview)
+			}
+		}
 
 		if listeners.OnQuote != nil && u.isDirectSubscribed(symbol, ChannelQuote) {
 			listeners.OnQuote(pq)
