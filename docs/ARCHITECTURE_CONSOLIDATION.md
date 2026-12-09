@@ -287,3 +287,11 @@ routes for auth_required and labels callback routes explicitly. Shared
 schema version and range limits prevent divergence. Nonpersistent HTTP's
 legacy provider_kline is intentionally not a Native capability. No release,
 coverage, entitlement or automatic-fallback claim is made.
+
+P4.8 quote subscription parity fixture: one synthetic provider, one Native
+consumer and one actual HTTP SSE handler share a symbol and receive the same
+published event. Both compete for the same stream budget; disconnecting one
+consumer does not unsubscribe the remaining consumer. Final cancellation
+releases the single upstream subscription. HTTP server exists only in tests.
+P4 completion requires passing development and installer CI at the final
+revision. P5 build integration and live-account release remain separate.
