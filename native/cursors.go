@@ -2,7 +2,7 @@ package native
 
 import (
  "context"
- "time"
+ "github.com/One-Piecs/longbridge-hub/v3/internal/marketcontract"
 
  "github.com/One-Piecs/longbridge-hub/v3/storage"
 )
@@ -19,8 +19,7 @@ func(e *Engine) HistorySnapshot(ctx context.Context,q HistoryQuery,limit int,pin
  s,finish,err:=e.borrow(ctx,false);if err!=nil{return SnapshotPage{},err};defer finish()
  if s.HistoryService==nil{return SnapshotPage{},ErrUnsupported}
  if limit<1||limit>1000{return SnapshotPage{},ErrInvalid}
- span:=31*24*time.Hour
- if q.Session=="regular"&&(q.Period=="1d"||q.Period=="1w"||q.Period=="1M"){span=730*24*time.Hour}
+ span:=marketcontract.SnapshotSpan(q.Period,q.Session,"none")
  d,i,err:=e.datasetWithSpan(q,span);if err!=nil{return SnapshotPage{},err}
  return s.HistoryService.ReadSnapshot(ctx,d,i,limit,pin)
 }

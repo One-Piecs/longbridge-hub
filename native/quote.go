@@ -40,3 +40,19 @@ func(e *Engine) RefreshPermissions(ctx context.Context)(PermissionSnapshot,error
  s,finish,err:=e.borrow(ctx,false);if err!=nil{return PermissionSnapshot{},err};defer finish()
  return s.Entitlement.Refresh(ctx,time.Now())
 }
+
+type PermissionProbe = hub.PermissionProbe
+
+// ProbePermission performs one explicitly requested quote probe under the
+// ordinary shared pull budget. Observed quote access is not realtime proof.
+func(e *Engine) ProbePermission(ctx context.Context,symbol string)(PermissionProbe,error){
+ s,finish,err:=e.borrow(ctx,false);if err!=nil{return PermissionProbe{},err};defer finish()
+ return s.Quotes.Probe(ctx,symbol)
+}
+
+// QuoteBudget returns a detached snapshot of local admission counters,
+// not provider entitlements. Keys match the existing HTTP budget contract.
+func(e *Engine) QuoteBudget(ctx context.Context)(map[string]any,error){
+ s,finish,err:=e.borrow(ctx,false);if err!=nil{return nil,err};defer finish()
+ return s.Quotes.Budget(),nil
+}

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/One-Piecs/longbridge-hub/v3/historysync"
+ "github.com/One-Piecs/longbridge-hub/v3/internal/marketcontract"
 	"github.com/One-Piecs/longbridge-hub/v3/hub"
 	"github.com/One-Piecs/longbridge-hub/v3/storage"
 )
@@ -45,25 +46,20 @@ type request struct {
 	Priority      string `json:"priority,omitempty"`
 }
 
-const maxSpan = int64(31 * 24 * time.Hour / time.Millisecond)
+const maxSpan = marketcontract.MaxSpanMS
 
 // Daily snapshots are cache-only; no expanded provider sync or legacy reads.
-const maxDailySnapshotSpan = int64(730 * 24 * time.Hour / time.Millisecond)
+const maxDailySnapshotSpan = marketcontract.MaxDailySnapshotSpanMS
 
 func (q request) dataset(c Config) (storage.Dataset, storage.Interval, error) {
 	return q.datasetWithSpan(c, maxSpan)
 }
 
 func (q request) datasetWithSpan(c Config, span int64) (storage.Dataset, storage.Interval, error) {
-	d := storage.Dataset{Symbol: q.Symbol, Period: q.Period, Session: q.Session, Adjustment: q.Adjustment, Source: c.Source, Scope: c.Scope, Basis: c.Basis}
-	if _, err := d.Key(); err != nil {
-		return d, storage.Interval{}, err
-	}
-	d.Symbol, _ = hub.Normalize(d.Symbol)
-	if q.From < 0 || q.To <= q.From || q.To-q.From > span {
-		return d, storage.Interval{}, hub.ErrInvalid
-	}
-	return d, storage.Interval{Start: q.From, End: q.To}, nil
+	d,err:=(marketcontract.Identity{Source:c.Source,Scope:c.Scope,Basis:c.Basis}).Dataset(q.Symbol,q.Period,q.Session,q.Adjustment)
+ if err!=nil{return d,storage.Interval{},err}
+ i,err:=marketcontract.Range(q.From,q.To,span)
+ return d,i,err
 }
 
 type QuotaReader func(context.Context) (storage.BudgetView, error)

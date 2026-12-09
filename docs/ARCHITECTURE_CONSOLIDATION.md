@@ -232,3 +232,13 @@ Architecture inventory rejects direct listener/process imports in Native and
 Engine assembly; provider may use network libraries for outbound I/O. The
 installer workflow now includes native and related core path changes.
 These are offline tests; no live provider account or formal release is claimed.
+
+## P3 acceptance / P4 first extraction
+
+P3 development baseline ce5a7a4: development 48240736112 and installer
+48240736091 passed. Live account and formal native macOS release remain gated.
+P4 begins with internal/marketcontract: shared dataset/range/snapshot rules
+and cache-only sync plan. HTTP retains its existing parsing, wire and error
+mapping. Native adds sync plan, priority sync, quote budget and permission
+probe. These are the same underlying admission services, not duplicate
+upstream providers. Full HTTP/Native parity and OpenBar integration remain.

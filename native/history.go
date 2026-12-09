@@ -4,7 +4,7 @@ import (
  "context"
  "time"
 
- "github.com/One-Piecs/longbridge-hub/v3/hub"
+ "github.com/One-Piecs/longbridge-hub/v3/internal/marketcontract"
  "github.com/One-Piecs/longbridge-hub/v3/historysync"
  "github.com/One-Piecs/longbridge-hub/v3/storage"
 )
@@ -23,19 +23,16 @@ type HistoryBudget = storage.BudgetView
 // be supplied by callers, including cursor and factor readers.
 type HistoryDataset struct{Symbol,Period,Session string}
 func(e *Engine) series(q HistoryDataset)(storage.Dataset,error){
- d:=storage.Dataset{Symbol:q.Symbol,Period:q.Period,Session:q.Session,Adjustment:"none",Source:e.opts.Source,Scope:e.opts.Scope,Basis:e.opts.Basis}
- if _,err:=d.Key();err!=nil{return d,err}
- d.Symbol,_=hub.Normalize(d.Symbol)
- return d,nil
+ return (marketcontract.Identity{Source:e.opts.Source,Scope:e.opts.Scope,Basis:e.opts.Basis}).Dataset(q.Symbol,q.Period,q.Session,"none")
 }
 func(e *Engine) dataset(q HistoryQuery)(storage.Dataset,storage.Interval,error){
- return e.datasetWithSpan(q,31*24*time.Hour)
+ return e.datasetWithSpan(q,marketcontract.MaxSpanMS)
 }
-func(e *Engine) datasetWithSpan(q HistoryQuery,span time.Duration)(storage.Dataset,storage.Interval,error){
+func(e *Engine) datasetWithSpan(q HistoryQuery,span int64)(storage.Dataset,storage.Interval,error){
  d,err:=e.series(HistoryDataset{q.Symbol,q.Period,q.Session})
  if err!=nil{return d,storage.Interval{},err}
- if q.FromMS<0||q.ToMS<=q.FromMS||q.ToMS-q.FromMS>span.Milliseconds(){return d,storage.Interval{},ErrInvalid}
- return d,storage.Interval{Start:q.FromMS,End:q.ToMS},nil
+ i,err:=marketcontract.Range(q.FromMS,q.ToMS,span)
+ return d,i,err
 }
 func(e *Engine) HistoryView(ctx context.Context,q HistoryQuery,limit int)(CacheView,error){
  s,finish,err:=e.borrow(ctx,false);if err!=nil{return CacheView{},err};defer finish()
@@ -45,14 +42,36 @@ func(e *Engine) HistoryView(ctx context.Context,q HistoryQuery,limit int)(CacheV
  return s.HistoryService.View(ctx,d,i,limit)
 }
 func(e *Engine) SyncHistory(ctx context.Context,q HistoryQuery,maxAge time.Duration)(HistoryResult,error){
- s,finish,err:=e.borrow(ctx,false);if err!=nil{return HistoryResult{},err};defer finish()
- if s.HistoryService==nil{return HistoryResult{},ErrUnsupported}
- if maxAge<0||maxAge>24*time.Hour{return HistoryResult{},ErrInvalid}
- d,i,err:=e.dataset(q);if err!=nil{return HistoryResult{},err}
- return s.HistoryService.FillWithMaxAge(ctx,d,i,maxAge)
+ return e.SyncHistoryWithPriority(ctx,q,maxAge,PriorityInteractive)
 }
 func(e *Engine) HistoryBudget(ctx context.Context)(HistoryBudget,error){
  s,finish,err:=e.borrow(ctx,false);if err!=nil{return HistoryBudget{},err};defer finish()
  if s.HistoryService==nil{return HistoryBudget{},ErrUnsupported}
  return s.HistoryService.Budget(ctx)
+}
+
+type SyncPriority = historysync.Priority
+const(
+ PriorityInteractive=historysync.PriorityInteractive
+ PriorityPrefetch=historysync.PriorityPrefetch
+)
+type SyncPlan = marketcontract.SyncPlan
+
+// SyncHistoryWithPriority uses the same 30-second call deadline and
+// interactive/prefetch scheduler as the HTTP sync adapter.
+func(e *Engine) SyncHistoryWithPriority(ctx context.Context,q HistoryQuery,maxAge time.Duration,p SyncPriority)(HistoryResult,error){
+ s,finish,err:=e.borrow(ctx,false);if err!=nil{return HistoryResult{},err};defer finish()
+ if s.HistoryService==nil{return HistoryResult{},ErrUnsupported}
+ if maxAge<0||maxAge>24*time.Hour||(p!=PriorityInteractive&&p!=PriorityPrefetch){return HistoryResult{},ErrInvalid}
+ d,i,err:=e.dataset(q);if err!=nil{return HistoryResult{},err}
+ call,cancel:=context.WithTimeout(ctx,30*time.Second);defer cancel()
+ return s.HistoryService.FillWithPriority(call,d,i,maxAge,p)
+}
+
+// HistorySyncPlan is a cache-only sample, not a quota reservation.
+func(e *Engine) HistorySyncPlan(ctx context.Context,q HistoryQuery,maxAgeSeconds int64)(SyncPlan,error){
+ s,finish,err:=e.borrow(ctx,false);if err!=nil{return SyncPlan{},err};defer finish()
+ if s.HistoryService==nil{return SyncPlan{},ErrUnsupported}
+ d,i,err:=e.dataset(q);if err!=nil{return SyncPlan{},err}
+ return marketcontract.Plan(ctx,s.HistoryService,d,i,maxAgeSeconds,time.Now())
 }

@@ -4,6 +4,8 @@ import (
  "errors"
 
  "github.com/One-Piecs/longbridge-hub/v3/adjustment"
+ "github.com/One-Piecs/longbridge-hub/v3/historysync"
+ "github.com/One-Piecs/longbridge-hub/v3/internal/marketcontract"
  "github.com/One-Piecs/longbridge-hub/v3/storage"
  "github.com/One-Piecs/longbridge-hub/v3/hub"
  "github.com/One-Piecs/longbridge-hub/v3/internal/engine"
@@ -13,6 +15,11 @@ import (
 )
 
 var (
+ ErrPlanUnavailable=marketcontract.ErrPlanUnavailable
+ ErrHistoryRateLimited=historysync.ErrRateLimited
+ ErrHistorySymbolBudget=historysync.ErrSymbolBudget
+ ErrHistoryBusy=historysync.ErrBusy
+ ErrHistoryPageBudget=historysync.ErrPageBudget
  ErrCursor=storage.ErrCursor
  ErrCursorExpired=storage.ErrCursorExpired
  ErrFactorUnavailable=adjustment.ErrFactorUnavailable

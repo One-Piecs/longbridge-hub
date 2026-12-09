@@ -30,3 +30,8 @@ The development integration suite covers the occupied legacy port, host
 global preservation, real cross-process HTTP/Native owner exclusion, and
 SQLite reopening with pinned snapshots and revision cursors. The test-only
 child process is a competing HTTP owner, not a Native startup dependency.
+
+P4 adds HistorySyncPlan, SyncHistoryWithPriority, ProbePermission and
+QuoteBudget. Both adapters share market identity/range/snapshot limits and
+cache-only planning. Native history sync uses the same 30-second per-call
+deadline as HTTP. Priority is explicit; local budgets are not entitlements.

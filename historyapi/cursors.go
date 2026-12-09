@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/One-Piecs/longbridge-hub/v3/hub"
+ "github.com/One-Piecs/longbridge-hub/v3/internal/marketcontract"
 	"github.com/One-Piecs/longbridge-hub/v3/storage"
 )
 
@@ -125,9 +126,7 @@ func cursorHandler(reader Reader, c Config, snapshot bool) http.HandlerFunc {
 			}
 		}
 		span := maxSpan
-		if snapshot && (q.Get("period") == "1d" || q.Get("period") == "1w" || q.Get("period") == "1M") && q.Get("session") == "regular" && q.Get("adjustment") == "none" {
-			span = maxDailySnapshotSpan
-		}
+		if snapshot {span=marketcontract.SnapshotSpan(q.Get("period"),q.Get("session"),q.Get("adjustment"))}
 		d, i, err := (request{Symbol: q.Get("symbol"), Period: q.Get("period"), Session: q.Get("session"), Adjustment: q.Get("adjustment"), From: from, To: to}).datasetWithSpan(c, span)
 		limit := 1000
 		if err == nil && q.Has("limit") {
