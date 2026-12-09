@@ -48,6 +48,7 @@ func TestDesktopCandleStreamRejectsUnsupportedScopeBeforeProviderWork(t *testing
 	}
 	defer s.Drain()
 	q := Query{Symbol: "AAPL.US", Period: "1m", Session: "regular", Adjustment: "forward", Count: 10}
+	q.Period = "5m"
 	if err := s.DesktopCandleStream(context.Background(), q, func(DesktopCandleEvent) error {
 		t.Fatal("unsupported stream published")
 		return nil
@@ -55,6 +56,7 @@ func TestDesktopCandleStreamRejectsUnsupportedScopeBeforeProviderWork(t *testing
 		t.Fatal(err)
 	}
 	q.Adjustment = "none"
+	q.Period = "1m"
 	if err := s.DesktopCandleStream(context.Background(), q, func(DesktopCandleEvent) error { return nil }); !errors.Is(err, ErrUnsupported) {
 		t.Fatal(err)
 	}

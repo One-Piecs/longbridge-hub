@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"math"
 	"strconv"
 	"strings"
@@ -41,15 +42,15 @@ type DesktopCandleEvent struct {
 }
 
 // DesktopCandleStream joins the shared native trade stream to the ported V2
-// aggregation core. The initial supported scope is raw USMain regular 1m.
-// Adjusted history, ETH and quote-driven periods must not silently enter
-// this raw regular series. The caller reconnects after a discontinuity.
+// aggregation core. USMain regular 1m supports raw history and guarded forward display.
+// The aggregator always consumes raw history and trades; forward display
+// is admitted only after a same-day completed-bar price comparison.
 func (s *QuoteService) desktopCandleAttempt(ctx context.Context, q Query, consume func(DesktopCandleEvent) error) error {
 	q, err := Validate(q)
 	if err != nil || consume == nil {
 		return ErrInvalid
 	}
-	if q.Period != "1m" || q.Adjustment != "none" || q.Session != "regular" || !strings.HasSuffix(q.Symbol, ".US") {
+	if q.Period != "1m" || q.Session != "regular" || !strings.HasSuffix(q.Symbol, ".US") {
 		return ErrUnsupported
 	}
 	p, ok := s.hub.p.(DesktopCandleMetadataProvider)
@@ -78,13 +79,13 @@ func (s *QuoteService) desktopCandleAttempt(ctx context.Context, q Query, consum
 	if err != nil {
 		return err
 	}
-	seed, err := s.DesktopHistory(call, q, 0)
+	seed, raw, err := s.desktopCandleSeeds(call, q)
 	if err != nil {
 		return err
 	}
 	// The display consumer owns its snapshot copy, never our seed rows.
-	initial := seed
-	initial.Bars = append([]Bar(nil), seed.Bars...)
+	initial := raw
+	initial.Bars = append([]Bar(nil), raw.Bars...)
 	seedAt := time.Now()
 	if err = consume(DesktopCandleEvent{Kind: "snapshot", Series: &seed, Source: seed.Source, Quality: "provider_history"}); err != nil {
 		return err
@@ -152,6 +153,9 @@ func (s *QuoteService) desktopCandleAttempt(ctx context.Context, q Query, consum
 				return err
 			}
 			now := time.Now()
+			if q.Adjustment == "forward" && !sameCandleDay(seedAt, now) {
+				return ErrTradeInterrupted
+			}
 			if !state.seeded {
 				if !hasCurrentRegularTrade(batch) {
 					continue
@@ -160,7 +164,7 @@ func (s *QuoteService) desktopCandleAttempt(ctx context.Context, q Query, consum
 				// overlapping-tail policy. Its volume is not authoritative.
 				state.boundary = time.UnixMilli(batch.ReceivedAt).Truncate(time.Minute).UnixMilli()
 				if seedAt.UnixMilli() < state.boundary {
-					initial, err = s.DesktopHistory(life, q, 0)
+					seed, initial, err = s.desktopCandleSeeds(life, q)
 					if err != nil {
 						return err
 					}
@@ -174,8 +178,8 @@ func (s *QuoteService) desktopCandleAttempt(ctx context.Context, q Query, consum
 				}
 				// Refresh only when the original snapshot was too old.
 				if seedAt.UnixMilli() < state.boundary {
-					copySeries := initial
-					copySeries.Bars = append([]Bar(nil), initial.Bars...)
+					copySeries := seed
+					copySeries.Bars = append([]Bar(nil), seed.Bars...)
 					if err := emit([]DesktopCandleEvent{{Kind: "snapshot", Series: &copySeries, Source: initial.Source, Quality: "provider_history"}}); err != nil {
 						return err
 					}
@@ -208,9 +212,12 @@ func (s *QuoteService) desktopCandleAttempt(ctx context.Context, q Query, consum
 			}
 			repairQuery := q
 			repairQuery.Count = 32
-			rows, pullErr := s.DesktopHistory(life, repairQuery, 0)
+			rows, pullErr := s.desktopCandleRepairRows(life, repairQuery, due)
 			if err := life.Err(); err != nil {
 				return err
+			}
+			if errors.Is(pullErr, ErrCandleBasis) {
+				return pullErr
 			}
 			events, err = state.repair(due, rows, pullErr, time.Now())
 			if err != nil {
@@ -385,7 +392,7 @@ func (s *desktopCandleState) events(updates []candleagg.NormalizedPushCandlestic
 		// Even the V2 aggregator's local finality is not an authoritative
 		// provider repair. Keep Confirmed nil until the correction layer.
 		bar := Bar{OpenAt: b.Time * 1000, Open: str(b.Open), High: str(b.High), Low: str(b.Low), Close: str(b.Close), Volume: b.Volume}
-		out = append(out, DesktopCandleEvent{Kind: "bar", Bar: &bar, Source: "longbridge", Quality: "provisional", LocalClosed: u.IsConfirmed && b.Time*1000 != s.boundary, Ambiguous: b.Ambiguous || b.Time*1000 == s.boundary})
+		out = append(out, DesktopCandleEvent{Kind: "bar", Bar: &bar, Source: "longbridge", Quality: "provisional", LocalClosed: u.IsConfirmed && b.Time*1000 != s.boundary, Ambiguous: b.Ambiguous || b.Time*1000 == s.boundary || s.q.Adjustment == "forward"})
 	}
 	return out, nil
 }
