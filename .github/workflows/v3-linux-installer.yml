@@ -51,6 +51,7 @@ jobs:
             [System.Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$tokens,[ref]$errors) | Out-Null
             if ($errors.Count -gt 0) { throw ($errors | Out-String) }
           }
+          & ./deploy/v3/windows/test-managed.ps1
   restore:
     runs-on: ubuntu-latest
     timeout-minutes: 15

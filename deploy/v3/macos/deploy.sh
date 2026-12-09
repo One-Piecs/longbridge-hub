@@ -17,8 +17,8 @@ case "${1:-}" in
     elif [[ $# == 4 && $1 == --binary && $3 == --sha256 ]]; then
       bash "$here/install.sh" "$@"
     else fail 'specify --from-source or --binary FILE --sha256 DIGEST'; fi
-    if [[ "$mode" == enable ]]; then python3 "$here/manage-service.py" enable; fi
-    if [[ "$mode" != offline ]]; then python3 "$here/manage-service.py" start; fi;;
+    if [[ "$mode" != offline ]]; then python3 "$here/manage-service.py" start; fi
+    if [[ "$mode" == enable ]]; then python3 "$here/manage-service.py" enable; fi;;
   --start|--stop|--restart|--auth|--status|--enable|--disable|--uninstall)
     [[ $# == 1 ]] || fail 'unexpected arguments'
     exec python3 "$here/manage-service.py" "${1#--}";;

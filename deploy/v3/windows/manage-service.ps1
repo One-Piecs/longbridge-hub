@@ -119,11 +119,7 @@ function Register-V3([bool]$Login,[bool]$Replace) {
     Assert-Task (Get-V3Task)
 }
 
-$mutex=New-Object Threading.Mutex($false,('Local\OnePiecsLongbridgeHubV3-'+$sid))
-$held=$false
-try {
-    try {$held=$mutex.WaitOne(0)} catch [Threading.AbandonedMutexException] {$held=$true}
-    if (-not $held) { throw 'Another V3 service operation is active' }
+function Invoke-V3Operation([string]$Operation) {
     if ($Operation -eq 'register') {
         if (Get-V3Task) { throw 'Existing V3 task refused' }
         Assert-NoV2
@@ -149,4 +145,12 @@ try {
             'uninstall' { Stop-V3;Unregister-ScheduledTask -TaskName $taskName -TaskPath '\' -Confirm:$false; if (Get-V3Task) { throw 'Task still registered' }; Write-Host 'V3 task retired; config, data, binary and credentials retained' }
         }
     }
+}
+
+$mutex=New-Object Threading.Mutex($false,('Local\OnePiecsLongbridgeHubV3-'+$sid))
+$held=$false
+try {
+    try {$held=$mutex.WaitOne(0)} catch [Threading.AbandonedMutexException] {$held=$true}
+    if (-not $held) { throw 'Another V3 service operation is active' }
+    Invoke-V3Operation $Operation
 } finally { if ($held) { $mutex.ReleaseMutex() };$mutex.Dispose() }
