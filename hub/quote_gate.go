@@ -21,6 +21,8 @@ func DefaultQuotePolicy() QuotePolicy {
 	return QuotePolicy{MaxSymbols:32,PullsPerWindow:6,ConcurrentPulls:1,
 		StreamStartsPerWindow:8,ConcurrentStreams:8,Window:time.Minute,StreamLifetime:5*time.Minute}
 }
+// Validate checks local policy bounds without starting any provider work.
+func (p QuotePolicy) Validate() error {if !p.valid(){return ErrInvalid};return nil}
 func (p QuotePolicy) valid() bool {
 	return p.MaxSymbols>=1&&p.MaxSymbols<=500&&p.PullsPerWindow>=0&&p.PullsPerWindow<=1000&&
 		p.ConcurrentPulls>=1&&p.ConcurrentPulls<=32&&p.StreamStartsPerWindow>=0&&p.StreamStartsPerWindow<=1000&&

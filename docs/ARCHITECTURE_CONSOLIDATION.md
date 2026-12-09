@@ -194,3 +194,12 @@ OTP, startup/refresh profile, subscribe, push, server disconnect, resubscribe,
 post-reconnect quote pull and final socket closure. CI acceptance is required
 before the production Native composition root is enabled. This is offline
 protocol evidence, not a live Longbridge account validation.
+
+P3.8 preview: public native.Config and native.Engine are transport-free,
+with single-use Start/Ready/Done/Status/Wait/Close and a private factory seam.
+Borrowed calls join before the shared Engine releases resources. Public
+quote/stream/permission and raw history methods delegate to shared services;
+raw history pins the owner identity and requires explicit retention rights.
+Only auth-required offline startup is enabled while authorized SDK acceptance
+is pending; nonempty ClientID fails closed. The preview does not expose raw
+SDK/storage handles, factor writes, cursor/audit or legacy count history.

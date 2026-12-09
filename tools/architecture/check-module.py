@@ -53,6 +53,8 @@ def check_layers(packages):
                 raise SystemExit("unexpected provider dependency: " + p + " -> " + d)
             if under(p, "internal/engine") and d not in ("adjustment","historysync","persist","storage","hub","owner","internal/entitlement"):
                 raise SystemExit("unexpected engine dependency: " + p + " -> " + d)
+            if under(p, "native") and d not in ("internal/engine","internal/config","internal/entitlement","hub","owner","historysync","storage","adjustment","internal/provider/longbridge"):
+                raise SystemExit("unexpected native dependency: " + p + " -> " + d)
             if under(p, "internal/transport/httpapi") and d not in ("internal/entitlement","internal/engine","historyapi"):
                 raise SystemExit("unexpected transport dependency: " + p + " -> " + d)
             if under(p, "internal/diagnostics") and d != "internal/entitlement":
@@ -73,7 +75,7 @@ def main():
     if mod["Module"]["Path"] != MODULE or mod.get("Replace"):
         raise SystemExit("unexpected module or tracked replacements")
     packages = inventory(ROOT, ["."])
-    required = ("hub", "live", "live/runtime", "persist", "historyapi", "realtime", "adjustment")
+    required = ("hub", "native", "live", "live/runtime", "persist", "historyapi", "realtime", "adjustment")
     for p in required:
         if MODULE+"/"+p not in packages:
             raise SystemExit("missing production package: " + p)

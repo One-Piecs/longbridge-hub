@@ -124,7 +124,7 @@ def main():
                 "github.com/longbridge/openapi-protocol/go/client", "-run", "^TestHub(WSProxyIsolation|ReconnectLifecycle|ReconnectRetryCancellation|WSSocketDrain|WSImmediateResponse)$")
             run("go", "test", "-modfile=" + str(mod), "-mod=readonly", "-race", "-count=1",
                 "github.com/longbridge/openapi-go/http", "-run", "^TestHubHTTPInstanceIsolation$")
-            run("go", "test", "-modfile=" + str(mod), "-mod=readonly", "-race", "-count=1", "-tags=hub_native_sdk", "./live/runtime", "./internal/...")
+            run("go", "test", "-modfile=" + str(mod), "-mod=readonly", "-race", "-count=1", "-tags=hub_native_sdk", "./live/runtime", "./internal/...", "./native")
         elif args.command == "build":
             build(mod, args.target, args.output, digest, "auto")
         else:
