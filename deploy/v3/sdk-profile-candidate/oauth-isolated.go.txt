@@ -1,0 +1,57 @@
+package oauth
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+
+	"golang.org/x/oauth2"
+)
+
+var hubClientID = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+// NewHubCachedOAuth is production-only and load-only. It never runs Build,
+// refreshes during construction, opens a browser or changes global state.
+// The caller must own the account/cache for the lifetime of the object.
+func NewHubCachedOAuth(id,home string,client *http.Client)(*OAuth,error){
+	return newHubCachedOAuth(id,home,oauthBaseURL,client)
+}
+
+func newHubCachedOAuth(id,home,base string,client *http.Client)(*OAuth,error){
+	if !hubClientID.MatchString(id)||!filepath.IsAbs(home)||client==nil||client.Transport==nil||client.Timeout<=0{
+		return nil,errors.New("isolated OAuth requires explicit private cache and bounded HTTP client")
+	}
+	path:=home
+	for _,part:=range []string{".longbridge","openapi","tokens"}{
+		path=filepath.Join(path,part)
+		st,e:=os.Lstat(path)
+		if e!=nil||!st.IsDir()||st.Mode()&os.ModeSymlink!=0{return nil,ErrNoToken}
+	}
+	path=filepath.Join(path,id)
+	st,e:=os.Lstat(path)
+	if e!=nil||!st.Mode().IsRegular()||st.Size()<1||st.Size()>32768||(runtime.GOOS!="windows"&&st.Mode().Perm()&0077!=0){return nil,ErrNoToken}
+	f,e:=os.Open(path);if e!=nil{return nil,ErrNoToken};defer f.Close()
+	opened,e:=f.Stat();if e!=nil||!os.SameFile(st,opened){return nil,ErrNoToken}
+	raw,e:=io.ReadAll(io.LimitReader(f,32769));if e!=nil||len(raw)>32768{return nil,ErrNoToken}
+	var tok oauthToken
+	if json.Unmarshal(raw,&tok)!=nil||strings.TrimSpace(tok.AccessToken)==""||tok.isExpired(){return nil,ErrNoToken}
+	// Retain the actual client and path for all subsequent token requests.
+	// The caller owns transport lifetime; clone client policy to avoid
+	// accidental reassignment after construction.
+	copyClient:=*client
+	return &OAuth{clientID:id,baseURL:base,hubTokenPath:path,hubHTTPClient:&copyClient,token:&tok},nil
+}
+
+func(o *OAuth) hubTokenHTTPContext(ctx context.Context)context.Context{
+	if o.hubHTTPClient!=nil{
+		return context.WithValue(ctx,oauth2.HTTPClient,o.hubHTTPClient)
+	}
+	return withTokenHTTPClient(ctx)
+}

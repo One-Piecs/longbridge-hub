@@ -37,3 +37,11 @@ or signature. Real provider, native scheduler, and mandatory native macOS
 release gates remain. Re-evaluate or remove the extension if the official
 SDK exposes equivalent methods. Do not change the SDK checksum or patch
 anchors independently of an audited SDK update.
+
+Native isolation patch also removes SDK import-time dotenv autoload and adds
+production-only load-only OAuth with an explicit bounded instance HTTP client
+and pinned cache path. Refresh uses that client even when the host sets
+http.DefaultClient or oauth2.HTTPClient in a request context. Legacy CLI OAuth
+behavior is unchanged except implicit .env autoload is removed in verified
+builds (use managed hub.env or explicit exported variables). Native factory
+is not enabled until WS/reconnect isolation is verified.

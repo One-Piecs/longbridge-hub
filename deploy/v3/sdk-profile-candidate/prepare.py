@@ -29,3 +29,30 @@ for name in ("extension.go","extension_test.go"):
     p=dst/"quote"/("hub_profile_"+name)
     if p.exists():raise SystemExit("SDK extension path conflict")
     p.write_text((here/(name+".txt")).read_text())
+
+
+# Native embedding must not import a package that mutates the host's
+# environment during init. Managed CLI config and explicit env still work.
+def patch_file(name, changes):
+    path=dst/name
+    source=path.read_text()
+    for a,b in changes:
+        if source.count(a)!=1:raise SystemExit("Pinned SDK isolation anchor mismatch: "+name)
+        source=source.replace(a,b,1)
+    path.write_text(source)
+
+patch_file("config/config.go", [
+    ('\t_ "github.com/joho/godotenv/autoload"\n',''),
+])
+patch_file("oauth/oauth.go", [
+    ("\topenURL      func(string)\n","\topenURL      func(string)\n\thubHTTPClient *http.Client\n\thubTokenPath string\n"),
+    ("func (o *OAuth) Build(ctx context.Context) error {\n","func (o *OAuth) Build(ctx context.Context) error {\n\tif o.hubHTTPClient != nil { return errors.New(\"isolated OAuth is load-only; authorize separately\") }\n"),
+    ("func (o *OAuth) tokenPath() (string, error) {\n","func (o *OAuth) tokenPath() (string, error) {\n\tif o.hubTokenPath != \"\" { return o.hubTokenPath, nil }\n"),
+    ("client := withTokenHTTPClient(ctx).Value(oauth2.HTTPClient).(*http.Client)","client := o.hubTokenHTTPContext(ctx).Value(oauth2.HTTPClient).(*http.Client)"),
+    ("cfg.TokenSource(withTokenHTTPClient(ctx),","cfg.TokenSource(o.hubTokenHTTPContext(ctx),"),
+    ("cfg.Exchange(withTokenHTTPClient(ctx),","cfg.Exchange(o.hubTokenHTTPContext(ctx),"),
+])
+for name in ("oauth-isolated.go","oauth-isolated_test.go"):
+    target=dst/"oauth"/("hub_"+name.replace("oauth-",""))
+    if target.exists():raise SystemExit("SDK extension path conflict")
+    target.write_text((here/(name+".txt")).read_text())

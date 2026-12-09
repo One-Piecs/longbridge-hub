@@ -1,0 +1,54 @@
+package oauth
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"golang.org/x/oauth2"
+)
+
+type hubDenyTransport struct{calls atomic.Int32}
+func(d *hubDenyTransport) RoundTrip(*http.Request)(*http.Response,error){d.calls.Add(1);return nil,io.ErrUnexpectedEOF}
+
+func TestHubCachedOAuthIsolation(t *testing.T){
+	home:=t.TempDir()
+	dir:=filepath.Join(home,".longbridge","openapi","tokens")
+	if e:=os.MkdirAll(dir,0700);e!=nil{t.Fatal(e)}
+	path:=filepath.Join(dir,"fixture")
+	raw,_:=json.Marshal(oauthToken{AccessToken:"fixture-access",RefreshToken:"fixture-refresh",ExpiresAt:time.Now().Add(time.Minute).Unix()})
+	if e:=os.WriteFile(path,raw,0600);e!=nil{t.Fatal(e)}
+	var calls atomic.Int32
+	server:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+		calls.Add(1)
+		if r.URL.Path!="/oauth2/token"||r.Method!="POST"{t.Error("unexpected token route")}
+		if e:=r.ParseForm();e!=nil||r.Form.Get("refresh_token")!="fixture-refresh"{t.Error("wrong refresh request")}
+		w.Header().Set("Content-Type","application/json")
+		io.WriteString(w,"{\"access_token\":\"new-fixture\",\"refresh_token\":\"rotated-fixture\",\"expires_in\":7200,\"token_type\":\"Bearer\"}")
+	}))
+	defer server.Close()
+	client:=server.Client();client.Timeout=2*time.Second
+	deny:=&hubDenyTransport{}
+	host:=&http.Client{Transport:deny,Timeout:time.Second}
+	old:=http.DefaultClient;http.DefaultClient=host;defer func(){http.DefaultClient=old}()
+	t.Setenv("LONGBRIDGE_ENV","staging")
+	o,e:=newHubCachedOAuth("fixture",home,server.URL,client)
+	if e!=nil||calls.Load()!=0{t.Fatal("load was not offline",e)}
+	// Explicit caller override must not defeat the instance client.
+	ctx:=context.WithValue(context.Background(),oauth2.HTTPClient,host)
+	if e=o.Build(ctx);e==nil{t.Fatal("interactive Build admitted")}
+	token,e:=o.AccessToken(ctx)
+	if e!=nil||token!="new-fixture"||calls.Load()!=1||deny.calls.Load()!=0||http.DefaultClient!=host{t.Fatal("refresh isolation failed",e)}
+	b,e:=os.ReadFile(path);var cached oauthToken
+	if e!=nil||json.Unmarshal(b,&cached)!=nil||cached.RefreshToken!="rotated-fixture"{t.Fatal("cache path not retained")}
+	if _,e=newHubCachedOAuth("missing",home,server.URL,client);e==nil||calls.Load()!=1{t.Fatal("missing cache triggered I/O")}
+	if _,e=NewHubCachedOAuth("../fixture",home,client);e==nil{t.Fatal("unsafe client ID")}
+	prod,e:=NewHubCachedOAuth("fixture",home,client);if e!=nil||prod.baseURL!=oauthBaseURL{t.Fatal("inherited staging endpoint",e)}
+}

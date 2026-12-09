@@ -49,7 +49,8 @@ def prepare(work):
         "-replace=github.com/One-Piecs/longbridge-hub/v3=" + ROOT.as_posix(),
         "-replace=github.com/One-Piecs/longbridge-hub/v3/persist=" + (ROOT / "persist").as_posix())
     run("gofmt", "-w", sdk / "quote/core.go", sdk / "quote/hub_profile_extension.go",
-        sdk / "quote/hub_profile_extension_test.go")
+        sdk / "quote/hub_profile_extension_test.go", sdk / "oauth/oauth.go",
+        sdk / "oauth/hub_isolated.go", sdk / "oauth/hub_isolated_test.go", sdk / "config/config.go")
     return mod
 
 
@@ -109,6 +110,8 @@ def main():
         if args.command == "test":
             run("go", "test", "-modfile=" + str(mod), "-mod=readonly", "-race", "-count=1",
                 "github.com/longbridge/openapi-go/quote", "-run", "^TestHubRawProfileCandidate$")
+            run("go", "test", "-modfile=" + str(mod), "-mod=readonly", "-race", "-count=1",
+                "github.com/longbridge/openapi-go/oauth", "-run", "^TestHubCachedOAuthIsolation$")
             run("go", "test", "-modfile=" + str(mod), "-mod=readonly", "-race", "-count=1", "./runtime")
         elif args.command == "build":
             build(mod, args.target, args.output, digest, "auto")
