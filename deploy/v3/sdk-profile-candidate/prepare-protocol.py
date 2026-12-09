@@ -82,7 +82,7 @@ patch("client/client.go", [
     ("\t\tc.conn.OnPacket(c.onPacket)\n\t\tc.conn.OnClose(c.onConnClose)","\t\tif c.hubLife != nil { c.conn.OnClose(c.onConnClose); c.conn.OnPacket(c.onPacket) } else { c.conn.OnPacket(c.onPacket); c.conn.OnClose(c.onConnClose) }"),
     ("func (c *client) Do(ctx context.Context, req *Request, opts ...RequestOption) (res *protocol.Packet, err error) {\n","func (c *client) Do(ctx context.Context, req *Request, opts ...RequestOption) (res *protocol.Packet, err error) {\n\tif c.hubLife != nil {return c.hubDo(ctx,req,opts...)}\n"),
     ("func (c *client) Subscribe(cmd uint32, sub func(*protocol.Packet)) {\n","func (c *client) Subscribe(cmd uint32, sub func(*protocol.Packet)) {\n\tif c.hubLife != nil {c.hubCallbacks.Lock();defer c.hubCallbacks.Unlock()}\n"),
-    ("\tsubs, ok := c.subs[packet.CMD()]\n","\tif c.hubLife != nil {c.hubCallbacks.RLock()}\n\tsubs, ok := c.subs[packet.CMD()]\n\tif c.hubLife != nil {subs=append([]func(*protocol.Packet)(nil),subs...);c.hubCallbacks.RUnlock()}\n"),
+    ("\tsubs, ok := c.subs[packet.CMD()]\n","\tif c.hubLife != nil {c.hubCallbacks.RLock()}\n\tsubs, ok := c.subs[packet.CMD()]\n\tif c.hubLife != nil {subs=append([]func(*protocol.Packet){},subs...);c.hubCallbacks.RUnlock()}\n"),
     ("\tc.afterReconnected = fn\n","\tif c.hubLife != nil {c.hubCallbacks.Lock();defer c.hubCallbacks.Unlock()}\n\tc.afterReconnected = fn\n"),
     ("\tc.onPing = fn\n","\tif c.hubLife != nil {c.hubCallbacks.Lock();defer c.hubCallbacks.Unlock()}\n\tc.onPing = fn\n"),
     ("\tc.onPong = fn\n","\tif c.hubLife != nil {c.hubCallbacks.Lock();defer c.hubCallbacks.Unlock()}\n\tc.onPong = fn\n"),
