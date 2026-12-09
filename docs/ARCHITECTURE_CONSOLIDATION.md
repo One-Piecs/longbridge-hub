@@ -178,3 +178,12 @@ resubscription to the owner context. Close cancels first, marks closed, then
 joins without holding wsMu. The builder runs an offline blocked-OTP fixture.
 The provider factory and authenticated reconnect/resubscription acceptance
 remain gated; no public Native owner is enabled.
+
+P3 isolated provider factory candidate: internal/provider/longbridge exposes
+OpenIsolated with explicit home/client ID/proxy, an instance HTTP client and
+compile-time binding to the isolated quote constructor. The verified builder
+selects hub_native_sdk; stock builds fail closed without fallback. The
+factory does not acquire ownership itself and is not yet used by production
+composition roots. Missing-cache and host-global isolation tests run in both
+stock and verified builds. Authenticated reconnect/resubscribe and public
+Native API acceptance remain outstanding.

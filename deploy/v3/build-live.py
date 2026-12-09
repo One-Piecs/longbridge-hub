@@ -76,7 +76,7 @@ def build(mod, target, out, digest, vcs):
     with tempfile.TemporaryDirectory(prefix=".v3-build-", dir=out.parent) as temp:
         binary = Path(temp) / ("hub.exe" if goos == "windows" else "hub")
         run("go", "build", "-modfile=" + str(mod), "-buildvcs=" + vcs, "-mod=readonly",
-            "-trimpath", "-ldflags=-X github.com/One-Piecs/longbridge-hub/v3/live/runtime.profilePatchSHA256=" + digest, "-o", binary, "./live", env=env)
+            "-tags=hub_native_sdk", "-trimpath", "-ldflags=-X github.com/One-Piecs/longbridge-hub/v3/live/runtime.profilePatchSHA256=" + digest, "-o", binary, "./live", env=env)
         if os.path.lexists(out):
             raise ValueError("output appeared during build")
         os.link(binary, out)
@@ -124,7 +124,7 @@ def main():
                 "github.com/longbridge/openapi-protocol/go/client", "-run", "^TestHub(WSProxyIsolation|ReconnectLifecycle|ReconnectRetryCancellation|WSSocketDrain|WSImmediateResponse)$")
             run("go", "test", "-modfile=" + str(mod), "-mod=readonly", "-race", "-count=1",
                 "github.com/longbridge/openapi-go/http", "-run", "^TestHubHTTPInstanceIsolation$")
-            run("go", "test", "-modfile=" + str(mod), "-mod=readonly", "-race", "-count=1", "./live/runtime", "./internal/...")
+            run("go", "test", "-modfile=" + str(mod), "-mod=readonly", "-race", "-count=1", "-tags=hub_native_sdk", "./live/runtime", "./internal/...")
         elif args.command == "build":
             build(mod, args.target, args.output, digest, "auto")
         else:

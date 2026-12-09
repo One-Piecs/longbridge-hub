@@ -83,3 +83,9 @@ quiet instance logger, fixed WS transport and owner context. Startup dial,
 OTP, profile query and resubscription use that context; Close releases wsMu
 before joining protocol workers. Offline fixtures exercise cancelled OTP and
 preflight. The Hub public Native entry is still not enabled.
+
+The verified builder selects hub_native_sdk for Hub builds and internal
+integration tests. The corresponding provider factory binds directly to
+NewHubCachedQuote; a stock developer build refuses isolated startup, and
+selecting the tag against a stock SDK fails at compile time. No existing
+composition root selects the new factory yet.
