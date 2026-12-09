@@ -17,7 +17,7 @@ func TestTradeProbeRequiresExplicitBoundedAuthorization(t *testing.T){
 	now:=time.UnixMilli(1800000001000)
 	x:=&quote.Trade{Price:"100",Volume:3,Timestamp:1800000000,TradeSession:quote.TradeSessionNormal}
 	push:=&quote.PushTrade{Symbol:"AAPL.US",Sequence:1,Trade:[]*quote.Trade{x,x}}
-	p.attempt();p.observe(push,now);p.ack()
+	p.attempt();p.observe(push,now);p.ackAtTime(now)
 	p.observe(push,now)
 	p.observe(push,now)
 	push.Sequence=4;p.observe(push,now)
@@ -36,4 +36,31 @@ func TestTradeProbeStopsAtBatchLimit(t *testing.T){
 	p.observe(nil,time.Now())
 	select{case <-p.done:default:t.Fatal("not stopped")}
 	if p.report.Batches!=1||p.report.StopReason!="batch_limit"{t.Fatal(p.report)}
+}
+
+func TestTradeProbeReconnectObservationDoesNotCertifyGeneration(t *testing.T){
+	c,e:=parseTradeProbe([]string{"-allow-provider","-symbol","AAPL.US","-observe-reconnect","-max-batches","8"})
+	if e!=nil||!c.observeReconnect{t.Fatal(c,e)}
+	p:=newTradeProbe(c)
+	at:=time.UnixMilli(1800000000000)
+	p.origin=at
+	p.ackAtTime(at.Add(time.Second))
+	push:=&quote.PushTrade{Symbol:"AAPL.US",Sequence:1,Trade:[]*quote.Trade{{Price:"100",Volume:3,Timestamp:at.Unix(),TradeSession:quote.TradeSessionNormal}}}
+	p.observe(push,at.Add(time.Millisecond))
+	p.observe(push,at.Add(2*time.Second))
+	p.reconnectAt(true,at.Add(3*time.Second))
+	p.observe(push,at.Add(2500*time.Millisecond))
+	p.observe(push,at.Add(4*time.Second))
+	if p.stopped||p.report.DelayedPreACK!=1||p.report.BeforeACK!=1||p.report.AfterReconnectHook!=1||p.report.CallbackBeforeHookAfterLock!=1||p.report.ReconnectHooks!=1||p.report.ConnectionGenerationVerified||p.report.IdentityCertified||p.report.RegularSaleTypes["empty"]!=3{t.Fatal(p.report)}
+	p.reconnectAt(true,at.Add(5*time.Second))
+	p.observe(push,at.Add(6*time.Second))
+	if !p.stopped||p.report.StopReason!="sdk_reconnect_terminal"||p.report.AfterStopCallbacks!=1||p.report.Batches!=4{t.Fatal(p.report)}
+}
+func TestTradeProbeReconnectObservationStopsOnFailureOrWindow(t *testing.T){
+	for _,ok:=range []bool{false,true}{
+		p:=newTradeProbe(tradeProbeConfig{symbol:"AAPL.US",maxBatches:8,observeReconnect:true})
+		at:=time.Now();p.ackAtTime(at);p.reconnectAt(ok,at)
+		if ok{p.observe(nil,at.Add(10*time.Second));if p.report.StopReason!="post_hook_window"{t.Fatal(p.report)}}else if p.report.StopReason!="sdk_reconnect_terminal"{t.Fatal(p.report)}
+		if !p.stopped{t.Fatal("not stopped")}
+	}
 }
