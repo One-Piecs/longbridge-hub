@@ -128,18 +128,3 @@ func runManaged(path string, diagnostic bool, out io.Writer) error {
 	return runRuntime(ctx,func(k string)string{return values[k]},cliQuoteFactory,nil)
 }
 
-func applyManagedValues(values map[string]string)error{
-	var err error
-	// Managed keys absent from the file cannot be inherited accidentally.
-	for _, k := range managedKeys {
-		if v, ok := values[k]; ok {
-			err = os.Setenv(k, v)
-		} else {
-			err = os.Unsetenv(k)
-		}
-		if err != nil {
-			return fmt.Errorf("cannot apply managed configuration")
-		}
-	}
-	return nil
-}

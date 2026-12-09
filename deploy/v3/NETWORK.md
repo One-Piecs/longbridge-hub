@@ -115,3 +115,17 @@ No OAuth registration or config modification. Stop and disable all
 competing standalone/V2 owners before explicitly selecting this mode.
 This does not prove cross-host or arbitrary V2 owner exclusion. Parent
 must supervise startup and bound shutdown. Native validation remains due.
+
+### Native embedded runtime library (development)
+
+The CLI and host applications now share the Go package
+`github.com/One-Piecs/longbridge-hub/v3/live/runtime`. New/LoadConfig are
+provider-offline; Start reserves the same data owner lock and fixed loopback
+port before invoking a caller-supplied QuoteFactory. Ready means handlers
+assembled, not market data ready. Close(ctx) waits for actual resource
+release; a timeout does not authorize another owner. No process-global
+configuration mutation is performed by the embedded assembly path. LAN
+is refused in embedded mode. The existing SDK still requires a truly
+instance-isolated factory (HTTP, WS, OAuth, logger, cancellation); an
+explicitly authorized client ID without such a factory is rejected.
+The previous child protocol remains a frozen compatibility experiment.

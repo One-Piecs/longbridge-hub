@@ -94,14 +94,17 @@ func(r *Runtime) Start(ctx context.Context)error{
 	r.mu.Unlock()
 	go func(){
 		e:=runRuntime(life,func(k string)string{return r.values[k]},r.factory,func(state string){
-			r.mu.Lock();r.state=state;close(r.ready);r.mu.Unlock()
+			r.mu.Lock();if r.state!="closing"{r.state=state;close(r.ready)};r.mu.Unlock()
 		})
 		cancel()
 		r.mu.Lock();r.err=e;r.state="closed";close(r.done);r.mu.Unlock()
 	}()
 	select{
 	case <-r.ready:
-		select{case <-r.done:return r.result();default:return nil}
+		if ctx.Err()!=nil{return ctx.Err()}
+		select{case <-r.done:
+			if e:=r.result();e!=nil{return e};return fmt.Errorf("runtime closed during startup")
+		default:return nil}
 	case <-r.done:
 		e:=r.result();if e==nil{return fmt.Errorf("runtime closed before ready")};return e
 	case <-ctx.Done():return ctx.Err()
@@ -128,6 +131,7 @@ func(r *Runtime) Close(ctx context.Context)error{
 		if r.state=="new"{r.state="closed";close(r.done)}
 		r.mu.Unlock();return nil
 	}
+	if r.state!="closed"{r.state="closing"}
 	r.cancel();r.mu.Unlock()
 	select{case <-r.done:return r.result();case <-ctx.Done():return ctx.Err()}
 }

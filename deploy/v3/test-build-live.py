@@ -25,7 +25,7 @@ class BuildTests(unittest.TestCase):
             def fake(*args, **kwargs):
                 self.assertEqual(args[0:2], ("go", "build"))
                 self.assertIn("-modfile=verified.mod", args)
-                self.assertIn("-ldflags=-X main.profilePatchSHA256=" + "a"*64, args)
+                self.assertIn("-ldflags=-X github.com/One-Piecs/longbridge-hub/v3/live/runtime.profilePatchSHA256=" + "a"*64, args)
                 self.assertEqual(kwargs["env"]["GOOS"], "linux")
                 self.assertEqual(kwargs["env"]["CGO_ENABLED"], "0")
                 Path(args[args.index("-o")+1]).write_bytes(b"fixture")

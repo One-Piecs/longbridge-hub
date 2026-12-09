@@ -55,3 +55,10 @@ Use the existing acceptance checklist for stable v3.0.0 P0 gates. A future
 alpha publication needs a separately reviewed integrated commit, explicit
 release tag/name, reviewed unsigned/signed policy, and a rollback runbook.
 Do not auto-publish from push or PR CI.
+
+Native embedding is not production-approved until the authorized SDK
+factory isolates transport and OAuth state from host globals, verifies
+cancellation/reconnect and passes real account and desktop lifecycle tests.
+The runtime package is importable now; no alternate market implementation.
+Moved live tests run as `cd live && go test ./runtime`; standalone binary
+build path and module identity remain unchanged.

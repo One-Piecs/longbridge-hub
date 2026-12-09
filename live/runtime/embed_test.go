@@ -4,6 +4,8 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"io"
+	"strings"
 	"os"
 	"path/filepath"
 	"testing"
@@ -39,6 +41,18 @@ func TestEmbeddedRuntimeLifecycle(t *testing.T){
 	defer r.Close(ctx)
 	if e=r.Start(ctx);e!=nil{t.Fatal(e)}
 	if r.Status().State!="auth_required"||calls!=1{t.Fatal(r.Status(),calls)}
+	tr:=&http.Transport{Proxy:nil};defer tr.CloseIdleConnections()
+	client:=&http.Client{Transport:tr,Timeout:time.Second}
+	req,_:=http.NewRequestWithContext(ctx,"GET",r.Status().Address+"/v3/status",nil)
+	req.Header.Set("Authorization","Bearer embedded-fixture-token")
+	resp,e:=client.Do(req);if e!=nil{t.Fatal(e)}
+	body,e:=io.ReadAll(resp.Body);resp.Body.Close()
+	if e!=nil||resp.StatusCode!=200||!strings.Contains(string(body),"auth_required"){t.Fatal(resp.StatusCode,string(body),e)}
+	req,_=http.NewRequestWithContext(ctx,"GET",r.Status().Address+"/v3/status",nil)
+	req.Header.Set("Authorization","Bearer host-token-untouched")
+	resp,e=client.Do(req);if e!=nil{t.Fatal(e)};resp.Body.Close()
+	if resp.StatusCode!=401{t.Fatal("host token admitted")}
+	tr.CloseIdleConnections()
 	if os.Getenv("LB_HUB_TOKEN")!="host-token-untouched"||os.Getenv("HTTPS_PROXY")!="http://host-proxy.invalid:8080"||http.DefaultClient!=defaultClient{t.Fatal("host globals changed")}
 	second,e:=New(Config{Values:map[string]string{"LB_HUB_DATA":t.TempDir(),"LB_HUB_TOKEN":"second-fixture-token","LB_CLIENT_ID":"fixture"},QuoteFactory:factory});if e!=nil{t.Fatal(e)}
 	if e=second.Start(ctx);e==nil||calls!=1{t.Fatal("competing owner reached SDK")}
