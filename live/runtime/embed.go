@@ -2,7 +2,7 @@ package runtime
 
 import (
 	"context"
-	"errors"
+	"github.com/One-Piecs/longbridge-hub/v3/internal/engine"
 	"fmt"
 	"strings"
 	"sync"
@@ -13,7 +13,7 @@ import (
 
 // ErrAuthRequired tells the runtime to expose only the authenticated
 // auth_required status handler. It never starts interactive authorization.
-var ErrAuthRequired = errors.New("auth_required")
+var ErrAuthRequired = engine.ErrAuthRequired
 
 type QuoteOptions struct {
 	ClientID string

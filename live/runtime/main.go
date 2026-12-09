@@ -4,12 +4,11 @@ import (
 	"context"
 	"io"
 	"github.com/One-Piecs/longbridge-hub/v3/internal/cli"
-	"errors"
 	"fmt"
 	"strings"
 	"github.com/One-Piecs/longbridge-hub/v3/hub"
 	"github.com/One-Piecs/longbridge-hub/v3/historysync"
-	"github.com/One-Piecs/longbridge-hub/v3/owner"
+	"github.com/One-Piecs/longbridge-hub/v3/internal/engine"
 	"github.com/longbridge/openapi-go/config"
 	"github.com/longbridge/openapi-go/quote"
 	lbprovider "github.com/One-Piecs/longbridge-hub/v3/internal/provider/longbridge"
@@ -71,84 +70,56 @@ func runRuntime(parent context.Context,getenv func(string)string,factory QuoteFa
 	if e != nil { return e }
 	dir,e:=liveDataDir(getenv("LB_HUB_DATA"))
 	if e!=nil{return e}
-	lock, e := owner.Acquire(dir)
-	if e != nil {
-		return fmt.Errorf("cannot acquire owner lock: %w", e)
-	}
-	defer func(){result=errors.Join(result,lock.Release())}()
-	// Reserve the fixed loopback port before OAuth or any provider session.
-	// A second local live instance with a different data directory must
-	// fail here, rather than briefly creating another upstream owner.
-	listener, e := net.Listen("tcp4", "127.0.0.1:44131")
-	if e != nil {
-		return fmt.Errorf("cannot reserve V3 loopback port: %w", e)
-	}
-	defer listener.Close()
-	var remote net.Listener
-	if lan!=nil{
-		remote,e=lan.listen();if e!=nil{return e}
-		defer remote.Close()
-	}
-	if e=ctx.Err();e!=nil{return e}
-	var proxyURL string
-	if proxy!=nil{proxyURL=proxy.String()}
-	q,transport,cleanup,e:=factory(ctx,QuoteOptions{ClientID:id,ProxyURL:proxyURL})
-	if cleanup!=nil{defer cleanup()}
-	if errors.Is(e,ErrAuthRequired){
-		if q!=nil{_ = q.Close();return fmt.Errorf("invalid auth-required factory result")}
-		if ctx.Err()!=nil{return ctx.Err()}
-		if ready!=nil{ready("auth_required")}
-		return serveNetwork(ctx,listener,remote,lan,withPermissionHealth(authRequiredHandler(token),token,"auth_required",unknownPermissions("auth_required")),token)
-	}
-	if e!=nil{if q!=nil{_ = q.Close()};return e}
-	if q==nil{return fmt.Errorf("quote factory returned no context")}
-	if e=ctx.Err();e!=nil{_ = q.Close();return e}
-	permissions:=newPermissionService(transport,q,time.Now())
-	p := lbprovider.NewProvider(q,transport==""||strings.EqualFold(strings.TrimSpace(transport),"ws"))
-	h := hub.New(p, 480, 64)
-	defer func(){stop();result=errors.Join(result,h.Close())}()
-	handler, e := hub.HandlerWithQuotePolicy(h, token, qp)
-	if e != nil {
-		return e
-	}
-	factorsMounted := false
-	var refresh *historysync.MinuteRunner
-	if pc.enabled {
-		source, e := p.HistoryPageSource(pc.api.Scope, pc.api.Basis)
-		if e != nil {
-			return e
-		}
-		history, e := openPersistentHistory(ctx, dir, pc, source)
-		if e != nil {
-			return fmt.Errorf("initialize market database: %w", e)
-		}
-		defer func(){result=errors.Join(result,history.Close())}()
-		store:=history.Store()
-		handler = withCandleQuality(combineHandlers(handler, history),token,store)
-		factorsMounted = history.Factors() != nil
-		if len(mc.Targets)>0 {
-			refresh,e=historysync.NewMinuteRunnerWithRepair(mc,history.Coalescer(),store)
-			if e!=nil{return e}
-			refreshCtx,cancelRefresh:=context.WithCancel(ctx)
-			refreshDone:=make(chan struct{})
-			go func(){defer close(refreshDone);_ = refresh.Run(refreshCtx)}()
-			defer func(){cancelRefresh();<-refreshDone}()
-		}
-		log.Printf("persistent history enabled: %s", filepath.Join(dir, "market.db"))
-	}
-	supervised := make(chan struct{})
-	go func() {
-		defer close(supervised)
-		h.Supervise(ctx, time.Second, 30*time.Second)
-	}()
-	defer func() {
-		stop()
-		<-supervised
-	}()
-	p.OnQuote(func(v hub.Quote){h.Publish(v)})
-	if e=ctx.Err();e!=nil{return e}
-	if ready!=nil{ready("ok")}
-	return serveNetwork(ctx,listener,remote,lan,withPermissionService(withMinuteRefreshStatus(withCapabilities(handler, token, pc.enabled, factorsMounted),token,refresh),token,"running",permissions),token)
+ dir,e=filepath.Abs(dir);if e!=nil{return e}
+ var listener,remote net.Listener
+ // The legacy HTTP adapter still reserves its fixed local port before
+ // provider startup; Engine itself has no network dependency.
+ prepare:=func()(func(),error){
+  release:=func(){if remote!=nil{_ = remote.Close()};if listener!=nil{_ = listener.Close()}}
+  var err error
+  listener,err=net.Listen("tcp4","127.0.0.1:44131")
+  if err!=nil{return release,fmt.Errorf("cannot reserve V3 loopback port: %w",err)}
+  if lan!=nil{remote,err=lan.listen();if err!=nil{return release,err}}
+  return release,nil
+ }
+ var proxyURL string
+ if proxy!=nil{proxyURL=proxy.String()}
+ connect:=func(ctx context.Context)(engine.Connection,error){
+  q,transport,cleanup,e:=factory(ctx,QuoteOptions{ClientID:id,ProxyURL:proxyURL})
+  c:=engine.Connection{Cleanup:cleanup}
+  if q!=nil{
+   p:=lbprovider.NewProvider(q,transport==""||strings.EqualFold(strings.TrimSpace(transport),"ws"))
+   c.Provider=p
+   if e==nil&&ctx.Err()==nil{
+    c.Permissions=newPermissionService(transport,q,time.Now())
+    c.HistorySource=func(scope,basis string)(historysync.Source,error){return p.HistoryPageSource(scope,basis)}
+    c.BindQuotes=p.OnQuote
+   }
+  }
+  return c,e
+ }
+ options:=engine.Options{DataDir:dir,HistoryEnabled:pc.enabled,
+  HistoryOptions:engine.HistoryOptions{Guard:pc.guard,FactorSource:pc.factorSource,AllowFactorWrite:pc.factorAdminToken!=""},
+  Source:pc.api.Source,Scope:pc.api.Scope,Basis:pc.api.Basis,Minute:mc}
+ return engine.Run(ctx,options,prepare,connect,func(ctx context.Context,s engine.Session)error{
+  if s.State=="auth_required"{
+   if ready!=nil{ready(s.State)}
+   return serveNetwork(ctx,listener,remote,lan,withPermissionService(authRequiredHandler(token),token,s.State,s.Entitlement),token)
+  }
+  handler,e:=hub.HandlerWithQuotePolicy(s.Market,token,qp);if e!=nil{return e}
+  factorsMounted:=false
+  if s.History!=nil{
+   history,e:=httpapi.HistoryHandler(s.History,pc.api,pc.factorSource,pc.factorAdminToken)
+   if e!=nil{return e}
+   handler=withCandleQuality(combineHandlers(handler,history),token,s.History.Store())
+   factorsMounted=s.History.Factors()!=nil
+   log.Printf("persistent history enabled: %s",filepath.Join(dir,"market.db"))
+  }
+  if e=ctx.Err();e!=nil{return e}
+  if ready!=nil{ready("ok")}
+  return serveNetwork(ctx,listener,remote,lan,withPermissionService(withMinuteRefreshStatus(withCapabilities(handler,token,pc.enabled,factorsMounted),token,s.Minute),token,"running",s.Entitlement),token)
+ })
+
 }
 
 // cliQuoteFactory is the only service path allowed to change process

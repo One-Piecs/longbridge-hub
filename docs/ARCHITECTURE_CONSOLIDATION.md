@@ -101,3 +101,17 @@ rule is extracted to internal/authpolicy; the public historyapi validator
 remains compatible. Runtime translates validated history policy into legacy
 HTTP adapter config. Native Engine will receive policies without requiring
 HTTP tokens; this legacy config parser still requires them as before.
+
+## P3 shared session assembly (first stage)
+
+internal/engine.Run owns the data-directory lock, provider connection,
+market Hub, permissions, persistent resources, supervisor and optional
+minute worker. The HTTP composition root supplies a prepare callback to
+reserve the fixed port/LAN listener before provider startup and a blocking
+adapter callback that drains requests before returning. A nil prepare is
+transport-independent; synthetic tests use this without a listener or
+bearer token. Session handles are borrowed internally only, not a public
+native market API. Direct quote admission/limits, cross-directory owner
+exclusion, isolated SDK initialization and reconnect cancellation remain
+required before exposing authorized native mode. Legacy HTTP CLI remains
+unchanged. No database or protocol migration.

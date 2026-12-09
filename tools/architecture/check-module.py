@@ -51,7 +51,7 @@ def check_layers(packages):
                 raise SystemExit("unexpected config dependency: " + p + " -> " + d)
             if under(p, "internal/provider/longbridge") and d not in ("internal/entitlement", "internal/config", "calendar", "hub", "storage", "historysync"):
                 raise SystemExit("unexpected provider dependency: " + p + " -> " + d)
-            if under(p, "internal/engine") and d not in ("adjustment","historysync","persist","storage"):
+            if under(p, "internal/engine") and d not in ("adjustment","historysync","persist","storage","hub","owner","internal/entitlement"):
                 raise SystemExit("unexpected engine dependency: " + p + " -> " + d)
             if under(p, "internal/transport/httpapi") and d not in ("internal/entitlement","internal/engine","historyapi"):
                 raise SystemExit("unexpected transport dependency: " + p + " -> " + d)
