@@ -13,9 +13,9 @@ import (
 // DesktopCandleMetadata is volatile provider metadata for the display path.
 // No research dataset, calendar registration or durable cache is required.
 type DesktopCandleMetadata struct {
-	Board, From, To    string
+	Board, From, To     string
 	TradeDays, HalfDays []string
-	FetchedAt          time.Time
+	FetchedAt           time.Time
 }
 
 type DesktopCandleMetadataProvider interface {
