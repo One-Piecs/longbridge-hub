@@ -212,3 +212,11 @@ sentinel to engine.ErrAuthRequired; no upstream connection or database is
 created. The factory runs after owner acquisition, reuses the provider for
 history/permissions/push and transfers cleanup to engine.Run. Missing-cache
 contract is exercised by stock and verified CI, not live authorization.
+
+P3.8 native cursor and factor boundary: HistorySnapshot/HistoryRevisions
+reuse the same storage cursor semantics and bounds (31-day default, 730-day
+regular daily/weekly/monthly snapshot). HistoryRepairs is a diagnostic page.
+Factors reads the owner-configured factor source with a bounded local lane
+and causal selection. No raw store, dataset scope override or factor write
+API is exposed. Synthetic persistent fixture checks pagination, cursor
+identity, read-only factor selection and no upstream calls by reads.

@@ -16,8 +16,12 @@ live-account or release certification.
 
 Public operations share the Engine session and its admission/budgets.
 Persistent history requires explicit RetentionAllowed and an opaque scope.
-HistoryView and SyncHistory currently cover raw history only; cursor,
-factor, audit, count-history and parity contracts are subsequent tasks.
+HistoryView and SyncHistory cover raw history. HistorySnapshot pins a commit;
+HistoryRevisions resumes after a dataset/database-specific typed cursor;
+HistoryRepairs reads current repair diagnostics. Factors selects an existing
+read-only registered factor record for the configured source. Cursor errors
+are explicit, and factor reads are bounded. Audit, count-history, factor
+writes and full transport parity remain subsequent tasks.
 No listener, bearer token, subprocess, raw store or SDK handle is exposed.
 Stream callbacks must return on cancellation and cannot synchronously
 wait for their own Engine to close.

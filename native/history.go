@@ -19,11 +19,22 @@ type HistoryBudget = storage.BudgetView
 
 // Native preview exposes raw history only. Scope/source/basis are owned by
 // Config, not caller-supplied; no bypass of retention or factor policy.
-func(e *Engine) dataset(q HistoryQuery)(storage.Dataset,storage.Interval,error){
+// HistoryDataset identifies the raw series. Owner scope/source/basis cannot
+// be supplied by callers, including cursor and factor readers.
+type HistoryDataset struct{Symbol,Period,Session string}
+func(e *Engine) series(q HistoryDataset)(storage.Dataset,error){
  d:=storage.Dataset{Symbol:q.Symbol,Period:q.Period,Session:q.Session,Adjustment:"none",Source:e.opts.Source,Scope:e.opts.Scope,Basis:e.opts.Basis}
- if q.FromMS<0||q.ToMS<=q.FromMS||q.ToMS-q.FromMS>int64(31*24*time.Hour/time.Millisecond){return d,storage.Interval{},ErrInvalid}
- if _,err:=d.Key();err!=nil{return d,storage.Interval{},err}
+ if _,err:=d.Key();err!=nil{return d,err}
  d.Symbol,_=hub.Normalize(d.Symbol)
+ return d,nil
+}
+func(e *Engine) dataset(q HistoryQuery)(storage.Dataset,storage.Interval,error){
+ return e.datasetWithSpan(q,31*24*time.Hour)
+}
+func(e *Engine) datasetWithSpan(q HistoryQuery,span time.Duration)(storage.Dataset,storage.Interval,error){
+ d,err:=e.series(HistoryDataset{q.Symbol,q.Period,q.Session})
+ if err!=nil{return d,storage.Interval{},err}
+ if q.FromMS<0||q.ToMS<=q.FromMS||q.ToMS-q.FromMS>span.Milliseconds(){return d,storage.Interval{},ErrInvalid}
  return d,storage.Interval{Start:q.FromMS,End:q.ToMS},nil
 }
 func(e *Engine) HistoryView(ctx context.Context,q HistoryQuery,limit int)(CacheView,error){

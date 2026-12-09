@@ -3,6 +3,8 @@ package native
 import (
  "errors"
 
+ "github.com/One-Piecs/longbridge-hub/v3/adjustment"
+ "github.com/One-Piecs/longbridge-hub/v3/storage"
  "github.com/One-Piecs/longbridge-hub/v3/hub"
  "github.com/One-Piecs/longbridge-hub/v3/internal/engine"
  "github.com/One-Piecs/longbridge-hub/v3/internal/entitlement"
@@ -11,6 +13,9 @@ import (
 )
 
 var (
+ ErrCursor=storage.ErrCursor
+ ErrCursorExpired=storage.ErrCursorExpired
+ ErrFactorUnavailable=adjustment.ErrFactorUnavailable
  ErrInvalid=hub.ErrInvalid
  ErrClosed=hub.ErrClosed
  ErrCapacity=hub.ErrCapacity

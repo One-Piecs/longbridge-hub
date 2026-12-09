@@ -36,6 +36,7 @@ type Engine struct{
  cancel context.CancelFunc
  session engine.Session
  active sync.WaitGroup
+ factorSlots chan struct{}
  ready,done chan struct{}
  err error
 }
@@ -54,7 +55,7 @@ func New(c Config)(*Engine,error){
 // The factory seam is private: application code cannot bypass ownership,
 // retention authorization or SDK isolation with an arbitrary provider.
 func newEngine(o engine.Options,f engine.Factory)*Engine{
- return &Engine{opts:o,factory:f,state:StateNew,ready:make(chan struct{}),done:make(chan struct{})}
+ return &Engine{opts:o,factory:f,state:StateNew,ready:make(chan struct{}),done:make(chan struct{}),factorSlots:make(chan struct{},4)}
 }
 
 // Start waits for readiness or startup error. Its context owns the entire
