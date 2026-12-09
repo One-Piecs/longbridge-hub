@@ -503,6 +503,9 @@ type candleSeriesState struct {
 	// no longer the tail. Those bars no longer carry tick-order state, so their
 	// revisions are conservative and stay flagged ambiguous.
 	barRevisionFingerprints map[barRevisionKey]map[tradeFingerprint]struct{}
+	// Vendor-repaired closed rows cannot accept additive late trades: the
+	// snapshot does not expose the set of trades already included in it.
+	vendorSealed map[barRevisionKey]uint64
 	// dirtyReason says why synthesis stopped, so health can attribute a dirty
 	// series instead of only counting it.
 	dirtyReason string
@@ -571,6 +574,9 @@ func (s *candleSeriesState) trim() {
 		}
 	}
 	s.bars = slices.Clone(s.bars[removeCount:])
+	for key := range s.vendorSealed {
+		if key.time < s.bars[0].Time { delete(s.vendorSealed,key) }
+	}
 }
 
 func (s *candleSeriesState) applyTrade(halfDays map[string]struct{}, pushMode string, trade NormalizedTrade) []NormalizedPushCandlestick {
@@ -594,6 +600,9 @@ func (s *candleSeriesState) applyTrade(halfDays map[string]struct{}, pushMode st
 	barTime, ok := CandlestickTime(s.market, s.board, trade.TradeSession, halfDays, s.period, trade.Time)
 	if !ok {
 		return nil
+	}
+	if ev, sealed := s.sealedLate(barTime, trade.TradeSession); sealed {
+		return ev
 	}
 	tail := s.tails[trade.TradeSession]
 	if tail != nil && barTime < tail.candle.Time {
@@ -895,6 +904,9 @@ func (s *candleSeriesState) mergeTick(
 		return nil
 	}
 
+	if ev, sealed := s.sealedLate(barTime,ts); sealed {
+		return ev
+	}
 	tail := s.tails[ts]
 	if tail != nil && barTime == tail.candle.Time {
 		revising := tail.finalized
@@ -996,7 +1008,7 @@ func (s *candleSeriesState) mergeTick(
 		var unpriced *NormalizedCandlestick
 		if tail.openUpdated && tail.priceTimeKnown && !tail.candle.Ambiguous && !tail.finalized {
 			confirmed = new(tail.candle)
-		} else if !tail.openUpdated || !tail.priceTimeKnown || tail.candle.Ambiguous {
+		} else if !tail.finalized && (!tail.openUpdated || !tail.priceTimeKnown || tail.candle.Ambiguous) {
 			// The bucket is abandoned exactly once: its tail is replaced below,
 			// so this notice cannot repeat for the same bar identity.
 			unpriced = new(tail.candle)

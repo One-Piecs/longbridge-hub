@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"math"
+	"reflect"
 	"slices"
 	"time"
 )
@@ -14,9 +15,8 @@ const (
 	candleAuditIdleInterval = 5 * time.Minute
 )
 
-// Audit is deliberately separate from the trade synthesizer. A REST row can
-// detect an incomplete live ring, but cannot rebase the synthesizer's trade
-// fingerprints or establish a tick-level cut. Never splice it into that ring.
+// Audits use an optional closed-row repair contract. A forming candle cannot
+// be rebased without a vendor trade cut; it remains on the live path.
 func (h *SubscriptionHub) runCandleAudit() {
 	t := time.NewTicker(candleAuditTick)
 	defer t.Stop()
@@ -68,6 +68,10 @@ func (h *SubscriptionHub) auditOneCandleSeries() {
 	epoch := h.upstreamEpoch
 	symbol, period, session := target.symbol, target.period, target.session
 	h.candleAuditAttempts++
+	before:=slices.Clone(h.liveCandles[key].bars)
+	repairer,_:=h.upstream.(closedCandleRepairer)
+	var cut *candleAuditCut
+	if repairer!=nil {cut=repairer.captureCandleAudit(symbol,period)}
 	h.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(h.ctx, 10*time.Second)
@@ -91,35 +95,75 @@ func (h *SubscriptionHub) auditOneCandleSeries() {
 		h.mu.Unlock()
 		return
 	}
-	// Only compare buckets that had already closed well before the request.
-	// Compare with the current live ring after the response, not an old copy.
-	// A concurrent late revision can produce a conservative extra hint, never
-	// overwrite a push. Absence of rows is not proof that the cache is clean.
-	first,last,compared := closedCandleDifference(live.bars,rows,period,now)
-	if compared == 0 {
-		h.candleAuditFailures++
-		h.mu.Unlock()
-		return
-	}
-	if first == 0 {
-		// A rolling window cannot prove an older detected gap was repaired.
-		h.mu.Unlock()
-		return
-	}
-	target.auditMismatch = true
+	// Only closed rows, with a matching cut on both sides, may be repaired.
+	diffs,compared:=auditCandidates(live.bars,rows,period,now,target.auditPending)
+	if compared==0 {h.candleAuditFailures++;h.mu.Unlock();return}
+	if len(diffs)==0 {h.mu.Unlock();return}
 	h.candleAuditMismatches++
-	targets := h.matchingClientsLocked(func(c *ClientSession) bool {
-		requested,ok := c.candleKeys[key]
-		if !c.Reliable || !ok || c.candlePending[key] != nil { return false }
-		// Only alert a view when at least one differing row belongs to it.
-		if requested == SessionAll { return true }
-		f,_,_ := closedCandleDifference(projectAuditRows(live.bars,requested),projectAuditRows(rows,requested),period,now)
-		return f != 0
+	var candidates []NormalizedCandlestick
+	for _,row:=range diffs {
+		k:=barRevisionKey{time:row.Time,session:row.Session}
+		target.markAuditPending(k)
+		old,was:=slices.BinarySearchFunc(before,row,compareCandleIdentity)
+		cur,found:=slices.BinarySearchFunc(live.bars,row,compareCandleIdentity)
+		if was!=found || (found && !reflect.DeepEqual(before[old],live.bars[cur])) {continue}
+		if found {row.Revision=max(row.Revision,live.bars[cur].Revision)}
+		candidates=append(candidates,row)
+	}
+	var repaired []NormalizedCandlestick
+	if repairer!=nil && cut!=nil {
+		repaired=repairer.repairClosedCandles(cut,candidates,now)
+		for _,row:=range repaired {
+			var outcome candleMergeOutcome
+			live.bars,outcome=mergeCandleSeries(live.bars,row)
+			if outcome==candleMergeInserted || outcome==candleMergeReplaced {
+				delete(target.auditPending,barRevisionKey{time:row.Time,session:row.Session})
+			}
+		}
+	}
+	target.auditMismatch=target.auditOverflow || len(target.auditPending)>0
+	// A correction and a repair hint use a distinct frame: legacy clients
+	// cannot accidentally treat historical data as a fresh trade signal.
+	type notice struct{ws OutboundSocket; frame map[string]any}
+	var notices []notice
+	for c:=range h.clients {
+		requested,ok:=c.candleKeys[key]
+		if !c.Reliable || !ok || c.candlePending[key]!=nil {continue}
+		affected:=projectAuditRows(diffs,requested)
+		if len(affected)==0 {continue}
+		first,last:=affected[0].Time,affected[0].Time
+		for _,row:=range affected {first=min(first,row.Time);last=max(last,row.Time)}
+		notices=append(notices,notice{c.WS,map[string]any{
+			"type":"candle_reconcile_needed","symbol":symbol,"period":period,
+			"reason":"closed_bar_mismatch","from":first,"to":last,
+			"repairedCandles":projectAuditRows(repaired,requested),
+		}})
+	}
+	h.mu.Unlock()
+	for _,n:=range notices {h.sendJSONClass(n.ws,n.frame,outboundReliable)}
+}
+
+func (s *candleSubEntry) markAuditPending(k barRevisionKey)bool {
+	s.auditMismatch=true
+	if s.auditPending==nil {s.auditPending=make(map[barRevisionKey]struct{})}
+	if _,ok:=s.auditPending[k];ok{return false}
+	if len(s.auditPending)>=maxCandleRing {s.auditOverflow=true;return false}
+	s.auditPending[k]=struct{}{}
+	return true
+}
+
+func (h *SubscriptionHub) noteLateRepairedCandle(key string,event NormalizedPushCandlestick){
+	h.mu.Lock()
+	sub:=h.candleSubs[key]
+	if sub==nil || !sub.markAuditPending(barRevisionKey{time:event.Candlestick.Time,session:event.Candlestick.Session}) {h.mu.Unlock();return}
+	targets:=h.matchingClientsLocked(func(c *ClientSession)bool{
+		mode,ok:=c.candleKeys[key]
+		return c.Reliable && ok && candleSessionMatches(mode,event.Candlestick.Session) && c.candlePending[key]==nil
 	})
 	h.mu.Unlock()
 	h.broadcastTargetsClass(targets,map[string]any{
-		"type":"candle_reconcile_needed","symbol":symbol,"period":period,
-		"reason":"closed_bar_mismatch","from":first,"to":last,
+		"type":"candle_reconcile_needed","symbol":event.Symbol,"period":event.Period,
+		"reason":"closed_bar_mismatch","from":event.Candlestick.Time,"to":event.Candlestick.Time,
 	},outboundReliable)
 }
 
@@ -143,19 +187,34 @@ func validAuditCandle(b NormalizedCandlestick) bool {
 // row. A missing trailing closed bucket, however, is detectable even with a
 // healthy socket and no subsequent push. to is inclusive (Unix seconds).
 func closedCandleDifference(live, vendor []NormalizedCandlestick, period PeriodKey, requestedAt time.Time) (first,last int64, compared int) {
-	if len(live)==0 || !isMinutePeriod(period) { return }
+	rows,n:=auditCandidates(live,vendor,period,requestedAt,nil)
+	for _,b:=range rows {
+		if first==0 || b.Time<first {first=b.Time}
+		last=max(last,b.Time)
+	}
+	return first,last,n
+}
+
+func auditCandidates(live,vendor []NormalizedCandlestick,period PeriodKey,requestedAt time.Time,pending map[barRevisionKey]struct{})([]NormalizedCandlestick,int){
+	if len(live)==0 || !isMinutePeriod(period) {return nil,0}
 	cutoff:=requestedAt.Add(-time.Duration(periodMinutes(period))*time.Minute-15*time.Second).Unix()
+	var out []NormalizedCandlestick
+	compared:=0
+	seen:=make(map[barRevisionKey]struct{})
 	for _,b:=range vendor {
-		if !validAuditCandle(b) || b.Time>cutoff || b.Time<live[0].Time { continue }
+		if !validAuditCandle(b) || b.Time>cutoff || b.Time<live[0].Time {continue}
+		key:=barRevisionKey{time:b.Time,session:b.Session}
+		if _,ok:=seen[key];ok {return nil,0} // ambiguous vendor page
+		seen[key]=struct{}{}
 		compared++
 		i,ok:=slices.BinarySearchFunc(live,b,compareCandleIdentity)
-		if ok {
+		_,dirty:=pending[key]
+		if ok && !dirty {
 			a:=live[i]
-			if validAuditCandle(a) && a.Open==b.Open && a.High==b.High && a.Low==b.Low &&
-				a.Close==b.Close && a.Volume==b.Volume { continue }
+			if !a.Ambiguous && validAuditCandle(a) && a.Open==b.Open && a.High==b.High && a.Low==b.Low &&
+				a.Close==b.Close && a.Volume==b.Volume {continue}
 		}
-		if first==0 || b.Time<first { first=b.Time }
-		if b.Time>last { last=b.Time }
+		out=append(out,b)
 	}
-	return
+	return out,compared
 }

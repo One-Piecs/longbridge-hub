@@ -59,3 +59,18 @@ coverage. A rolling clean audit cannot clear a previously found older gap;
 a new seed or transport epoch is required. Health exposes audit attempts,
 failures, mismatches, and dirty series. This first stage intentionally keeps
 client periodic recovery as a safety net.
+
+## Closed-row vendor repair
+
+The native Longbridge upstream now supplies an optional local audit cut. A
+closed vendor row can be inserted or revised in the aggregator and shared
+ring only when the subscription generation, row state and late-event counter
+still match the cut. Forming candles retain their trade state. Repairs advance
+the row revision; a delayed tick touching a repaired row invalidates its
+verification instead of blindly adding volume. Subsequent audits query the
+vendor again. Reconciliation notices carry optional repairedCandles; these
+are history corrections, never live trade events. Older unresolved rows remain
+tracked (bounded); a clean rolling page cannot clear them by omission. This
+is not a verified tick-level snapshot cut, and cannot repair a dirty or
+unknown-calendar aggregator, absent vendor rows, or gaps outside the audit
+window. Existing clients still use the same reconciliation hint.

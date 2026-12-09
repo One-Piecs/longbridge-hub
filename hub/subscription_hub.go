@@ -125,6 +125,8 @@ type candleSubEntry struct {
 	lastAudit time.Time
 	lastActivity time.Time
 	auditMismatch bool
+	auditPending map[barRevisionKey]struct{}
+	auditOverflow bool
 }
 
 type candleBootstrap struct {
@@ -1649,6 +1651,10 @@ func (h *SubscriptionHub) markCandleUncertainLocked(key string) []uncertainTarge
 func (h *SubscriptionHub) handleCandlestickPush(event NormalizedPushCandlestick) {
 	key := event.Symbol + ":" + string(event.Period)
 
+	if event.Gap!=nil && event.Gap.Reason=="late_after_vendor_repair" {
+		h.noteLateRepairedCandle(key,event)
+		return
+	}
 	h.mu.Lock()
 	if sub := h.candleSubs[key]; sub != nil {
 		sub.lastActivity = h.now()
@@ -2060,6 +2066,8 @@ func (h *SubscriptionHub) handleTransportEpochChange(epoch int64) {
 	for _, sub := range h.candleSubs {
 		sub.lastAudit = time.Time{}
 		sub.auditMismatch = false
+		sub.auditPending = nil
+		sub.auditOverflow = false
 		if sub.bootstrap != nil {
 			sub.bootstrap.uncertain = true
 			sub.bootstrap.pending = nil
