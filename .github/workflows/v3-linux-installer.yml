@@ -34,6 +34,7 @@ jobs:
           bash -n deploy/linux/deploy.sh
           bash deploy/v3/linux/test-install.sh
           bash deploy/v3/linux/test-unified.sh
+          bash deploy/v3/linux/test-manage-service.sh
           bash deploy/v3/linux/test-backup.sh
           bash deploy/v3/linux/test-stage.sh
           bash deploy/v3/linux/test-switch.sh

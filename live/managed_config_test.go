@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"runtime"
 	"testing"
 )
 
@@ -34,4 +35,22 @@ func TestManagedConfig(t *testing.T) {
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatal("doctor created data directory")
 	}
+}
+
+func TestLinuxInstalledConfigUsesFixedDataDirectory(t *testing.T){
+	if runtime.GOOS!="linux"{t.Skip("Linux installed layout")}
+	home:=t.TempDir()
+	t.Setenv("HOME",home)
+	t.Setenv("LB_HUB_DATA",filepath.Join(home,"wrong"))
+	path:=filepath.Join(home,".config","longbridge-hub-v3","hub.env")
+	if e:=os.MkdirAll(filepath.Dir(path),0700);e!=nil{t.Fatal(e)}
+	base:="LB_CLIENT_ID=fixture-client\nLB_HUB_TOKEN=synthetic-token-123\n"
+	if e:=os.WriteFile(path,[]byte(base),0600);e!=nil{t.Fatal(e)}
+	v,e:=loadManagedConfig(path)
+	if e!=nil||v["LB_HUB_DATA"]!=filepath.Join(home,".longbridge-hub-v3"){t.Fatal(v,e)}
+	if e=os.WriteFile(path,[]byte(base+"LB_HUB_DATA="+filepath.Join(home,"other")+"\n"),0600);e!=nil{t.Fatal(e)}
+	if _,e=loadManagedConfig(path);e==nil{t.Fatal("override accepted")}
+	other:=filepath.Join(home,"arbitrary.env")
+	if e=os.WriteFile(other,[]byte(base),0600);e!=nil{t.Fatal(e)}
+	if _,e=loadManagedConfig(other);e==nil{t.Fatal("arbitrary config inherited data path")}
 }

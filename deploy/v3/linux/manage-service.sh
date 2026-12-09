@@ -40,8 +40,10 @@ fi
 exec 8>>"$guard"
 flock -n 8 || fail 'another service operation is active'
 ctl daemon-reload || fail 'user service manager unavailable'
-[[ $(ctl show "$name" --property=FragmentPath --value) == "$unit" ]] || fail 'unexpected effective unit path'
-[[ -z $(ctl show "$name" --property=DropInPaths --value) ]] || fail 'effective unit has drop-ins'
+fragment=$(ctl show "$name" --property=FragmentPath --value) || fail 'cannot inspect effective unit'
+[[ "$fragment" == "$unit" ]] || fail 'unexpected effective unit path'
+dropins=$(ctl show "$name" --property=DropInPaths --value) || fail 'cannot inspect effective drop-ins'
+[[ -z "$dropins" ]] || fail 'effective unit has drop-ins'
 state(){ ctl show "$name" --property=ActiveState --value; }
 stopped(){ local s; s=$(state) || return 1; [[ "$s" == inactive || "$s" == failed ]]; }
 stop_service(){
@@ -61,7 +63,14 @@ preflight(){
        /^LB_HUB_DATA=/ {bad=1}
        END {exit bad}' "$cfg" || fail 'nonstandard installed configuration'
   # Offline doctor uses immutable reads; call it only while stopped.
-  "$bin" doctor --env-file "$cfg" >/dev/null || fail 'offline configuration or schema check failed'
+  if [[ -e "$data/owner.lock" || -L "$data/owner.lock" ]]; then
+    [[ ! -L "$data/owner.lock" ]] && private "$data/owner.lock" 600 || fail 'invalid owner lock'
+  fi
+  (
+    exec 9>>"$data/owner.lock"
+    flock -n 9 || fail 'V3 owner lock held'
+    "$bin" doctor --env-file "$cfg" >/dev/null
+  ) || fail 'offline configuration or schema check failed'
 }
 ready(){
   local out rc

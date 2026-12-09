@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Mock systemd, actual loopback status contract; never contact providers.
+set -euo pipefail
+umask 077
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+export HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/home/.config"
+mkdir -p "$HOME" "$tmp/bin"
+case $(uname -m) in x86_64) arch=amd64;; aarch64|arm64) arch=arm64;; *) exit 1;; esac
+cat > "$tmp/bin/systemctl" <<'EOF'
+#!/bin/bash
+set -eu
+printf '%s\n' "$*" >> "$HOME/ctl.log"
+case "$*" in
+  '--user daemon-reload') :;;
+  '--user show longbridge-hub-v3.service --property=FragmentPath --value') echo "$HOME/.config/systemd/user/longbridge-hub-v3.service";;
+  '--user show longbridge-hub-v3.service --property=DropInPaths --value') [[ ${MOCK_INSPECT_FAIL:-0} == 0 ]];;
+  '--user show longbridge-hub.service --property=ActiveState --value') echo "${MOCK_V2_STATE:-inactive}";;
+  '--user show longbridge-hub-v3.service --property=ActiveState --value') cat "$HOME/state";;
+  '--user start longbridge-hub-v3.service') echo active > "$HOME/state"; [[ ${MOCK_START_FAIL:-0} == 0 ]];;
+  '--user stop longbridge-hub-v3.service') echo inactive > "$HOME/state";;
+  '--user enable longbridge-hub-v3.service'|'--user add-wants default.target longbridge-hub-v3.service') touch "$HOME/enabled";;
+  '--user disable longbridge-hub-v3.service') rm -f "$HOME/enabled";;
+  *) exit 1;;
+esac
+EOF
+cat > "$tmp/candidate" <<EOF
+#!/bin/bash
+case "\$1" in
+version) echo '{"module":"github.com/One-Piecs/longbridge-hub/v3/live","goos":"linux","goarch":"$arch","cgo":"0","schema":6}';;
+doctor|auth)
+  [[ "\$2" == --env-file && "\$3" == "\$HOME/.config/longbridge-hub-v3/hub.env" ]] || exit 1
+  echo "\$1" >> "\$HOME/bin.log"
+  if [[ "\$1" == auth ]]; then [[ "\${MOCK_AUTH_FAIL:-0}" == 0 ]]; fi;;
+*) exit 1;;
+esac
+EOF
+chmod 700 "$tmp/bin/systemctl"
+export PATH="$tmp/bin:$PATH"
+echo inactive > "$HOME/state"
+digest=$(sha256sum < "$tmp/candidate"); digest=${digest%% *}
+python3 - "$here/../../linux/deploy.sh" "$tmp/candidate" "$digest" <<'PY'
+import http.server,json,os,pathlib,subprocess,sys,threading
+home=pathlib.Path(os.environ["HOME"])
+cfg=home/".config/longbridge-hub-v3/hub.env"
+state=home/"state"
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if state.read_text().strip()!="active":
+            self.send_error(503);return
+        if self.path=="/health":
+            payload={"status":"auth_required"}
+        elif self.path=="/v3/status":
+            token=next(l.split("=",1)[1] for l in cfg.read_text().splitlines() if l.startswith("LB_HUB_TOKEN="))
+            if self.headers.get("Authorization")!="Bearer "+token:
+                self.send_error(401);return
+            payload={"status":"auth_required","clients":0,"desired_symbols":0,"upstream_symbols":0,"limit":0,"epoch":0}
+        else:
+            self.send_error(404);return
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps(payload).encode())
+    def log_message(self,*args): pass
+server=http.server.HTTPServer(("127.0.0.1",44131),H)
+threading.Thread(target=server.serve_forever,daemon=True).start()
+def call(*args,ok=True,env=None):
+    r=subprocess.run(["bash",sys.argv[1],*args],capture_output=True,text=True,env={**os.environ,**(env or {})},timeout=60)
+    assert (r.returncode==0)==ok,(args,r.returncode,r.stdout,r.stderr)
+    if cfg.exists():
+        token=next(l.split("=",1)[1] for l in cfg.read_text().splitlines() if l.startswith("LB_HUB_TOKEN="))
+        assert token not in r.stdout+r.stderr
+    return r
+try:
+    call("--version","v3","--binary",sys.argv[2],"--sha256",sys.argv[3],"--enable")
+    assert state.read_text().strip()=="active" and (home/"enabled").exists()
+    assert call("--status",ok=False).returncode==2
+    before=(home/"bin.log").read_text()
+    call("--auth",ok=False)
+    assert state.read_text().strip()=="active" and (home/"bin.log").read_text()==before
+    cfg.write_text(cfg.read_text().replace("LB_CLIENT_ID=\n","LB_CLIENT_ID=fixture-client\n"))
+    call("--auth")
+    assert state.read_text().strip()=="active" and "auth\n" in (home/"bin.log").read_text()
+    call("--auth",ok=False,env={"MOCK_AUTH_FAIL":"1"})
+    assert state.read_text().strip()=="inactive"
+    call("--start",ok=False,env={"MOCK_V2_STATE":"active"})
+    call("--start",ok=False,env={"MOCK_INSPECT_FAIL":"1"})
+    assert state.read_text().strip()=="inactive"
+    call("--start",ok=False,env={"MOCK_START_FAIL":"1"})
+    assert state.read_text().strip()=="inactive"
+    call("--start");call("--restart")
+    assert state.read_text().strip()=="active"
+    call("--disable");assert not (home/"enabled").exists()
+    call("--enable")
+    data=home/".longbridge-hub-v3"
+    (data/"sentinel").write_text("retained")
+    call("--uninstall")
+    assert state.read_text().strip()=="inactive" and not (home/"enabled").exists()
+    assert (data/"sentinel").read_text()=="retained" and cfg.exists()
+    assert (home/".config/systemd/user/longbridge-hub-v3.service.retired").exists()
+    # Only reads of the V2 unit are permitted.
+    for line in (home/"ctl.log").read_text().splitlines():
+        if "longbridge-hub.service" in line:
+            assert line=="--user show longbridge-hub.service --property=ActiveState --value"
+finally:
+    server.shutdown();server.server_close()
+print("unified service lifecycle mock + HTTP contract PASS")
+PY
