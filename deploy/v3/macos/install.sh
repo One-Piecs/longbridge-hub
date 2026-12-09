@@ -20,7 +20,7 @@ done
 for p in "$app" "$data" "$plist"; do
   [[ ! -e "$p" && ! -L "$p" ]] || fail "destination exists: $p"
 done
-grep -qx 'module github.com/One-Piecs/longbridge-hub/v3/live' "$root/live/go.mod" || fail 'not the V3 live module'
+grep -qx 'module github.com/One-Piecs/longbridge-hub/v3' "$root/go.mod" || fail 'not the V3 module'
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 if [[ -n "$candidate" ]]; then

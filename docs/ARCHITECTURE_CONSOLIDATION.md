@@ -1,0 +1,39 @@
+# V3 architecture consolidation
+
+Decision: one Go module, shared native engine, modular monolith, separate
+transport adapters. This is not a V4 data rewrite.
+
+## P0 baseline
+
+- Hub source: 7477e7eece13ce26d19ed76c8b345840c118a3a8
+- OpenBar source: d5b38c8a81e40b6bcdf1e1ed4cc2f3c6ff4abb36
+- Hub development and installer gates: 48225445770 / 48225445771 (8 jobs passed).
+- Market schema 6, factor schema 1; V3 HTTP/WS/SSE and permission contracts unchanged.
+- Root + live + persist modules previously used two local replacements from live
+  and one from persist. All root/persist checksum entries are present in live/go.sum.
+- Package import paths stay identical in P1. Existing commands retain their paths
+  and executable identity, including the /live main package.
+- SDK and protocol pins remain v0.33.0 / go/v0.5.0; Go minimum 1.24.0,
+  already required by live. Verified SDK patch builds still use isolated temporary
+  external dependency replacements, not repository-local module replacements.
+
+## Stages
+
+P0: baseline source, schemas, CI, and actual Go package dependency inventory.
+P1: root module, root test/build gate, source installer and builder compatibility.
+P2: separate provider, config, CLI, permissions, diagnostics and persistence assembly.
+P3: Native Engine independent of network listener/token, isolated SDK lifecycle.
+P4: shared market service contract for Native and HTTP/WS/SSE.
+P5: OpenBar adapter consolidation. P6: deployment/doc/CLI consolidation.
+P7: compatibility cleanup, actual-account, native desktop, formal release gates.
+
+The architecture inventory in tools/architecture/check-module.py is executed by CI.
+It records the real imports from go list, including the former nested modules,
+and rejects nested tracked module files and tracked replace directives.
+It is a structural gate, not a claim that the target dependency layering is
+already achieved. Future stages should add explicit forbidden-import rules.
+
+P1 deliberately does not move package directories, alter SDK behavior, change
+database formats, or remove old commands. This preserves existing wire fixtures,
+deployment tools, and external import paths. Main command relocation and
+adapter extraction follow separately. Native authorization is not enabled.

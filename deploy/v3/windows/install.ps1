@@ -15,7 +15,7 @@ $app = Join-Path $base 'longbridge-hub-v3'
 $data = Join-Path $app 'data'
 if (Test-Path -LiteralPath $app) { throw 'Existing V3 directory refused; no adoption or overwrite' }
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
-if (-not (Select-String -LiteralPath (Join-Path $root 'live\go.mod') -Pattern '^module github\.com/One-Piecs/longbridge-hub/v3/live$' -Quiet)) { throw 'Not V3 live module' }
+if (-not (Select-String -LiteralPath (Join-Path $root 'go.mod') -Pattern '^module github\.com/One-Piecs/longbridge-hub/v3$' -Quiet)) { throw 'Not V3 module' }
 if ([bool]$Binary -ne [bool]$Sha256 -or ($Binary -and $Sha256 -cnotmatch '^[0-9a-f]{64}$')) { throw 'Specify Binary and trusted lowercase Sha256 together' }
 if (-not $Binary) { Get-Command go -ErrorAction Stop | Out-Null; Get-Command python -ErrorAction Stop | Out-Null }
 # Explicit private DACL from directory creation; children inherit only user and SYSTEM.

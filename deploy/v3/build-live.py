@@ -25,7 +25,7 @@ for key in ("GOOS", "GOARCH", "CGO_ENABLED", "GOEXPERIMENT", "GOAMD64", "GOARM64
 
 
 def run(*args, env=None, capture=False):
-    return subprocess.run([str(a) for a in args], cwd=LIVE, env=env or ENV,
+    return subprocess.run([str(a) for a in args], cwd=ROOT, env=env or ENV,
                           check=True, stdout=subprocess.PIPE if capture else None).stdout
 
 
@@ -47,13 +47,11 @@ def prepare(work):
     sdk = work / "sdk"
     run(sys.executable, PATCH / "prepare.py", meta, sdk)
     mod = work / "profile.mod"
-    shutil.copyfile(LIVE / "go.mod", mod)
-    shutil.copyfile(LIVE / "go.sum", work / "profile.sum")
+    shutil.copyfile(ROOT / "go.mod", mod)
+    shutil.copyfile(ROOT / "go.sum", work / "profile.sum")
     run("go", "mod", "edit", "-modfile=" + str(mod),
         "-replace=github.com/longbridge/openapi-go=" + sdk.as_posix(),
-        "-replace=github.com/longbridge/openapi-protocol/go=" + proto.as_posix(),
-        "-replace=github.com/One-Piecs/longbridge-hub/v3=" + ROOT.as_posix(),
-        "-replace=github.com/One-Piecs/longbridge-hub/v3/persist=" + (ROOT / "persist").as_posix())
+        "-replace=github.com/longbridge/openapi-protocol/go=" + proto.as_posix())
     run("gofmt", "-w", sdk / "quote/core.go", sdk / "quote/hub_profile_extension.go",
         sdk / "quote/hub_profile_extension_test.go", sdk / "oauth/oauth.go",
         sdk / "oauth/hub_isolated.go", sdk / "oauth/hub_isolated_test.go", sdk / "config/config.go", sdk / "quote/options.go",
@@ -76,7 +74,7 @@ def build(mod, target, out, digest, vcs):
     with tempfile.TemporaryDirectory(prefix=".v3-build-", dir=out.parent) as temp:
         binary = Path(temp) / ("hub.exe" if goos == "windows" else "hub")
         run("go", "build", "-modfile=" + str(mod), "-buildvcs=" + vcs, "-mod=readonly",
-            "-trimpath", "-ldflags=-X github.com/One-Piecs/longbridge-hub/v3/live/runtime.profilePatchSHA256=" + digest, "-o", binary, ".", env=env)
+            "-trimpath", "-ldflags=-X github.com/One-Piecs/longbridge-hub/v3/live/runtime.profilePatchSHA256=" + digest, "-o", binary, "./live", env=env)
         if os.path.lexists(out):
             raise ValueError("output appeared during build")
         os.link(binary, out)
@@ -124,7 +122,7 @@ def main():
                 "github.com/longbridge/openapi-protocol/go/client", "-run", "^TestHubWSProxyIsolation$")
             run("go", "test", "-modfile=" + str(mod), "-mod=readonly", "-race", "-count=1",
                 "github.com/longbridge/openapi-go/http", "-run", "^TestHubHTTPInstanceIsolation$")
-            run("go", "test", "-modfile=" + str(mod), "-mod=readonly", "-race", "-count=1", "./runtime")
+            run("go", "test", "-modfile=" + str(mod), "-mod=readonly", "-race", "-count=1", "./live/runtime")
         elif args.command == "build":
             build(mod, args.target, args.output, digest, "auto")
         else:

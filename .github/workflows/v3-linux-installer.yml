@@ -10,6 +10,9 @@ on:
       - 'persist/**'
       - 'storage/**'
       - 'owner/**'
+      - 'go.mod'
+      - 'go.sum'
+      - 'tools/architecture/**'
   push:
     branches: [v3, 'feat/v3-isolated-deployment', 'feat/v3-unified-deployment']
     paths:
@@ -20,6 +23,9 @@ on:
       - 'persist/**'
       - 'storage/**'
       - 'owner/**'
+      - 'go.mod'
+      - 'go.sum'
+      - 'tools/architecture/**'
 permissions:
   contents: read
 jobs:

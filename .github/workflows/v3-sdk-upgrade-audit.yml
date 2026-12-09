@@ -8,9 +8,6 @@ permissions:
 jobs:
   sdk-upgrade:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: live
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -30,4 +27,4 @@ jobs:
           git diff -- go.mod go.sum
       - run: go test -race -count=1 ./...
       - run: go vet ./...
-      - run: go run . candle-sdk-audit
+      - run: go run ./live candle-sdk-audit
