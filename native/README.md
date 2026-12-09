@@ -74,3 +74,11 @@ History opens. ResolveDesktopMember is an explicit owner-locked identity
 probe without a database. Real-account identity stability across fresh
 OAuth grants remains to be verified; unbound old caches must not be
 silently attributed to a member.
+
+### Active chart minute refresh
+
+`RefreshMinute(ctx, symbol, calendarVersion)` runs one bounded regular-session
+history refresh against the same persistent quota and coalescer as SyncHistory.
+The calendar version must be explicit; closed/unknown days perform no fetch.
+This is provider history reconciliation, not native candlestick push, and
+never generates OHLCV from quote samples. No worker is started by the API.
