@@ -36,6 +36,22 @@ def inventory(root, module_dirs):
     return packages
 
 
+def check_layers(packages):
+    # Direct production imports; tests may exercise cross-layer contracts.
+    core = ("hub", "storage", "persist", "adjustment", "calendar", "historysync", "realtime", "owner", "researchview")
+    def under(path, prefix):
+        return path == prefix or path.startswith(prefix + "/")
+    for full, edges in packages.items():
+        p = full.removeprefix(MODULE + "/")
+        for dep in edges["Imports"]:
+            d = dep.removeprefix(MODULE + "/")
+            if p.startswith("internal/config") or p.startswith("internal/provider/longbridge") or p.startswith("internal/transport/httpapi"):
+                # Initial extracted leaves require no other repository packages.
+                raise SystemExit("extracted leaf imports repository package: " + p + " -> " + d)
+            if any(under(p, x) for x in core) and not "/cmd/" in p and any(under(d, x) for x in ("live", "cmd", "internal/transport", "internal/provider", "internal/cli")):
+                raise SystemExit("forbidden core dependency: " + p + " -> " + d)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", type=Path)
@@ -52,6 +68,7 @@ def main():
     for p in required:
         if MODULE+"/"+p not in packages:
             raise SystemExit("missing production package: " + p)
+    check_layers(packages)
     report = {"module": MODULE, "source_commit": run("git", "rev-parse", "HEAD").strip(),
               "package_count": len(packages), "packages": packages}
     if args.baseline:

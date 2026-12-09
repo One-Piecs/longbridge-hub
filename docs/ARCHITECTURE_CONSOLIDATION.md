@@ -43,3 +43,16 @@ against the exact three-module baseline using a detached temporary worktree.
 It uploads the JSON package graph only if the package set and edges are
 identical. Future P2 intentionally changes this graph and must update the
 comparison to a reviewed boundary policy rather than retain equality forever.
+
+## P2 first extraction
+
+Config syntax, private file loading and installed-path resolution move to
+internal/config. Semantic validation remains in runtime for now. Upstream
+proxy parsing and HTTP client construction move to internal/provider/longbridge;
+CLI global proxy application remains explicitly in runtime. HTTP admission,
+cancellation and draining move to internal/transport/httpapi. Compatibility
+wrappers preserve existing callers and tests. CI replaces the P1 graph-equality
+step with current graph export and forbidden direct production import checks.
+The extracted leaves must not import other repository packages; core may not
+import runtime, CLI or the new provider/transport adapters. This is not yet
+a complete architecture DAG or an HTTP-independent Engine.

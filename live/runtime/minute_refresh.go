@@ -10,12 +10,13 @@ import (
 	"time"
 
 	"github.com/One-Piecs/longbridge-hub/v3/calendar"
+	hubconfig "github.com/One-Piecs/longbridge-hub/v3/internal/config"
 	"github.com/One-Piecs/longbridge-hub/v3/historysync"
 	"github.com/One-Piecs/longbridge-hub/v3/hub"
 	"github.com/One-Piecs/longbridge-hub/v3/storage"
 )
 
-var minuteRefreshKeys=[]string{"LB_HUB_MINUTE_REFRESH","LB_HUB_MINUTE_SYMBOLS","LB_HUB_MINUTE_CALENDAR_VERSION","LB_HUB_MINUTE_INTERVAL","LB_HUB_MINUTE_BATCHES","LB_HUB_MINUTE_REPAIR"}
+var minuteRefreshKeys=hubconfig.MinuteRefreshKeys()
 
 func readMinuteRefresh(env func(string)string,pc persistenceConfig)(historysync.MinuteRunnerConfig,error){
 	var c historysync.MinuteRunnerConfig

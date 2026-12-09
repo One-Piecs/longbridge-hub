@@ -12,7 +12,7 @@ import(
 	"os"
 	"path/filepath"
 	"net/url"
-	"regexp"
+	hubconfig "github.com/One-Piecs/longbridge-hub/v3/internal/config"
 	"runtime"
 	"strings"
 	"time"
@@ -20,8 +20,7 @@ import(
 	"github.com/One-Piecs/longbridge-hub/v3/owner"
 	"github.com/longbridge/openapi-go/oauth"
 )
-var clientIDPattern=regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
-func validOAuthClientID(id string)bool{return clientIDPattern.MatchString(id)}
+func validOAuthClientID(id string)bool{return hubconfig.ValidOAuthClientID(id)}
 func liveDataDir(dir string)(string,error){
 	if dir!=""{return dir,nil}
 	base,e:=os.UserConfigDir();if e!=nil{return "",fmt.Errorf("set LB_HUB_DATA")}

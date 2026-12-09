@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	hubconfig "github.com/One-Piecs/longbridge-hub/v3/internal/config"
 
 	"github.com/longbridge/openapi-go/quote"
 )
@@ -63,7 +64,7 @@ type Runtime struct {
 // credentials are explicit, and no CLI-only proxy initialization is used.
 func New(cfg Config)(*Runtime,error){
 	allowed:=map[string]bool{}
-	for _,k:=range managedKeys{allowed[k]=true}
+	for _,k:=range hubconfig.Keys(){allowed[k]=true}
 	v:=make(map[string]string,len(cfg.Values))
 	for k,val:=range cfg.Values{
 		if !allowed[k]||len(val)>4096||strings.ContainsAny(val,"\x00\r\n")||strings.TrimSpace(val)!=val{return nil,fmt.Errorf("invalid embedded config value")}
