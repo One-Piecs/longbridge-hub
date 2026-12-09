@@ -108,3 +108,22 @@ seconds, 12 active series/minute is only a theoretical upper bound before
 wire latency and limiter contention; 60 seconds is not a guaranteed SLA.
 Old transport-generation initial quote snapshots are discarded; pending
 candle notices are cleared along with old events at epoch invalidation.
+
+## Shared recovery admission
+
+The HTTP quote batcher also handles periodic subscription quote refresh
+when constructed by MarketGateway. Requests overlapping its 40 ms window
+share one symbol union and limiter admission; higher priority waiters
+promote that batch. Initial subscription seed behavior is unchanged.
+A batch has at most 1024 pending callers, a 30-second lifetime after
+flush, and cancels when its last active caller leaves or the gateway
+closes. Distinct windows may still require separate vendor calls.
+
+Fresh raw all-session US intraday requests for up to 20 rows share the
+same in-flight 20-row vendor query as the Hub candle audit, while each
+HTTP caller receives only its requested tail. Other count, adjustment,
+symbol, period and session keys remain distinct. There is no TTL replay
+on the fresh path. The audit checks the actual fetch start against its
+local repair cut and discards a result that started before that cut.
+An overlapping active request may therefore defer an audit until its
+next scheduled attempt; it cannot rebase a closed row with an old cut.

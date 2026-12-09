@@ -1,0 +1,45 @@
+package hub
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+)
+
+var errFreshCandleBeforeCut=errors.New("shared candle snapshot started before audit cut")
+
+type freshCandleResult struct{
+	rows []NormalizedCandlestick
+	started time.Time
+}
+
+// Only in-flight work is shared; finished results are never reused as
+// fresh snapshots. The existing limiter remains the global admission gate.
+type freshCandleCoordinator struct{
+	upstream UpstreamQuoteClient
+	limiter *PriorityRateLimiter
+	sf *Singleflight[freshCandleResult]
+}
+
+func newFreshCandleCoordinator(upstream UpstreamQuoteClient,limiter *PriorityRateLimiter)*freshCandleCoordinator{
+	return &freshCandleCoordinator{upstream:upstream,limiter:limiter,sf:NewSingleflight[freshCandleResult]()}
+}
+
+func(c *freshCandleCoordinator)fetch(ctx context.Context,symbol string,period PeriodKey,count int,adjust AdjustMode,session SessionMode,priority Priority)(freshCandleResult,bool,error){
+	wireCount:=count
+	if count>0&&count<=candleAuditPage&&adjust==AdjustNone&&session==SessionAll&&MustDetectMarket(symbol)==MarketUS&&isMinutePeriod(period){
+		wireCount=candleAuditPage
+	}
+	key:=fmt.Sprintf("%s:%s:%d:%s:%s",symbol,period,wireCount,adjust,session)
+	result,shared,err:=c.sf.DoPriority(ctx,key,priority,func(sharedCtx context.Context)(freshCandleResult,error){
+		return ScheduleTyped(c.limiter,sharedCtx,priority,"candlesticks",func(inner context.Context)(freshCandleResult,error){
+			started:=time.Now()
+			rows,err:=c.upstream.Candlesticks(inner,symbol,period,wireCount,adjust,session)
+			return freshCandleResult{rows:sortCandlesCopy(rows),started:started},err
+		})
+	})
+	if err!=nil{return freshCandleResult{},shared,err}
+	if count>0&&len(result.rows)>count{result.rows=result.rows[len(result.rows)-count:]}
+	return result,shared,nil
+}

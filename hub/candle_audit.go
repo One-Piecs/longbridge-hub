@@ -60,13 +60,26 @@ func (h *SubscriptionHub) auditOneCandleSeries() {
 	repairer,_:=h.upstream.(closedCandleRepairer)
 	var cut *candleAuditCut
 	if repairer!=nil {cut=repairer.captureCandleAudit(symbol,period)}
+	// A shared vendor request must not predate this local repair cut.
+	cutAt:=time.Now()
 	h.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(h.ctx, 10*time.Second)
 	defer cancel()
-	rows, err := ScheduleTyped(h.limiter, ctx, PriorityLow, "ws.audit_candles", func(c context.Context) ([]NormalizedCandlestick,error) {
-		return h.upstream.Candlesticks(c,symbol,period,candleAuditPage,AdjustNone,session)
-	})
+	var rows []NormalizedCandlestick
+	var err error
+	if h.freshCandles!=nil{
+		var result freshCandleResult
+		result,_,err=h.freshCandles.fetch(ctx,symbol,period,candleAuditPage,AdjustNone,session,PriorityLow)
+		// A client may already have started the shared fetch before our
+		// repair cut. Never rebase closed history from that older cut.
+		if err==nil&&result.started.Before(cutAt){err=errFreshCandleBeforeCut}
+		rows=result.rows
+	}else{
+		rows,err=ScheduleTyped(h.limiter,ctx,PriorityLow,"ws.audit_candles",func(c context.Context)([]NormalizedCandlestick,error){
+			return h.upstream.Candlesticks(c,symbol,period,candleAuditPage,AdjustNone,session)
+		})
+	}
 	h.mu.Lock()
 	if h.closed || h.upstreamEpoch != epoch || h.candleSubs[key] != target ||
 		target.refCount <= 0 || target.bootstrap != nil || target.session != session {

@@ -158,6 +158,7 @@ type MarketGateway struct {
 	staticBatcher *SymbolBatcher[NormalizedStaticInfo]
 
 	sfCandles  *Singleflight[[]NormalizedCandlestick]
+	freshCandles *freshCandleCoordinator
 	sfDepth    *Singleflight[NormalizedDepth]
 	sfTrades   *Singleflight[[]NormalizedTrade]
 	sfIntraday *Singleflight[[]NormalizedIntradayLine]
@@ -192,6 +193,15 @@ func NewMarketGateway(opts MarketGatewayOptions) *MarketGateway {
 	if setter, ok := opts.Upstream.(interface{ SetWireLimiter(*PriorityRateLimiter) }); ok {
 		setter.SetWireLimiter(limiter)
 	}
+	quoteBatcher := NewSymbolBatcher(SymbolBatcherOptions[NormalizedQuote]{
+		Window:       40 * time.Millisecond,
+		MaxBatchSize: 500,
+		Limiter:      limiter,
+		Label:        "quote",
+		KeyOf:        func(item NormalizedQuote) string { return item.Symbol },
+		FetchBatch:   opts.Upstream.Quote,
+	})
+	freshCandles:=newFreshCandleCoordinator(opts.Upstream,limiter)
 	subs := NewSubscriptionHub(SubscriptionHubOptions{
 		Upstream:         opts.Upstream,
 		Limiter:          limiter,
@@ -199,6 +209,8 @@ func NewMarketGateway(opts MarketGatewayOptions) *MarketGateway {
 		UnifiedUSSessions: cfg.UnifiedUSSessions,
 		UnsubGrace:       time.Duration(cfg.UnsubGraceMs) * time.Millisecond,
 		Now:              nowFn,
+		quoteBatcher: quoteBatcher,
+		freshCandles: freshCandles,
 	})
 
 	g := &MarketGateway{
@@ -210,6 +222,8 @@ func NewMarketGateway(opts MarketGatewayOptions) *MarketGateway {
 		startedAt:     nowFn(),
 		quoteTTL:      time.Duration(cfg.QuoteTTLMs) * time.Millisecond,
 		staticTTL:     time.Duration(cfg.StaticTTLMs) * time.Millisecond,
+		quoteBatcher: quoteBatcher,
+		freshCandles: freshCandles,
 		quoteCache:    NewTTLCache[string, NormalizedQuote](2000, nowFn),
 		staticCache:   NewTTLCache[string, NormalizedStaticInfo](4000, nowFn),
 		klineCache:    NewTTLCache[string, []NormalizedCandlestick](2000, nowFn),
@@ -224,14 +238,6 @@ func NewMarketGateway(opts MarketGatewayOptions) *MarketGateway {
 		sfNews:        NewSingleflight[[]NormalizedNewsItem](),
 	}
 
-	g.quoteBatcher = NewSymbolBatcher(SymbolBatcherOptions[NormalizedQuote]{
-		Window:       40 * time.Millisecond,
-		MaxBatchSize: 500,
-		Limiter:      limiter,
-		Label:        "quote",
-		KeyOf:        func(item NormalizedQuote) string { return item.Symbol },
-		FetchBatch:   opts.Upstream.Quote,
-	})
 	g.staticBatcher = NewSymbolBatcher(SymbolBatcherOptions[NormalizedStaticInfo]{
 		Window:       40 * time.Millisecond,
 		MaxBatchSize: 500,
@@ -505,11 +511,20 @@ func (g *MarketGateway) getCandlesticks(ctx context.Context, symbol string, peri
 		}
 	}
 
-	bars, coalesced, err := g.sfCandles.DoPriority(ctx, cacheKey, priority, func(c context.Context) ([]NormalizedCandlestick, error) {
-		return ScheduleTyped(g.Limiter, c, priority, "candlesticks", func(inner context.Context) ([]NormalizedCandlestick, error) {
-			return g.upstream.Candlesticks(inner, symbol, period, count, adjust, session)
+	var bars []NormalizedCandlestick
+	var coalesced bool
+	var err error
+	if fresh {
+		var result freshCandleResult
+		result,coalesced,err=g.freshCandles.fetch(ctx,symbol,period,count,adjust,session,priority)
+		bars=result.rows
+	} else {
+		bars,coalesced,err=g.sfCandles.DoPriority(ctx, cacheKey, priority, func(c context.Context) ([]NormalizedCandlestick, error) {
+			return ScheduleTyped(g.Limiter, c, priority, "candlesticks", func(inner context.Context) ([]NormalizedCandlestick, error) {
+				return g.upstream.Candlesticks(inner, symbol, period, count, adjust, session)
+			})
 		})
-	})
+	}
 	if err != nil {
 		return KlineResult{}, err
 	}

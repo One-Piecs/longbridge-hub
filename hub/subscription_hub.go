@@ -188,6 +188,8 @@ type SubscriptionHub struct {
 	unsubGrace           time.Duration
 	now                  func() time.Time
 	quoteRefreshInterval time.Duration
+	quoteBatcher *SymbolBatcher[NormalizedQuote]
+	freshCandles *freshCandleCoordinator
 	ctx                  context.Context
 	cancel               context.CancelFunc
 	quoteBroadcastMu     sync.Mutex
@@ -250,6 +252,8 @@ type SubscriptionHubOptions struct {
 	UnsubGrace           time.Duration
 	Now                  func() time.Time
 	QuoteRefreshInterval time.Duration
+	quoteBatcher *SymbolBatcher[NormalizedQuote]
+	freshCandles *freshCandleCoordinator
 }
 
 func NewSubscriptionHub(opts SubscriptionHubOptions) *SubscriptionHub {
@@ -274,6 +278,8 @@ func NewSubscriptionHub(opts SubscriptionHubOptions) *SubscriptionHub {
 		unsubGrace:           opts.UnsubGrace,
 		now:                  nowFn,
 		quoteRefreshInterval: interval,
+		quoteBatcher: opts.quoteBatcher,
+		freshCandles: opts.freshCandles,
 		ctx:                  hubCtx,
 		cancel:               hubCancel,
 		nextClientID:         1,
@@ -1515,9 +1521,17 @@ func (h *SubscriptionHub) refreshQuoteBatch(generations []*marketSubEntry, epoch
 	}
 	ctx, cancel := context.WithTimeout(h.ctx, quoteRefreshTimeout)
 	defer cancel()
-	snapshots, err := ScheduleTyped(h.limiter, ctx, PriorityLow, "ws.refresh_quote", func(c context.Context) ([]NormalizedQuote, error) {
-		return h.upstream.Quote(c, symbols)
-	})
+	var snapshots []NormalizedQuote
+	var err error
+	if h.quoteBatcher!=nil{
+		var result BatchResult[NormalizedQuote]
+		result,err=h.quoteBatcher.Request(ctx,symbols,PriorityLow)
+		for _,sym:=range symbols{if q,ok:=result.Items[sym];ok{snapshots=append(snapshots,q)}}
+	}else{
+		snapshots,err=ScheduleTyped(h.limiter,ctx,PriorityLow,"ws.refresh_quote",func(c context.Context)([]NormalizedQuote,error){
+			return h.upstream.Quote(c,symbols)
+		})
+	}
 	h.quoteBroadcastMu.Lock()
 	defer h.quoteBroadcastMu.Unlock()
 	h.mu.Lock()
