@@ -1,0 +1,35 @@
+name: V3 formatting bootstrap
+on:
+  push:
+    branches: [feat/v3-unified-deployment]
+    paths: ['.github/workflows/v3-format-bootstrap.yml']
+permissions:
+  contents: write
+jobs:
+  format:
+    if: github.ref == 'refs/heads/feat/v3-unified-deployment'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache: false
+      - name: Format tracked Go sources and verify idempotence
+        shell: bash
+        run: |
+          set -euo pipefail
+          git ls-files -z -- '*.go' | xargs -0 -r gofmt -w
+          remaining=$(git ls-files -z -- '*.go' | xargs -0 -r gofmt -l)
+          test -z "$remaining"
+          git diff --check
+          git diff --stat
+          git diff --name-only
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- '*.go'
+          git commit --allow-empty -m 'style: gofmt tracked Go sources'
+          git push origin "HEAD:refs/heads/format/v3-${GITHUB_SHA}"
+          git rev-parse HEAD
