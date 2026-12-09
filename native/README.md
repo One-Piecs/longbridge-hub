@@ -88,3 +88,10 @@ same isolated provider connection with explicit regular/all session and
 provider forward adjustment, bounded recent/offset admission lanes. It
 never writes the research store. Provider candle finality and realtime
 entitlement remain unknown; trade-driven streaming is not implemented here.
+
+Native SDK reconnect prerequisite: remember a union of acknowledged quote
+and trade subtypes per symbol; partial acknowledged unsubscribe removes
+only its subtype. Existing authenticated loopback resume/reauth test now
+checks quote then trade subscription, both restored after reconnect, and
+partial trade unsubscribe retaining quote. This is transport state only;
+it does not enable production trade aggregation or claim continuity.
