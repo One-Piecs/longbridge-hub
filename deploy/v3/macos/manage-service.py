@@ -123,6 +123,8 @@ class Service:
                 require(self.cli("doctor",True).returncode==0,"offline preflight failed")
                 require(self.cli("auth").returncode==0,"authorization failed; left stopped")
                 self.start(True)
+                if self.cli("permissions").returncode!=0:
+                    print("V3 authorized; cached permission profile unavailable",file=sys.stderr)
             elif op=="status":return self.cli("status").returncode
             elif op in ("enable","disable"):self.login(op=="enable")
             elif op=="uninstall":

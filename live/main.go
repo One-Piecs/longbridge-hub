@@ -98,6 +98,9 @@ func main() {
 		ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM);defer stop()
 		if err:=runAuth(ctx,os.Stdout,path);err!=nil{log.Fatal(err)};return
 	}
+	if len(os.Args)==4&&os.Args[2]=="--env-file"&&os.Args[1]=="permissions"{
+		os.Exit(managedPermissions(os.Args[3],os.Stdout))
+	}
 	if len(os.Args)==4&&os.Args[2]=="--env-file"&&(os.Args[1]=="status"||os.Args[1]=="quiescent"){
 		if os.Args[1]=="quiescent"{if err:=managedQuiescent(os.Args[3]);err!=nil{log.Fatal(err)};return}
 		code:=managedStatus(os.Args[3],os.Stdout)

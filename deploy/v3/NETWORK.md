@@ -83,3 +83,10 @@ on the existing WS client, at most one attempt per minute, no retry or new
 connection. GET health never triggers refresh. LAN access is denied. Member ID and
 credentials are never returned. Only the local owner may request this
 view; LAN readers cannot access detailed account permission metadata.
+
+After successful managed OAuth and restart, all three service wrappers
+print the cached permission diagnostic on a best-effort basis. This is
+not an additional authorization or readiness gate. Run independently:
+`longbridge-hub-v3 permissions --env-file ABS_PATH`.
+Exit 0 means profile reported, 2 means unknown or auth_required, 1 means
+invalid/unavailable response. No provider request or token on argv.

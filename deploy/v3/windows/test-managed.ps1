@@ -65,6 +65,7 @@ function Invoke-MockBin {
     switch ($args[0]) {
         'quiescent' { if ($script:task -and $script:task.State -eq 'Running') { $global:LASTEXITCODE=1 } }
         'doctor' {}
+        'permissions' {}
         'auth' {
             if ($script:failAuth) { $global:LASTEXITCODE=1 }
             else { $script:authorized=$true }

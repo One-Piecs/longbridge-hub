@@ -181,7 +181,8 @@ case "$op" in
     stop_service || fail 'stop not confirmed'
     preflight
     if ! "$bin" auth --env-file "$cfg"; then fail 'authorization failed; service left stopped'; fi
-    start_service require-auth;;
+    start_service require-auth
+    "$bin" permissions --env-file "$cfg" || echo 'V3 authorized; cached permission profile unavailable' >&2;;
   uninstall)
     stop_service || fail 'stop not confirmed'
     ctl disable "$name" || fail 'cannot disable user unit'

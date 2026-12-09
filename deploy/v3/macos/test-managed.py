@@ -40,7 +40,7 @@ class Mock(manager.Service):
         self.calls.append((op,))
         rc=0;out=""
         if op=="quiescent":rc=int(self.running)
-        elif op=="doctor":pass
+        elif op in ("doctor","permissions"):pass
         elif op=="auth":
             rc=int(self.fail_auth)
             if not rc:self.authorized=True

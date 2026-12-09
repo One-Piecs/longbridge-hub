@@ -131,7 +131,7 @@ function Invoke-V3Operation([string]$Operation) {
             'start' { Start-V3 }
             'stop' { Stop-V3 }
             'restart' { Assert-NoV2;Stop-V3;Start-V3 }
-            'auth' { Assert-NoV2;Stop-V3;Invoke-Check 'doctor';Invoke-Check 'auth';Start-V3 $true }
+            'auth' { Assert-NoV2;Stop-V3;Invoke-Check 'doctor';Invoke-Check 'auth';Start-V3 $true; & $bin permissions --env-file $config; if ($LASTEXITCODE -ne 0) { Write-Warning 'V3 authorized; cached permission profile unavailable' } }
             'status' { & $bin status --env-file $config; exit $LASTEXITCODE }
             {$_ -in @('enable','disable')} {
                 $login=$Operation -eq 'enable'
