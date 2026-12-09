@@ -295,6 +295,7 @@ func (s *HubServer) routesHandler() http.Handler {
 				"session":   session,
 				"candles":   res.Candles,
 				"source":    res.Source,
+				"fresh":     q.Get("fresh") == "1" && res.Source == "upstream",
 				"coalesced": res.Coalesced,
 			}, headOnly)
 

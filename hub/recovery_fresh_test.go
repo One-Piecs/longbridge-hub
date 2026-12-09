@@ -40,6 +40,9 @@ func TestRecoveryFreshSnapshotsBypassCaches(t *testing.T) {
 				t.Fatalf("%s request %d: upstream calls=%d want=%d", tc.path, i, got, want)
 			}
 			if i == 2 {
+				if payload["fresh"] != true {
+					t.Fatalf("fresh response missing explicit confirmation: %v", payload)
+				}
 				if source, exists := payload["source"]; exists && source != "upstream" {
 					t.Fatalf("fresh kline source=%v", source)
 				}

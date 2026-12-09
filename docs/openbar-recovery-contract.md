@@ -14,3 +14,8 @@ alerts or orders. Use this option only for active recovery and budgeted checks,
 not on every frame.
 
 Validation: `go test -count=1 -run TestRecoveryFreshSnapshotsBypassCaches ./hub`.
+
+Successful fresh requests explicitly return `"fresh": true`. A legacy Hub
+may ignore the query parameter, so consumers must not infer freshness from
+zero cache hits or a successful HTTP status alone. This is proof of the
+request path, not of vendor data entitlement or event-time freshness.

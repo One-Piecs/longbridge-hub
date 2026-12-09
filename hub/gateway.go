@@ -98,6 +98,7 @@ type GatewayHealth struct {
 }
 
 type QuotesResponse struct {
+	Fresh          bool              `json:"fresh,omitempty"`
 	Quotes         []NormalizedQuote `json:"quotes"`
 	CacheHitCount  int               `json:"cacheHitCount"`
 	StreamHitCount int               `json:"streamHitCount"`
@@ -434,6 +435,7 @@ func (g *MarketGateway) getQuotes(ctx context.Context, symbols []string, priorit
 		}
 	}
 	return QuotesResponse{
+		Fresh:          fresh,
 		Quotes:         quotes,
 		CacheHitCount:  cacheHitCount,
 		StreamHitCount: streamHitCount,
