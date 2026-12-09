@@ -86,6 +86,13 @@ managed_switch(){
     bash "$here/stage-upgrade.sh" --prebuilt --sha256 "$target" "$candidate" || fail 'candidate verification failed'
   fi
   [[ ! -L "$staged" ]] && private "$staged" 600 && [[ $(upgrade_hash "$staged") == "$target" ]] || fail 'invalid staged candidate'
+  # Revalidate a staged copy (including retained rollback binaries) before
+  # service interruption, not merely after the stop.
+  (
+    check=$(mktemp -d "$app/.upgrade-verify.XXXXXXXX") || exit 1
+    trap 'rm -rf -- "$check"' EXIT
+    bash "$here/verify-prebuilt.sh" "$target" "$staged" "$check/candidate"
+  ) || fail 'staged candidate identity check failed'
   current=$(state) || fail 'cannot inspect prior service state'
   case "$current" in
     inactive|failed) prior=inactive;;

@@ -71,7 +71,10 @@ deny bash "$switch" --sha256 "$new"
 touch "$data/market.db-wal"
 deny bash "$switch" --sha256 "$new" --backup "$tmp/sidecar-rejected"
 rm "$data/market.db-wal"
-bash "$switch" --sha256 "$new" --backup "$tmp/backup"
+deny bash "$switch" --sha256 "$new" --backup "$tmp/wrong-snapshot" --expect-market "$(printf '%064d' 0)"
+[[ $(sha256sum < "$bin") == "$old  -" && $(sha256sum "$data/market.db") == "$before" ]]
+dbhash=$(sha256sum < "$data/market.db"); dbhash=${dbhash%% *}
+bash "$switch" --sha256 "$new" --backup "$tmp/backup" --expect-market "$dbhash"
 cmp "$bin" "$tmp/new"
 [[ $(sha256sum "$data/market.db") == "$before" ]]
 [[ -s "$tmp/backup/MANIFEST.json" ]]

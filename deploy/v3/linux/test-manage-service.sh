@@ -23,7 +23,16 @@ case "$*" in
     [[ ${MOCK_START_FAIL:-0} == 0 ]] || exit 1
     if [[ -n ${MOCK_FAIL_DIGEST:-} ]]; then
       h=$(sha256sum < "$HOME/.local/lib/longbridge-hub-v3/longbridge-hub-v3")
-      [[ ${h%% *} != "$MOCK_FAIL_DIGEST" ]] || exit 1
+      if [[ ${h%% *} == "$MOCK_FAIL_DIGEST" ]]; then
+        if [[ ${MOCK_MUTATE_DB:-0} == 1 ]]; then
+          python3 - "$HOME/.longbridge-hub-v3/market.db" <<'PYDB'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as c:
+    c.execute("INSERT INTO commits(observed_at) VALUES(999)")
+PYDB
+        fi
+        exit 1
+      fi
     fi;;
   '--user stop longbridge-hub-v3.service') echo inactive > "$HOME/state";;
   '--user enable longbridge-hub-v3.service'|'--user add-wants default.target longbridge-hub-v3.service') touch "$HOME/enabled";;
@@ -131,6 +140,35 @@ try:
     call("--upgrade","--binary",str(new),"--sha256",digest,ok=False)
     assert active.read_bytes()==candidate.read_bytes() and state.read_text().strip()=="active"
     factor.unlink()
+    # Real V6 market fixture, explicit backup permission and byte-preserving
+    # binary rollback. The mocked new binary does not normally write data.
+    import sqlite3
+    data=home/".longbridge-hub-v3"
+    db=data/"market.db"
+    root=pathlib.Path(sys.argv[1]).resolve().parents[2]
+    with sqlite3.connect(db) as c:
+        c.executescript((root/"storage/schema.sql").read_text())
+        for n in range(2,7):
+            c.executescript((root/f"storage/migration_{n}.sql").read_text())
+        c.execute("INSERT INTO commits(observed_at) VALUES(42)")
+    db.chmod(0o600)
+    initial=db.read_bytes()
+    call("--upgrade","--binary",str(new),"--sha256",digest,ok=False)
+    assert active.read_bytes()==candidate.read_bytes() and state.read_text().strip()=="active"
+    call("--upgrade","--binary",str(new),"--sha256",digest,"--permit-backup",ok=False,env={"MOCK_FAIL_DIGEST":digest})
+    assert active.read_bytes()==candidate.read_bytes() and db.read_bytes()==initial and not journal.exists()
+    assert list(data.glob("pre-switch.*/market/MANIFEST.json"))
+    call("--upgrade","--binary",str(new),"--sha256",digest,"--permit-backup",ok=False,env={"MOCK_FAIL_DIGEST":digest,"MOCK_MUTATE_DB":"1"})
+    assert active.read_bytes()==new.read_bytes() and journal.exists() and state.read_text().strip()=="inactive"
+    mutated=db.read_bytes()
+    assert mutated!=initial
+    call("--recover-upgrade",ok=False)
+    assert db.read_bytes()==mutated and active.read_bytes()==new.read_bytes() and journal.exists()
+    # Fixture-only reset to verify recovery; production never restores this
+    # way, and must retain/reconcile the changed database offline.
+    db.write_bytes(initial)
+    call("--recover-upgrade")
+    assert active.read_bytes()==candidate.read_bytes() and not journal.exists() and state.read_text().strip()=="active"
     call("--disable");assert not (home/"enabled").exists()
     call("--enable")
     data=home/".longbridge-hub-v3"
