@@ -223,7 +223,11 @@ func (s *HubServer) routesHandler() http.Handler {
 				s.handleRouteError(w, err)
 				return
 			}
-			data, err := s.gateway.GetQuotes(ctx, symbols, priority)
+			getQuotes := s.gateway.GetQuotes
+			if q.Get("fresh") == "1" {
+				getQuotes = s.gateway.GetFreshQuotes
+			}
+			data, err := getQuotes(ctx, symbols, priority)
 			if err != nil {
 				s.handleRouteError(w, err)
 				return
@@ -274,7 +278,11 @@ func (s *HubServer) routesHandler() http.Handler {
 				s.handleRouteError(w, err)
 				return
 			}
-			res, err := s.gateway.GetCandlesticks(ctx, symbol, period, count, adjust, session, priority)
+			getCandles := s.gateway.GetCandlesticks
+			if q.Get("fresh") == "1" {
+				getCandles = s.gateway.GetFreshCandlesticks
+			}
+			res, err := getCandles(ctx, symbol, period, count, adjust, session, priority)
 			if err != nil {
 				s.handleRouteError(w, err)
 				return

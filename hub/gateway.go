@@ -381,12 +381,26 @@ func (g *MarketGateway) GetHealth(ctx context.Context) (GatewayHealth, error) {
 }
 
 func (g *MarketGateway) GetQuotes(ctx context.Context, symbols []string, priority Priority) (QuotesResponse, error) {
+	return g.getQuotes(ctx, symbols, priority, false)
+}
+
+// GetFreshQuotes bypasses both the live subscription and TTL caches. It
+// retains the shared batcher and rate limiter; callers must merge by event time.
+func (g *MarketGateway) GetFreshQuotes(ctx context.Context, symbols []string, priority Priority) (QuotesResponse, error) {
+	return g.getQuotes(ctx, symbols, priority, true)
+}
+
+func (g *MarketGateway) getQuotes(ctx context.Context, symbols []string, priority Priority, fresh bool) (QuotesResponse, error) {
 	results := make(map[string]NormalizedQuote, len(symbols))
 	var missing []string
 	cacheHitCount := 0
 	streamHitCount := 0
 
 	for _, sym := range symbols {
+		if fresh {
+			missing = append(missing, sym)
+			continue
+		}
 		if live, ok := g.Subscriptions.GetLiveQuote(sym); ok {
 			results[sym] = live
 			streamHitCount++
@@ -468,21 +482,24 @@ func (g *MarketGateway) GetStaticInfo(ctx context.Context, symbols []string, pri
 }
 
 func (g *MarketGateway) GetCandlesticks(ctx context.Context, symbol string, period PeriodKey, count int, adjust AdjustMode, session SessionMode, priority Priority) (KlineResult, error) {
-	if liveBars, ok := g.Subscriptions.GetLiveCandlesticks(symbol, period, count, adjust, session); ok {
-		return KlineResult{
-			Candles:   liveBars,
-			Source:    "stream",
-			Coalesced: false,
-		}, nil
-	}
+	return g.getCandlesticks(ctx, symbol, period, count, adjust, session, priority, false)
+}
 
+// GetFreshCandlesticks returns an upstream snapshot, not the potentially
+// incomplete live series. The existing singleflight and limiter still apply.
+func (g *MarketGateway) GetFreshCandlesticks(ctx context.Context, symbol string, period PeriodKey, count int, adjust AdjustMode, session SessionMode, priority Priority) (KlineResult, error) {
+	return g.getCandlesticks(ctx, symbol, period, count, adjust, session, priority, true)
+}
+
+func (g *MarketGateway) getCandlesticks(ctx context.Context, symbol string, period PeriodKey, count int, adjust AdjustMode, session SessionMode, priority Priority, fresh bool) (KlineResult, error) {
 	cacheKey := fmt.Sprintf("%s:%s:%d:%s:%s", symbol, period, count, adjust, session)
-	if cached, ok := g.klineCache.Get(cacheKey); ok {
-		return KlineResult{
-			Candles:   cached,
-			Source:    "cache",
-			Coalesced: false,
-		}, nil
+	if !fresh {
+		if liveBars, ok := g.Subscriptions.GetLiveCandlesticks(symbol, period, count, adjust, session); ok {
+			return KlineResult{Candles: liveBars, Source: "stream"}, nil
+		}
+		if cached, ok := g.klineCache.Get(cacheKey); ok {
+			return KlineResult{Candles: cached, Source: "cache"}, nil
+		}
 	}
 
 	bars, coalesced, err := g.sfCandles.DoPriority(ctx, cacheKey, priority, func(c context.Context) ([]NormalizedCandlestick, error) {
