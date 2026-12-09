@@ -1,6 +1,7 @@
 package historyapi
 
 import (
+	"github.com/One-Piecs/longbridge-hub/v3/internal/authpolicy"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -24,11 +25,7 @@ type FactorWriter interface {
 	Register(context.Context,adjustment.FactorSet)(adjustment.Record,error)
 }
 
-func ValidFactorAdminToken(admin,reader string)bool{
-	if len(admin)<32||len(admin)>256||subtle.ConstantTimeCompare([]byte(admin),[]byte(reader))==1{return false}
-	for _,c:=range admin{if c<33||c>126{return false}}
-	return true
-}
+func ValidFactorAdminToken(admin,reader string)bool{return authpolicy.ValidFactorAdminToken(admin,reader)}
 
 // Reject duplicate or case-variant JSON keys before decoding the typed
 // FactorSet. Exact byte hashing is not enough to resolve ambiguous JSON.

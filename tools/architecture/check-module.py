@@ -45,8 +45,10 @@ def check_layers(packages):
         p = full.removeprefix(MODULE + "/")
         for dep in edges["Imports"]:
             d = dep.removeprefix(MODULE + "/")
-            if any(under(p, x) for x in ("internal/config","internal/entitlement","internal/cli")):
+            if any(under(p, x) for x in ("internal/authpolicy","internal/entitlement","internal/cli")):
                 raise SystemExit("extracted leaf imports repository package: " + p + " -> " + d)
+            if under(p, "internal/config") and d not in ("calendar","hub","historysync","storage","internal/authpolicy"):
+                raise SystemExit("unexpected config dependency: " + p + " -> " + d)
             if under(p, "internal/provider/longbridge") and d not in ("internal/entitlement", "internal/config", "calendar", "hub", "storage", "historysync"):
                 raise SystemExit("unexpected provider dependency: " + p + " -> " + d)
             if under(p, "internal/engine") and d not in ("adjustment","historysync","persist","storage"):

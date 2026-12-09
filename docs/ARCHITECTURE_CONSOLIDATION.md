@@ -93,3 +93,11 @@ The HTTP history adapter borrows resources; a single idempotent Close drains
 flights and closes both stores before returning. Existing wire routes and
 budgets remain unchanged. This is a resource boundary, not yet the public
 transport-independent Engine API.
+
+P2 typed policies: quote limits, persistence opt-in and local budgets, and
+minute refresh target validation now live in internal/config and depend on
+core types rather than historyapi.Config. The shared factor admin token
+rule is extracted to internal/authpolicy; the public historyapi validator
+remains compatible. Runtime translates validated history policy into legacy
+HTTP adapter config. Native Engine will receive policies without requiring
+HTTP tokens; this legacy config parser still requires them as before.
