@@ -70,3 +70,10 @@ SQLite schema/identity preflight move to internal/diagnostics. The runtime
 continues to validate configuration before delegating; CLI exit codes and
 wire responses stay compatible. The doctor does not acquire an owner lock
 or certify readiness; the caller must ensure database quiescence.
+
+P2 CLI split: internal/cli dispatches the existing commands through explicit
+operation callbacks, arguments and streams. It does not import runtime,
+SDK or storage and does not call os.Exit. The process entry still owns
+signal handling and exit. Command matrix tests cover old and new aliases,
+invalid arguments, exit codes and schema output. No production entry path
+relocation yet; deployment build identity remains /live.

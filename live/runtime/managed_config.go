@@ -42,6 +42,10 @@ func readManagedConfig(r io.Reader)(map[string]string,error){
 	values,err:=readManagedValues(r);if err!=nil{return nil,err};return validateManagedValues(values)
 }
 func runManaged(path string, diagnostic bool, out io.Writer) error {
+	ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM);defer stop()
+	return runManagedContext(ctx,path,diagnostic,out)
+}
+func runManagedContext(ctx context.Context,path string, diagnostic bool, out io.Writer) error {
 	values, err := loadManagedConfig(path)
 	if err != nil {
 		return err
@@ -49,7 +53,6 @@ func runManaged(path string, diagnostic bool, out io.Writer) error {
 	if diagnostic {
 		return doctor(func(k string) string { return values[k] }, out)
 	}
-	ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM);defer stop()
 	return runRuntime(ctx,func(k string)string{return values[k]},cliQuoteFactory,nil)
 }
 

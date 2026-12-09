@@ -45,7 +45,7 @@ def check_layers(packages):
         p = full.removeprefix(MODULE + "/")
         for dep in edges["Imports"]:
             d = dep.removeprefix(MODULE + "/")
-            if any(under(p, x) for x in ("internal/config","internal/entitlement")):
+            if any(under(p, x) for x in ("internal/config","internal/entitlement","internal/cli")):
                 raise SystemExit("extracted leaf imports repository package: " + p + " -> " + d)
             if any(under(p, x) for x in ("internal/provider/longbridge","internal/transport/httpapi","internal/diagnostics")) and d != "internal/entitlement":
                 raise SystemExit("unexpected adapter dependency: " + p + " -> " + d)

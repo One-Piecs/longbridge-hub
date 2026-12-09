@@ -2,6 +2,8 @@ package runtime
 
 import (
 	"context"
+	"io"
+	"github.com/One-Piecs/longbridge-hub/v3/internal/cli"
 	"errors"
 	"fmt"
 	"strings"
@@ -114,63 +116,16 @@ func (p *provider) History(c context.Context, q hub.Query) (hub.Series, error) {
 	return r, nil
 }
 func Main() {
-	if len(os.Args)>=2&&os.Args[1]=="serve-child"{
-		if len(os.Args)!=4||os.Args[2]!="--env-file"{log.Fatal("usage: serve-child --env-file ABS_PATH")}
-		ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM);defer stop()
-		if err:=runChild(ctx,os.Args[3],os.Stdin);err!=nil{log.Fatal(err)}
-		return
-	}
-	if len(os.Args)>=2&&os.Args[1]=="auth"{
-		path:=""
-		if len(os.Args)==4&&os.Args[2]=="--env-file"{path=os.Args[3];if !filepath.IsAbs(path){log.Fatal("auth requires an absolute env-file path")}}else if len(os.Args)!=2{log.Fatal("usage: longbridge-hub-v3 auth [--env-file ABS_PATH]")}
-		ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM);defer stop()
-		if err:=runAuth(ctx,os.Stdout,path);err!=nil{log.Fatal(err)};return
-	}
-	if len(os.Args)==4&&os.Args[2]=="--env-file"&&os.Args[1]=="permissions"{
-		os.Exit(managedPermissions(os.Args[3],os.Stdout))
-	}
-	if len(os.Args)==4&&os.Args[2]=="--env-file"&&(os.Args[1]=="status"||os.Args[1]=="quiescent"){
-		if os.Args[1]=="quiescent"{if err:=managedQuiescent(os.Args[3]);err!=nil{log.Fatal(err)};return}
-		code:=managedStatus(os.Args[3],os.Stdout)
-		os.Exit(code)
-	}
-	if len(os.Args)==4&&os.Args[2]=="--env-file"&&(os.Args[1]=="serve"||os.Args[1]=="doctor"){
-		if err:=runManaged(os.Args[3],os.Args[1]=="doctor",os.Stdout);err!=nil{log.Fatal(err)};return
-	}
-	if len(os.Args)==2&&os.Args[1]=="version"{if err:=writeVersion(os.Stdout);err!=nil{log.Fatal(err)};return}
-	if len(os.Args)==2&&os.Args[1]=="serve"{if err:=run();err!=nil{log.Fatal(err)};return}
-	if len(os.Args)>=2&&os.Args[1]=="trade-probe"{
-		ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM)
-		defer stop()
-		if err:=runTradeProbe(ctx,os.Args[2:],os.Stdout);err!=nil{log.Fatal(err)}
-		return
-	}
-	if len(os.Args) == 2 && os.Args[1] == "candle-sdk-audit" {
-		if err := writeCandleSDKAudit(os.Stdout); err != nil { log.Fatal(err) }
-		return
-	}
-	if len(os.Args) == 3 && (os.Args[1] == "serve-config" || os.Args[1] == "doctor-config") {
-		if err := runManaged(os.Args[2], os.Args[1] == "doctor-config", os.Stdout); err != nil {
-			log.Fatal(err)
-		}
-		return
-	}
-	if len(os.Args) == 2 && os.Args[1] == "schema-version" {
-		fmt.Println(doctorSchemaVersion)
-		return
-	}
-	if len(os.Args) == 2 && os.Args[1] == "doctor" {
-		if err := doctor(os.Getenv, os.Stdout); err != nil {
-			log.Fatal(err)
-		}
-		return
-	}
-	if len(os.Args) != 1 {
-		log.Fatal("usage: longbridge-hub-v3 [serve|auth|version|doctor|schema-version|candle-sdk-audit|trade-probe FLAGS|serve-config ABS_PATH|doctor-config ABS_PATH]")
-	}
-	if err := run(); err != nil {
-		log.Fatal(err)
-	}
+ ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM)
+ code,err:=cli.Dispatch(ctx,os.Args[1:],os.Stdin,os.Stdout,cli.Commands{
+  Serve:runContext,Managed:runManagedContext,Auth:runAuth,Child:runChild,
+  Permissions:managedPermissions,Status:managedStatus,Quiescent:managedQuiescent,
+  Version:writeVersion,Doctor:func(w io.Writer)error{return doctor(os.Getenv,w)},
+  Audit:writeCandleSDKAudit,TradeProbe:runTradeProbe,SchemaVersion:doctorSchemaVersion,
+ })
+ stop()
+ if err!=nil{log.Print(err)}
+ if code!=0{os.Exit(code)}
 }
 
 func run() error {
