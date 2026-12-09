@@ -22,6 +22,7 @@ func NewHubCachedQuote(ctx context.Context,id,home string,client *stdhttp.Client
  if err:=ctx.Err();err!=nil{return nil,err}
  auth,err:=oauth.NewHubCachedOAuth(id,home,client)
  if err!=nil{return nil,err}
+ if err=auth.HubPrepareAccess(ctx);err!=nil{return nil,err}
  httpClient,err:=sdkhttp.New(sdkhttp.WithClient(client),sdkhttp.WithOAuthClient(auth),sdkhttp.WithURL(sdkhttp.DefaultHttpUrl),sdkhttp.WithLanguage(openapi.LanguageEN),sdkhttp.WithHubQuiet())
  if err!=nil{return nil,err}
  return newHubQuote(ctx,httpClient,DefaultQuoteUrl,proxy)

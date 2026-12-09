@@ -3,6 +3,7 @@ package oauth
 import (
 	"context"
 	"encoding/json"
+ "errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -92,4 +93,42 @@ func TestHubFreshOAuthAuthorization(t *testing.T){
  cancelled,cancelNow:=context.WithCancel(context.Background());cancelNow()
  if err:=hubAuthorizeFresh(cancelled,"cancelled",home,server.URL,0,client,func(string){t.Error("cancelled authorization opened browser")});err==nil{t.Fatal("cancel ignored")}
  if calls.Load()!=1{t.Fatal(calls.Load())}
+}
+
+
+func TestHubExpiredOAuthRefresh(t *testing.T){
+ home:=t.TempDir()
+ dir:=filepath.Join(home,".longbridge","openapi","tokens")
+ if err:=os.MkdirAll(dir,0700);err!=nil{t.Fatal(err)}
+ var calls atomic.Int32
+ server:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+  calls.Add(1)
+  if r.ParseForm()!=nil||r.Form.Get("grant_type")!="refresh_token"{t.Error("unexpected request")}
+  w.Header().Set("Content-Type","application/json")
+  switch r.Form.Get("refresh_token"){
+  case "expired-grant":w.WriteHeader(400);io.WriteString(w,`{"error":"invalid_grant"}`)
+  case "temporary":w.WriteHeader(503);io.WriteString(w,`{"error":"temporarily_unavailable"}`)
+  default:io.WriteString(w,`{"access_token":"fixture-renewed","refresh_token":"fixture-rotated","expires_in":7200,"token_type":"Bearer"}`)
+  }
+ }))
+ defer server.Close()
+ client:=server.Client();client.Timeout=2*time.Second
+ for _,tc:=range []struct{id,refresh string;wantAuth,wantFailure bool}{
+ {"valid","fixture-refresh",false,false},{"rejected","expired-grant",true,true},{"temporary","temporary",false,true},{"missing","",true,true},
+ }{
+  raw,_:=json.Marshal(oauthToken{AccessToken:"expired-fixture",RefreshToken:tc.refresh,ExpiresAt:time.Now().Add(-time.Hour).Unix()})
+  path:=filepath.Join(dir,tc.id)
+  if err:=os.WriteFile(path,raw,0600);err!=nil{t.Fatal(err)}
+  before:=calls.Load()
+  o,err:=newHubCachedOAuth(tc.id,home,server.URL,client)
+  if calls.Load()!=before{t.Fatal("constructor performed I/O")}
+  if err==nil{err=o.HubPrepareAccess(context.Background())}
+  if (err!=nil)!=tc.wantFailure||errors.Is(err,ErrNoToken)!=tc.wantAuth{t.Fatal(tc.id,err)}
+  if tc.refresh==""{if calls.Load()!=before{t.Fatal("missing refresh contacted provider")}}else if calls.Load()!=before+1{t.Fatal("unexpected retry count",tc.id,calls.Load()-before)}
+  after,err:=os.ReadFile(path);if err!=nil{t.Fatal(err)}
+  if tc.wantFailure{if string(after)!=string(raw){t.Fatal("failed refresh replaced cache")}}else{
+   var got oauthToken
+   if json.Unmarshal(after,&got)!=nil||got.AccessToken!="fixture-renewed"||got.RefreshToken!="fixture-rotated"{t.Fatal("refreshed cache missing")}
+  }
+ }
 }

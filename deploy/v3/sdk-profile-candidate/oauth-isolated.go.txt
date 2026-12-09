@@ -41,7 +41,7 @@ func newHubCachedOAuth(id,home,base string,client *http.Client)(*OAuth,error){
 	opened,e:=f.Stat();if e!=nil||!os.SameFile(st,opened){return nil,ErrNoToken}
 	raw,e:=io.ReadAll(io.LimitReader(f,32769));if e!=nil||len(raw)>32768{return nil,ErrNoToken}
 	var tok oauthToken
-	if json.Unmarshal(raw,&tok)!=nil||strings.TrimSpace(tok.AccessToken)==""||tok.isExpired(){return nil,ErrNoToken}
+	if json.Unmarshal(raw,&tok)!=nil||strings.TrimSpace(tok.AccessToken)==""||(tok.isExpired()&&strings.TrimSpace(tok.RefreshToken)==""){return nil,ErrNoToken}
 	// Retain the actual client and path for all subsequent token requests.
 	// The caller owns transport lifetime; clone client policy to avoid
 	// accidental reassignment after construction.
@@ -95,4 +95,19 @@ func hubAuthorizeFresh(ctx context.Context,id,home,base string,port int,client *
  if err=ctx.Err();err!=nil{return err}
  if err=os.Link(temp.Name(),path);err!=nil{return errors.New("cannot publish fresh OAuth cache")}
  return nil
+}
+
+
+// HubPrepareAccess attempts at most one automatic refresh before quote
+// initialization. A rejected refresh grant requires explicit authorization;
+// network errors remain retryable failures, never an implicit browser flow.
+func(o *OAuth) HubPrepareAccess(ctx context.Context)error{
+ if o==nil||o.hubHTTPClient==nil||ctx==nil{return ErrNoToken}
+ _,err:=o.AccessToken(ctx)
+ if ctx.Err()!=nil{return ctx.Err()}
+ if err==nil{return nil}
+ var response *oauth2.RetrieveError
+ if errors.As(err,&response)&&response.ErrorCode=="invalid_grant"{return ErrNoToken}
+ if errors.Is(err,ErrNoToken){return ErrNoToken}
+ return errors.New("cached OAuth refresh failed")
 }

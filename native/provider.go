@@ -29,7 +29,7 @@ func providerFactory(c Config, lockDir string) (engine.Factory, error) {
 	if !lbprovider.IsolatedSDKAvailable() {
 		return nil, ErrAuthorizedUnavailable
 	}
-	o := lbprovider.IsolatedOptions{ClientID: c.ClientID, Home: filepath.Dir(lockDir)}
+	o := lbprovider.IsolatedOptions{ClientID: c.ClientID, Home: filepath.Dir(lockDir), ExpectedMemberID: c.ExpectedMemberID}
 	if proxy != nil {
 		o.ProxyURL = proxy.String()
 	}

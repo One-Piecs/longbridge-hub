@@ -4,6 +4,7 @@ package native
 
 import (
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +23,9 @@ func DefaultQuotePolicy() QuotePolicy { return hub.DefaultQuotePolicy() }
 // from the process environment. DataDir must be absolute. The OS user home
 // supplies the same provider owner location as standalone Hub.
 type Config struct {
+	// ExpectedMemberID, when set, is verified against the authenticated quote
+	// profile before opening any history. Never derive it from ClientID.
+	ExpectedMemberID string
 	DataDir     string
 	ClientID    string
 	ProxyURL    string
@@ -50,6 +54,9 @@ func options(c Config) (engine.Options, error) {
 		return engine.Options{}, ErrInvalid
 	}
 	if c.ClientID != "" && !hubconfig.ValidOAuthClientID(c.ClientID) {
+		return engine.Options{}, ErrInvalid
+	}
+	if c.ExpectedMemberID != "" && (!validMemberID(c.ExpectedMemberID) || c.ClientID == "") {
 		return engine.Options{}, ErrInvalid
 	}
 	if c.ClientID == "" && c.ProxyURL != "" {
@@ -83,4 +90,9 @@ func options(c Config) (engine.Options, error) {
 	o.Basis = hubconfig.HistoryBasis
 	o.HistoryOptions = engine.HistoryOptions{Guard: guard, FactorSource: h.FactorSource}
 	return o, nil
+}
+
+func validMemberID(id string) bool {
+	n, err := strconv.ParseUint(id, 10, 64)
+	return err == nil && n > 0 && strconv.FormatUint(n, 10) == id
 }

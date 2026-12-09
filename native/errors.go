@@ -36,6 +36,7 @@ var (
 	ErrCapacity                     = hub.ErrCapacity
 	ErrUnsupported                  = hub.ErrUnsupported
 	ErrOwnerHeld                    = owner.ErrHeld
+	ErrMemberMismatch = lbprovider.ErrMemberMismatch
 	ErrAuthRequired                 = engine.ErrAuthRequired
 	ErrNotReady                     = errors.New("native engine not ready")
 	ErrAlreadyUsed                  = errors.New("native engine already used")

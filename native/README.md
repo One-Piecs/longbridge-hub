@@ -65,3 +65,12 @@ browser authorization API for desktop applications. Close the old Engine
 first. The per-user provider lock covers registration and the transient
 loopback PKCE callback; no market listener or token is returned. A stock
 SDK build rejects the operation. Never log the authorization URL.
+
+Native cached startup now accepts expired access tokens with a refresh grant
+and makes a bounded refresh before quote initialization; invalid_grant is
+auth_required, transient errors are startup failures, neither starts a
+browser. ExpectedMemberID checks the authenticated raw quote profile before
+History opens. ResolveDesktopMember is an explicit owner-locked identity
+probe without a database. Real-account identity stability across fresh
+OAuth grants remains to be verified; unbound old caches must not be
+silently attributed to a member.

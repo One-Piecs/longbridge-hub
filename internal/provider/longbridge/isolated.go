@@ -15,6 +15,8 @@ import (
 // deliberately no fallback to config.New or a subprocess.
 var ErrIsolatedSDKUnavailable = errors.New("verified isolated SDK required")
 
+var ErrMemberMismatch = errors.New("provider member identity missing or mismatched")
+
 // IsolatedSDKAvailable reports the build capability only; it does not check account authorization.
 func IsolatedSDKAvailable() bool { return isolatedSDKAvailable }
 
@@ -22,6 +24,7 @@ type IsolatedOptions struct {
 	ClientID string
 	Home     string
 	ProxyURL string
+	ExpectedMemberID string
 }
 
 // OpenIsolated is an internal provider factory candidate. The caller must
