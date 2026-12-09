@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -30,17 +31,13 @@ func installedAuthConfig() (string, error) {
 	return filepath.Join(base, "longbridge-hub-v3", "hub.env"), nil
 }
 
-func registerProductionClient(ctx context.Context) (string, error) {
+func registerProductionClientWithProxy(ctx context.Context, proxy *url.URL) (string, error) {
 	// SDK staging is deliberately not mixed with production registrations.
 	if os.Getenv("LONGBRIDGE_ENV") == "staging" {
 		return "", fmt.Errorf("automatic registration supports production only; configure a staging client explicitly")
 	}
-	transport := &http.Transport{Proxy: http.ProxyFromEnvironment, TLSHandshakeTimeout: 10*time.Second}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{
-		Transport: transport, Timeout: 30 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	client:=upstreamHTTPClient(proxy,30*time.Second)
+	defer client.CloseIdleConnections()
 	return registerClient(ctx, client, registrationEndpoint)
 }
 

@@ -213,10 +213,14 @@ func runTradeProbe(ctx context.Context,args []string,w io.Writer)error{
 	defer lock.Release()
 	listener,e:=net.Listen("tcp4","127.0.0.1:44131");if e!=nil{return fmt.Errorf("cannot reserve V3 loopback port: %w",e)}
 	defer listener.Close()
+	proxy,e:=readUpstreamProxy(os.Getenv);if e!=nil{return e}
+	if e=applyUpstreamProxy(proxy);e!=nil{return e}
 	authCtx,cancelAuth:=context.WithTimeout(ctx,2*time.Minute);defer cancelAuth()
 	o:=oauth.New(id).OnOpenURL(func(u string){fmt.Fprintln(os.Stderr,"Authorize:",u)})
 	if e=o.Build(authCtx);e!=nil{return fmt.Errorf("OAuth failed")}
 	cfg,e:=config.New(config.WithOAuthClient(o));if e!=nil{return fmt.Errorf("config failed")}
+	if e=configureSDKProxy(cfg,proxy);e!=nil{return e}
+	if cfg.Client!=nil{defer cfg.Client.CloseIdleConnections()}
 	client,e:=sdkhttp.NewFromCfg(cfg);if e!=nil{return fmt.Errorf("SDK HTTP initialization failed")}
 	p:=newTradeProbe(c)
 	p.mu.Lock();p.recordLocked("context_create_start","",time.Now(),0,0);p.mu.Unlock()

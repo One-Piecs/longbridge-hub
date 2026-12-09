@@ -12,6 +12,7 @@ import (
 
 var managedKeys = append([]string{
 	"LB_CLIENT_ID", "LB_HUB_TOKEN", "LB_HUB_DATA", "LB_HUB_PERSIST",
+	"LB_HUB_SOCKS5_PROXY", "LB_HUB_UPSTREAM_PROXY",
 	"LB_HUB_PERSIST_ALLOWED", "LB_HUB_DATA_SCOPE", "LB_HUB_HISTORY_REQUESTS",
 	"LB_HUB_HISTORY_SYMBOLS", "LB_HUB_HISTORY_WINDOW",
 	"LB_HUB_FACTOR_SOURCE", "LB_HUB_FACTOR_IMPORT_ALLOWED", "LB_HUB_FACTOR_ADMIN_TOKEN",
@@ -63,6 +64,7 @@ func validateManagedValues(values map[string]string)(map[string]string,error){
 		return nil, fmt.Errorf("require managed token of at least 16 characters")
 	}
 	if id:=values["LB_CLIENT_ID"];id!=""&&!validOAuthClientID(id){return nil,fmt.Errorf("invalid managed client ID")}
+	if _,err:=readUpstreamProxy(func(k string)string{return values[k]});err!=nil{return nil,err}
 	if _, err := readQuotePolicy(func(k string) string { return values[k] }); err != nil {
 		return nil, err
 	}

@@ -153,6 +153,8 @@ func runContext(parent context.Context) error {
 	if len(token)<16 {return fmt.Errorf("set LB_HUB_TOKEN of at least 16 characters")}
 	if id!=""&&!validOAuthClientID(id){return fmt.Errorf("invalid LB_CLIENT_ID")}
 
+	proxy,e:=readUpstreamProxy(os.Getenv)
+	if e!=nil{return e}
 	qp, e := readQuotePolicy(os.Getenv)
 	if e != nil {
 		return e
@@ -178,6 +180,7 @@ func runContext(parent context.Context) error {
 		return fmt.Errorf("cannot reserve V3 loopback port: %w", e)
 	}
 	defer listener.Close()
+	if e=applyUpstreamProxy(proxy);e!=nil{return e}
 	o,e:=loadCachedOAuth(id,time.Now())
 	if e!=nil{
 		log.Print("V3 started in auth_required mode; run the independent auth command with the service stopped, then restart")
@@ -190,6 +193,8 @@ func runContext(parent context.Context) error {
 	if e != nil {
 		return fmt.Errorf("config failed")
 	}
+	if e=configureSDKProxy(cfg,proxy);e!=nil{return e}
+	if cfg.Client!=nil{defer cfg.Client.CloseIdleConnections()}
 	q, e := quote.NewFromCfg(cfg)
 	if e != nil {
 		return fmt.Errorf("quote context failed")

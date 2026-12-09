@@ -11,6 +11,7 @@ import(
 	"net/http"
 	"os"
 	"path/filepath"
+	"net/url"
 	"regexp"
 	"runtime"
 	"strings"
@@ -103,23 +104,28 @@ func runAuth(parent context.Context,out io.Writer,path string)error{
 		if e!=nil{return e}
 	}
 	var id,dir string
+	var proxy *url.URL
 	var e error
 	if path!=""{
 		var values map[string]string
 		values,e=loadManagedConfig(path)
 		if e!=nil{return e}
 		id,dir=values["LB_CLIENT_ID"],values["LB_HUB_DATA"]
+		proxy,e=readUpstreamProxy(func(k string)string{return values[k]})
 	}else{
 		id,dir,e=authSettings(path)
 		if e!=nil{return e}
+		proxy,e=readUpstreamProxy(os.Getenv)
 	}
+	if e!=nil{return e}
 	lock,e:=owner.Acquire(dir);if e!=nil{return fmt.Errorf("stop V3 and all other account owners before auth: %w",e)}
 	defer lock.Release()
 	ln,e:=net.Listen("tcp4","127.0.0.1:44131");if e!=nil{return fmt.Errorf("stop V3 before auth: cannot reserve loopback port")}
 	defer ln.Close()
 	ctx,cancel:=context.WithTimeout(parent,5*time.Minute);defer cancel()
+	if e=applyUpstreamProxy(proxy);e!=nil{return e}
 	if path!=""{
-		id,e=ensureManagedClient(ctx,path,dir,registerProductionClient)
+		id,e=ensureManagedClient(ctx,path,dir,func(c context.Context)(string,error){return registerProductionClientWithProxy(c,proxy)})
 		if e!=nil{return e}
 	}
 	o:=oauth.New(id).OnOpenURL(func(u string){fmt.Fprintln(out,"Authorize in your browser:",u)})
