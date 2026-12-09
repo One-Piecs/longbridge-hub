@@ -56,7 +56,11 @@ schema-version) echo 6;;
 doctor|auth)
   [[ "\$2" == --env-file && "\$3" == "\$HOME/.config/longbridge-hub-v3/hub.env" ]] || exit 1
   echo "\$1" >> "\$HOME/bin.log"
-  if [[ "\$1" == auth ]]; then [[ "\${MOCK_AUTH_FAIL:-0}" == 0 ]] || exit 1; touch "\$HOME/authorized"; fi;;
+  if [[ "\$1" == auth ]]; then
+    if grep -qx 'LB_CLIENT_ID=' "\$3"; then sed -i 's/^LB_CLIENT_ID=$/LB_CLIENT_ID=fixture-client/' "\$3"; fi
+    [[ "\${MOCK_AUTH_FAIL:-0}" == 0 ]] || exit 1
+    touch "\$HOME/authorized"
+  fi;;
 *) exit 1;;
 esac
 EOF
@@ -99,10 +103,8 @@ try:
     call("--version","v3","--binary",sys.argv[2],"--sha256",sys.argv[3],"--enable")
     assert state.read_text().strip()=="active" and (home/"enabled").exists()
     assert call("--status",ok=False).returncode==2
-    before=(home/"bin.log").read_text()
-    call("--auth",ok=False)
-    assert state.read_text().strip()=="active" and (home/"bin.log").read_text()==before
-    cfg.write_text(cfg.read_text().replace("LB_CLIENT_ID=\n","LB_CLIENT_ID=fixture-client\n"))
+    call("--auth",ok=False,env={"MOCK_AUTH_FAIL":"1"})
+    assert state.read_text().strip()=="inactive" and "LB_CLIENT_ID=fixture-client" in cfg.read_text()
     call("--auth")
     assert state.read_text().strip()=="active" and "auth\n" in (home/"bin.log").read_text()
     call("--status")

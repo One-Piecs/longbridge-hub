@@ -38,7 +38,7 @@ no linger changes or sudo). A missing client ID is a healthy degraded
 
 ```sh
 ./deploy/linux/deploy.sh --version v3 --binary /path/to/candidate --sha256 TRUSTED_DIGEST --enable
-# Configure LB_CLIENT_ID in the private hub.env, then:
+# First auth registers and saves a V3 client if the ID is blank:
 ./deploy/linux/deploy.sh --auth
 ./deploy/linux/deploy.sh --status
 ./deploy/linux/deploy.sh --restart
@@ -46,7 +46,7 @@ no linger changes or sudo). A missing client ID is a healthy degraded
 ./deploy/linux/deploy.sh --uninstall
 ```
 
-The auth workflow checks the registered client ID, stops the V3 unit, validates
+The auth workflow stops the V3 unit, validates
 the offline configuration, performs explicit OAuth, and starts the unit only
 on success, requiring authenticated status ok after restart. Failed authorization leaves it stopped. No browser authorization
 during service start. Starting requires the standard unmodified local user unit,
@@ -70,7 +70,7 @@ the old behavior. Managed upgrade/rollback now preserve the prior service state.
 # Independent authorization and degraded startup
 
 The V3 binary accepts `auth` as a separate interactive command. Fill the
-registered client ID in the private installed hub.env first. Stop all account
+registered client ID in the private installed hub.env only if using a pre-existing dedicated client. Otherwise the explicit auth command registers one and saves it before browser authorization. Stop all account
 owners, including the V3 service (the command holds the V3 owner lock and
 reserves its loopback port), then run as the service user:
 
@@ -83,7 +83,7 @@ systemctl --user start longbridge-hub-v3.service
 The auth command reads LB_CLIENT_ID/LB_HUB_DATA from the environment for a
 manual instance; otherwise it reads the standard private installed config
 as data, not shell. It verifies that the SDK's cache exists and is unexpired,
-not provider entitlements. Client registration remains manual. Cross-platform managed configuration can use `auth --env-file ABS_PATH`, `serve --env-file ABS_PATH` and `doctor --env-file ABS_PATH` (absolute LB_HUB_DATA required in those files). The explicit file never inherits a different client ID or data directory from the environment. The original serve-config / doctor-config commands remain compatible; empty client ID now passes configuration preflight, with doctor reporting client_id_configured=false. SDK cache is
+not provider entitlements. Explicit managed auth registers a public PKCE production client only when the ID is missing. The client ID is saved before browser authorization so a failed/canceled browser flow can reuse it. No response body or registration access token is logged or stored. Registration uses the documented production endpoint, does not retry ambiguous failures, and requires a trusted private config directory without concurrent edits. No registration during serve, doctor or installation. Manual environment-only auth still requires an existing client ID. Cross-platform managed configuration can use `auth --env-file ABS_PATH`, `serve --env-file ABS_PATH` and `doctor --env-file ABS_PATH` (absolute LB_HUB_DATA required in those files). The explicit file never inherits a different client ID or data directory from the environment. The original serve-config / doctor-config commands remain compatible; empty client ID now passes configuration preflight, with doctor reporting client_id_configured=false. SDK cache is
 shared by client ID under ~/.longbridge/openapi/tokens; use a dedicated V3
 client ID, do not authorize concurrently with V2 or another owner.
 The SDK's callback port is 60355. Interactive URL is printed only by auth

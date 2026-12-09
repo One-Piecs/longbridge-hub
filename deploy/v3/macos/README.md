@@ -16,7 +16,7 @@ client ID blank and persistence disabled, and does not load the agent.
 Existing destination paths are refused. Inspect any partial installation;
 do not delete an existing database to retry.
 
-Edit the private hub.env: registered LB_CLIENT_ID, no shell quoting or
+Optionally set a dedicated registered LB_CLIENT_ID in the private hub.env; explicit auth registers one if blank. No shell quoting or
 expansion. Retain the generated token. For persistence, explicitly confirm
 data retention rights and specify documented scope and local quota fields.
 Do not change the installed data path. Verify OAuth SDK cache ownership;
@@ -27,8 +27,8 @@ process. A local port guard is not an account-wide lock.
 ```sh
 app="$HOME/Library/Application Support/longbridge-hub-v3"
 "$app/longbridge-hub-v3" doctor-config "$app/hub.env"
-# Initial OAuth, if needed: run in foreground, then stop it before loading agent.
-"$app/longbridge-hub-v3" serve-config "$app/hub.env"
+# Initial OAuth, if needed: run independent auth before loading agent.
+"$app/longbridge-hub-v3" auth --env-file "$app/hub.env"
 # After the foreground process has completely exited:
 launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.one-piecs.longbridge-hub-v3.plist"
 launchctl kickstart "gui/$(id -u)/com.one-piecs.longbridge-hub-v3"

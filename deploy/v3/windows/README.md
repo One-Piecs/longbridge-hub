@@ -15,7 +15,7 @@ on-demand only, interactive logged-in user, no automatic trigger.
 Installation does not register the task, start OAuth or call the provider.
 Inspect partial installations; do not delete existing databases to retry.
 
-Edit hub.env with the registered LB_CLIENT_ID, preserve the generated token.
+Optionally set a dedicated registered LB_CLIENT_ID in hub.env; explicit auth registers one if blank. Preserve the generated token.
 The managed file accepts literal KEY=value, not PowerShell expressions,
 quotes, shell expansion or extra variables. Use UTF-8 without BOM. Confirm
 actual data retention rights before enabling persistence and setting local
@@ -32,8 +32,8 @@ $app = Join-Path $env:LOCALAPPDATA 'longbridge-hub-v3'
 $bin = Join-Path $app 'longbridge-hub-v3.exe'
 $config = Join-Path $app 'hub.env'
 & $bin doctor-config $config
-# If required, foreground OAuth; stop it before task start:
-& $bin serve-config $config
+# If required, independent OAuth before task start:
+& $bin auth --env-file $config
 .\deploy\v3\windows\register-task.ps1
 Start-ScheduledTask -TaskName 'longbridge-hub-v3' -TaskPath '\'
 Invoke-RestMethod 'http://127.0.0.1:44131/health'

@@ -95,12 +95,33 @@ func authSettings(path string)(string,string,error){
 	dir,e:=liveDataDir(dir);return id,dir,e
 }
 func runAuth(parent context.Context,out io.Writer,path string)error{
-	id,dir,e:=authSettings(path);if e!=nil{return e}
+	// Only an explicitly invoked auth command may register a client.
+	// An environment client ID without a file remains manual mode.
+	if path=="" && os.Getenv("LB_CLIENT_ID")=="" {
+		var e error
+		path,e=installedAuthConfig()
+		if e!=nil{return e}
+	}
+	var id,dir string
+	var e error
+	if path!=""{
+		var values map[string]string
+		values,e=loadManagedConfig(path)
+		if e!=nil{return e}
+		id,dir=values["LB_CLIENT_ID"],values["LB_HUB_DATA"]
+	}else{
+		id,dir,e=authSettings(path)
+		if e!=nil{return e}
+	}
 	lock,e:=owner.Acquire(dir);if e!=nil{return fmt.Errorf("stop V3 and all other account owners before auth: %w",e)}
 	defer lock.Release()
 	ln,e:=net.Listen("tcp4","127.0.0.1:44131");if e!=nil{return fmt.Errorf("stop V3 before auth: cannot reserve loopback port")}
 	defer ln.Close()
 	ctx,cancel:=context.WithTimeout(parent,5*time.Minute);defer cancel()
+	if path!=""{
+		id,e=ensureManagedClient(ctx,path,dir,registerProductionClient)
+		if e!=nil{return e}
+	}
 	o:=oauth.New(id).OnOpenURL(func(u string){fmt.Fprintln(out,"Authorize in your browser:",u)})
 	if e=o.Build(ctx);e!=nil{return fmt.Errorf("OAuth authorization failed")}
 	home,e:=os.UserHomeDir()

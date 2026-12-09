@@ -178,7 +178,6 @@ case "$op" in
   disable) ctl disable "$name" || fail 'cannot disable user unit';;
   auth)
     v2_stopped || fail 'stop V2 and all other account owners before authorization'
-    grep -Eq '^LB_CLIENT_ID=[A-Za-z0-9][A-Za-z0-9._-]{0,127}$' "$cfg" || fail 'configure a registered client ID first'
     stop_service || fail 'stop not confirmed'
     preflight
     if ! "$bin" auth --env-file "$cfg"; then fail 'authorization failed; service left stopped'; fi
