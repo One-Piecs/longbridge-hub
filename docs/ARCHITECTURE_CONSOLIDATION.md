@@ -301,3 +301,7 @@ tracked Go files (178 changed). The formatter verified idempotence and
 whitespace before publishing its temporary ref. Development and release
 CI now require canonical gofmt on all tracked Go files. The one-shot
 formatting workflow is removed after adoption; ordinary CI is read-only.
+
+The Windows formatter gate exposed checkout line-ending differences. Go source
+checkout is now explicitly LF through .gitattributes, preserving canonical
+source bytes and the same strict gofmt gate on every platform.
