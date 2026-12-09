@@ -67,7 +67,7 @@ def build(mod, target, out, digest, vcs):
     with tempfile.TemporaryDirectory(prefix=".v3-build-", dir=out.parent) as temp:
         binary = Path(temp) / ("hub.exe" if goos == "windows" else "hub")
         run("go", "build", "-modfile=" + str(mod), "-buildvcs=" + vcs, "-mod=readonly",
-            "-trimpath", "-ldflags=-X main.profilePatchSHA256=" + digest, "-o", binary, ".", env=env)
+            "-trimpath", "-ldflags=-X github.com/One-Piecs/longbridge-hub/v3/live/runtime.profilePatchSHA256=" + digest, "-o", binary, ".", env=env)
         if os.path.lexists(out):
             raise ValueError("output appeared during build")
         os.link(binary, out)
@@ -109,7 +109,7 @@ def main():
         if args.command == "test":
             run("go", "test", "-modfile=" + str(mod), "-mod=readonly", "-race", "-count=1",
                 "github.com/longbridge/openapi-go/quote", "-run", "^TestHubRawProfileCandidate$")
-            run("go", "test", "-modfile=" + str(mod), "-mod=readonly", "-race", "-count=1", ".")
+            run("go", "test", "-modfile=" + str(mod), "-mod=readonly", "-race", "-count=1", "./runtime")
         elif args.command == "build":
             build(mod, args.target, args.output, digest, "auto")
         else:

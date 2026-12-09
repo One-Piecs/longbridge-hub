@@ -69,7 +69,7 @@ jobs:
           bash deploy/v3/linux/test-paired-backup.sh
       - name: Offline live doctor and port guard
         working-directory: live
-        run: go test -race -count=1 -run '^(TestDoctorOffline|TestLivePortConflictBeforeProvider|TestManagedConfig|TestCapabilities)$' .
+        run: go test -race -count=1 -run '^(TestDoctorOffline|TestLivePortConflictBeforeProvider|TestManagedConfig|TestCapabilities)$' ./runtime
   candidates:
     runs-on: ubuntu-latest
     timeout-minutes: 30
