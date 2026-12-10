@@ -223,7 +223,11 @@ func (s *HubServer) routesHandler() http.Handler {
 				s.handleRouteError(w, err)
 				return
 			}
-			data, err := s.gateway.GetQuotes(ctx, symbols, priority)
+			getQuotes := s.gateway.GetQuotes
+			if q.Get("fresh") == "1" {
+				getQuotes = s.gateway.GetFreshQuotes
+			}
+			data, err := getQuotes(ctx, symbols, priority)
 			if err != nil {
 				s.handleRouteError(w, err)
 				return
@@ -274,7 +278,11 @@ func (s *HubServer) routesHandler() http.Handler {
 				s.handleRouteError(w, err)
 				return
 			}
-			res, err := s.gateway.GetCandlesticks(ctx, symbol, period, count, adjust, session, priority)
+			getCandles := s.gateway.GetCandlesticks
+			if q.Get("fresh") == "1" {
+				getCandles = s.gateway.GetFreshCandlesticks
+			}
+			res, err := getCandles(ctx, symbol, period, count, adjust, session, priority)
 			if err != nil {
 				s.handleRouteError(w, err)
 				return
@@ -287,8 +295,13 @@ func (s *HubServer) routesHandler() http.Handler {
 				"session":   session,
 				"candles":   res.Candles,
 				"source":    res.Source,
+				"fresh":     q.Get("fresh") == "1" && res.Source == "upstream",
 				"coalesced": res.Coalesced,
 			}, headOnly)
+
+		case "/v1/kline/http-diagnostic":
+			// Explicit, read-only transport probe. Never serves chart caches.
+			s.handleHTTPCandleDiagnostic(w,r,headOnly)
 
 		case "/v1/kline/history":
 			strict := false
@@ -629,7 +642,11 @@ func (s *HubServer) handleStreamUpgrade(w http.ResponseWriter, r *http.Request) 
 	if reliableSocket != nil {
 		// Capabilities is the mandatory first frame, so it is sent before any
 		// subscription traffic can enqueue behind it and it receives sequence 1.
-		if err := reliableSocket.SendCapabilities(session.ID, s.gateway.Subscriptions.MaxSubscriptions(), recoveryState, upstreamEpoch); err != nil {
+		var features []string
+		if s.gateway.Subscriptions.unifiedUSSessions {
+			features = append(features, "candle_price_preview", "candle_reconcile_hint")
+		}
+		if err := reliableSocket.SendCapabilities(session.ID, s.gateway.Subscriptions.MaxSubscriptions(), recoveryState, upstreamEpoch, features...); err != nil {
 			_ = wsConn.Close(1011, "capabilities unavailable")
 			s.gateway.Subscriptions.RemoveClient(session)
 			return

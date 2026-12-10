@@ -42,6 +42,9 @@ type HubConfig struct {
 	// OvernightMode decides what the 23/5 global session does: "quarantine"
 	// (default) counts and skips its ticks, "synthesize" builds overnight bars.
 	OvernightMode string
+	// UnifiedUSSessions keeps one all-session backing series for US intraday
+	// charts; RTH is a filtered view of that series.
+	UnifiedUSSessions bool
 	Language      string // zh-CN | zh-HK | en
 	Region        string // "" | global | cn
 	UpstreamProxy string // optional socks5/http/https proxy URL
@@ -195,6 +198,15 @@ func LoadConfig(lookupEnv func(string) string) (HubConfig, error) {
 		return HubConfig{}, err
 	}
 
+	unifiedUSSessions := false
+	switch strings.ToLower(strings.TrimSpace(lookupEnv("LB_HUB_UNIFIED_US_SESSIONS"))) {
+	case "", "0", "false":
+	case "1", "true":
+		unifiedUSSessions = true
+	default:
+		return HubConfig{}, fmt.Errorf("invalid LB_HUB_UNIFIED_US_SESSIONS (use true or false)")
+	}
+
 	pushModeRaw := strings.ToLower(strings.TrimSpace(lookupEnv("LONGBRIDGE_PUSH_CANDLESTICK_MODE")))
 	pushCandlestickMode := "realtime"
 	if pushModeRaw == "confirmed" {
@@ -298,6 +310,7 @@ func LoadConfig(lookupEnv func(string) string) (HubConfig, error) {
 		AccessToken:           strings.TrimSpace(lookupEnv("LONGBRIDGE_ACCESS_TOKEN")),
 		PushCandlestickMode:   pushCandlestickMode,
 		OvernightMode:         overnightMode,
+		UnifiedUSSessions:     unifiedUSSessions,
 		Language:              language,
 		Region:                regionRaw,
 		UpstreamProxy:         upstreamProxy,

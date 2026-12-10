@@ -1,7 +1,6 @@
 package hub
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -98,6 +97,7 @@ type GatewayHealth struct {
 }
 
 type QuotesResponse struct {
+	Fresh          bool              `json:"fresh,omitempty"`
 	Quotes         []NormalizedQuote `json:"quotes"`
 	CacheHitCount  int               `json:"cacheHitCount"`
 	StreamHitCount int               `json:"streamHitCount"`
@@ -157,6 +157,7 @@ type MarketGateway struct {
 	staticBatcher *SymbolBatcher[NormalizedStaticInfo]
 
 	sfCandles  *Singleflight[[]NormalizedCandlestick]
+	freshCandles *freshCandleCoordinator
 	sfDepth    *Singleflight[NormalizedDepth]
 	sfTrades   *Singleflight[[]NormalizedTrade]
 	sfIntraday *Singleflight[[]NormalizedIntradayLine]
@@ -191,12 +192,24 @@ func NewMarketGateway(opts MarketGatewayOptions) *MarketGateway {
 	if setter, ok := opts.Upstream.(interface{ SetWireLimiter(*PriorityRateLimiter) }); ok {
 		setter.SetWireLimiter(limiter)
 	}
+	quoteBatcher := NewSymbolBatcher(SymbolBatcherOptions[NormalizedQuote]{
+		Window:       40 * time.Millisecond,
+		MaxBatchSize: 500,
+		Limiter:      limiter,
+		Label:        "quote",
+		KeyOf:        func(item NormalizedQuote) string { return item.Symbol },
+		FetchBatch:   opts.Upstream.Quote,
+	})
+	freshCandles:=newFreshCandleCoordinator(opts.Upstream,limiter)
 	subs := NewSubscriptionHub(SubscriptionHubOptions{
 		Upstream:         opts.Upstream,
 		Limiter:          limiter,
 		MaxSubscriptions: cfg.MaxSubscriptions,
+		UnifiedUSSessions: cfg.UnifiedUSSessions,
 		UnsubGrace:       time.Duration(cfg.UnsubGraceMs) * time.Millisecond,
 		Now:              nowFn,
+		quoteBatcher: quoteBatcher,
+		freshCandles: freshCandles,
 	})
 
 	g := &MarketGateway{
@@ -208,6 +221,8 @@ func NewMarketGateway(opts MarketGatewayOptions) *MarketGateway {
 		startedAt:     nowFn(),
 		quoteTTL:      time.Duration(cfg.QuoteTTLMs) * time.Millisecond,
 		staticTTL:     time.Duration(cfg.StaticTTLMs) * time.Millisecond,
+		quoteBatcher: quoteBatcher,
+		freshCandles: freshCandles,
 		quoteCache:    NewTTLCache[string, NormalizedQuote](2000, nowFn),
 		staticCache:   NewTTLCache[string, NormalizedStaticInfo](4000, nowFn),
 		klineCache:    NewTTLCache[string, []NormalizedCandlestick](2000, nowFn),
@@ -222,14 +237,6 @@ func NewMarketGateway(opts MarketGatewayOptions) *MarketGateway {
 		sfNews:        NewSingleflight[[]NormalizedNewsItem](),
 	}
 
-	g.quoteBatcher = NewSymbolBatcher(SymbolBatcherOptions[NormalizedQuote]{
-		Window:       40 * time.Millisecond,
-		MaxBatchSize: 500,
-		Limiter:      limiter,
-		Label:        "quote",
-		KeyOf:        func(item NormalizedQuote) string { return item.Symbol },
-		FetchBatch:   opts.Upstream.Quote,
-	})
 	g.staticBatcher = NewSymbolBatcher(SymbolBatcherOptions[NormalizedStaticInfo]{
 		Window:       40 * time.Millisecond,
 		MaxBatchSize: 500,
@@ -381,12 +388,26 @@ func (g *MarketGateway) GetHealth(ctx context.Context) (GatewayHealth, error) {
 }
 
 func (g *MarketGateway) GetQuotes(ctx context.Context, symbols []string, priority Priority) (QuotesResponse, error) {
+	return g.getQuotes(ctx, symbols, priority, false)
+}
+
+// GetFreshQuotes bypasses both the live subscription and TTL caches. It
+// retains the shared batcher and rate limiter; callers must merge by event time.
+func (g *MarketGateway) GetFreshQuotes(ctx context.Context, symbols []string, priority Priority) (QuotesResponse, error) {
+	return g.getQuotes(ctx, symbols, priority, true)
+}
+
+func (g *MarketGateway) getQuotes(ctx context.Context, symbols []string, priority Priority, fresh bool) (QuotesResponse, error) {
 	results := make(map[string]NormalizedQuote, len(symbols))
 	var missing []string
 	cacheHitCount := 0
 	streamHitCount := 0
 
 	for _, sym := range symbols {
+		if fresh {
+			missing = append(missing, sym)
+			continue
+		}
 		if live, ok := g.Subscriptions.GetLiveQuote(sym); ok {
 			results[sym] = live
 			streamHitCount++
@@ -420,6 +441,7 @@ func (g *MarketGateway) GetQuotes(ctx context.Context, symbols []string, priorit
 		}
 	}
 	return QuotesResponse{
+		Fresh:          fresh,
 		Quotes:         quotes,
 		CacheHitCount:  cacheHitCount,
 		StreamHitCount: streamHitCount,
@@ -468,28 +490,40 @@ func (g *MarketGateway) GetStaticInfo(ctx context.Context, symbols []string, pri
 }
 
 func (g *MarketGateway) GetCandlesticks(ctx context.Context, symbol string, period PeriodKey, count int, adjust AdjustMode, session SessionMode, priority Priority) (KlineResult, error) {
-	if liveBars, ok := g.Subscriptions.GetLiveCandlesticks(symbol, period, count, adjust, session); ok {
-		return KlineResult{
-			Candles:   liveBars,
-			Source:    "stream",
-			Coalesced: false,
-		}, nil
-	}
+	return g.getCandlesticks(ctx, symbol, period, count, adjust, session, priority, false)
+}
 
+// GetFreshCandlesticks returns an upstream snapshot, not the potentially
+// incomplete live series. The existing singleflight and limiter still apply.
+func (g *MarketGateway) GetFreshCandlesticks(ctx context.Context, symbol string, period PeriodKey, count int, adjust AdjustMode, session SessionMode, priority Priority) (KlineResult, error) {
+	return g.getCandlesticks(ctx, symbol, period, count, adjust, session, priority, true)
+}
+
+func (g *MarketGateway) getCandlesticks(ctx context.Context, symbol string, period PeriodKey, count int, adjust AdjustMode, session SessionMode, priority Priority, fresh bool) (KlineResult, error) {
 	cacheKey := fmt.Sprintf("%s:%s:%d:%s:%s", symbol, period, count, adjust, session)
-	if cached, ok := g.klineCache.Get(cacheKey); ok {
-		return KlineResult{
-			Candles:   cached,
-			Source:    "cache",
-			Coalesced: false,
-		}, nil
+	if !fresh {
+		if liveBars, ok := g.Subscriptions.GetLiveCandlesticks(symbol, period, count, adjust, session); ok {
+			return KlineResult{Candles: liveBars, Source: "stream"}, nil
+		}
+		if cached, ok := g.klineCache.Get(cacheKey); ok {
+			return KlineResult{Candles: cached, Source: "cache"}, nil
+		}
 	}
 
-	bars, coalesced, err := g.sfCandles.DoPriority(ctx, cacheKey, priority, func(c context.Context) ([]NormalizedCandlestick, error) {
-		return ScheduleTyped(g.Limiter, c, priority, "candlesticks", func(inner context.Context) ([]NormalizedCandlestick, error) {
-			return g.upstream.Candlesticks(inner, symbol, period, count, adjust, session)
+	var bars []NormalizedCandlestick
+	var coalesced bool
+	var err error
+	if fresh {
+		var result freshCandleResult
+		result,coalesced,err=g.freshCandles.fetch(ctx,symbol,period,count,adjust,session,priority)
+		bars=result.rows
+	} else {
+		bars,coalesced,err=g.sfCandles.DoPriority(ctx, cacheKey, priority, func(c context.Context) ([]NormalizedCandlestick, error) {
+			return ScheduleTyped(g.Limiter, c, priority, "candlesticks", func(inner context.Context) ([]NormalizedCandlestick, error) {
+				return g.upstream.Candlesticks(inner, symbol, period, count, adjust, session)
+			})
 		})
-	})
+	}
 	if err != nil {
 		return KlineResult{}, err
 	}
@@ -707,8 +741,6 @@ func sortCandlesCopy(rows []NormalizedCandlestick) []NormalizedCandlestick {
 		return make([]NormalizedCandlestick, 0)
 	}
 	out := slices.Clone(rows)
-	slices.SortFunc(out, func(a, b NormalizedCandlestick) int {
-		return cmp.Compare(a.Time, b.Time)
-	})
+	slices.SortFunc(out, compareCandleIdentity)
 	return out
 }

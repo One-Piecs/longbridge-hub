@@ -18,6 +18,7 @@ const (
 	maxTradeRing                = 200
 	defaultQuoteRefreshInterval = time.Minute
 	quoteRefreshTimeout         = 10 * time.Second
+	quoteRefreshBatchSize       = 50
 	rollbackWireTimeout         = 10 * time.Second
 	// recoveryRebuildTimeout bounds one series rebuild after an epoch change. It is
 	// deliberately shorter than a normal request timeout so Close stays bounded.
@@ -91,6 +92,7 @@ type ClientSession struct {
 }
 
 type clientCandlePending struct {
+	notices []map[string]any
 	events    []NormalizedPushCandlestick
 	overflow  bool
 	ambiguous bool
@@ -122,6 +124,11 @@ type candleSubEntry struct {
 	graceGeneration   uint64
 	bootstrap         *candleBootstrap
 	ambiguousNotified bool
+	lastAudit time.Time
+	lastActivity time.Time
+	auditMismatch bool
+	auditPending map[barRevisionKey]struct{}
+	auditOverflow bool
 }
 
 type candleBootstrap struct {
@@ -158,6 +165,17 @@ type SubscriptionStats struct {
 	// revision. That is not resolvable locally, so the series is marked
 	// uncertain and the event is dropped instead of picking a winner.
 	CandleMergeConflictCount int64 `json:"candleMergeConflictCount,omitzero"`
+	CandleAuditAttempts int64 `json:"candleAuditAttempts,omitzero"`
+	CandleAuditFailures int64 `json:"candleAuditFailures,omitzero"`
+	CandleAuditMismatches int64 `json:"candleAuditMismatches,omitzero"`
+	CandleAuditDirtySeries int `json:"candleAuditDirtySeries,omitzero"`
+	// Due counts include work currently waiting for a scheduler slot.
+	// Attempt age is scheduler telemetry, not the exchange quote timestamp.
+	QuoteRefreshDue int `json:"quoteRefreshDue"`
+	QuoteRefreshMissingSnapshots int `json:"quoteRefreshMissingSnapshots"`
+	QuoteRefreshOldestAttemptMs int64 `json:"quoteRefreshOldestAttemptMs"`
+	CandleAuditDue int `json:"candleAuditDue"`
+	CandleAuditOldestAttemptMs int64 `json:"candleAuditOldestAttemptMs"`
 }
 
 // SubscriptionHub multiplexes upstream WebSocket subscriptions with refcounting,
@@ -166,9 +184,12 @@ type SubscriptionHub struct {
 	upstream             UpstreamQuoteClient
 	limiter              *PriorityRateLimiter
 	maxSubscriptions     int
+	unifiedUSSessions    bool
 	unsubGrace           time.Duration
 	now                  func() time.Time
 	quoteRefreshInterval time.Duration
+	quoteBatcher *SymbolBatcher[NormalizedQuote]
+	freshCandles *freshCandleCoordinator
 	ctx                  context.Context
 	cancel               context.CancelFunc
 	quoteBroadcastMu     sync.Mutex
@@ -219,15 +240,20 @@ type SubscriptionHub struct {
 	// a closed hub.
 	epochRecovery   atomic.Bool
 	epochRecoveryWG sync.WaitGroup
+	candleAuditWG sync.WaitGroup
+	candleAuditAttempts, candleAuditFailures, candleAuditMismatches int64
 }
 
 type SubscriptionHubOptions struct {
 	Upstream             UpstreamQuoteClient
 	Limiter              *PriorityRateLimiter
 	MaxSubscriptions     int
+	UnifiedUSSessions    bool
 	UnsubGrace           time.Duration
 	Now                  func() time.Time
 	QuoteRefreshInterval time.Duration
+	quoteBatcher *SymbolBatcher[NormalizedQuote]
+	freshCandles *freshCandleCoordinator
 }
 
 func NewSubscriptionHub(opts SubscriptionHubOptions) *SubscriptionHub {
@@ -248,9 +274,12 @@ func NewSubscriptionHub(opts SubscriptionHubOptions) *SubscriptionHub {
 		upstream:             opts.Upstream,
 		limiter:              opts.Limiter,
 		maxSubscriptions:     maxSubs,
+		unifiedUSSessions:    opts.UnifiedUSSessions,
 		unsubGrace:           opts.UnsubGrace,
 		now:                  nowFn,
 		quoteRefreshInterval: interval,
+		quoteBatcher: opts.quoteBatcher,
+		freshCandles: opts.freshCandles,
 		ctx:                  hubCtx,
 		cancel:               hubCancel,
 		nextClientID:         1,
@@ -267,6 +296,7 @@ func NewSubscriptionHub(opts SubscriptionHubOptions) *SubscriptionHub {
 	h.upstream.SetListeners(UpstreamListeners{
 		OnQuote:         h.handleQuotePush,
 		OnCandlestick:   h.handleCandlestickPush,
+		OnCandlePricePreview: h.handleCandlePricePreview,
 		OnDepth:         h.handleDepthPush,
 		OnTrades:        h.handleTradesPush,
 		OnBrokers:       h.handleBrokersPush,
@@ -274,6 +304,9 @@ func NewSubscriptionHub(opts SubscriptionHubOptions) *SubscriptionHub {
 		OnRecoveryState: h.handleRecoveryStateChange,
 	})
 	go h.runQuoteRefresh()
+	if h.unifiedUSSessions {
+		h.candleAuditWG.Go(h.runCandleAudit)
+	}
 	return h
 }
 
@@ -604,6 +637,7 @@ func (h *SubscriptionHub) handleSubscribe(ctx context.Context, session *ClientSe
 	var newlyActivatedQuote []string
 	quoteGenerations := make(map[string]*marketSubEntry)
 	quoteEpochs := make(map[string]uint64)
+	var seedTransportEpoch int64
 	var addedSessionKeys []string
 	createdEntries := make(map[string]*marketSubEntry)
 
@@ -621,6 +655,7 @@ func (h *SubscriptionHub) handleSubscribe(ctx context.Context, session *ClientSe
 		h.mu.Unlock()
 		return err
 	}
+	seedTransportEpoch = h.upstreamEpoch
 	for _, ch := range channels {
 		var activatedForCh []string
 		for _, sym := range symbols {
@@ -730,7 +765,7 @@ func (h *SubscriptionHub) handleSubscribe(ctx context.Context, session *ClientSe
 				return h.upstream.Quote(c, missingSnapshot)
 			})
 			h.mu.Lock()
-			if err == nil {
+			if err == nil && h.upstreamEpoch == seedTransportEpoch {
 				for _, snap := range snapshots {
 					generation := quoteGenerations[snap.Symbol]
 					if generation != nil && h.marketSubs[snap.Symbol+":quote"] == generation && generation.refCount > 0 && !h.closed {
@@ -744,6 +779,9 @@ func (h *SubscriptionHub) handleSubscribe(ctx context.Context, session *ClientSe
 		for symbol, generation := range quoteGenerations {
 			if h.marketSubs[symbol+":quote"] == generation {
 				generation.quoteRefreshing = false
+				if h.upstreamEpoch != seedTransportEpoch || h.liveQuotes[symbol] == nil {
+					generation.lastQuoteAttempt = time.Time{}
+				}
 			}
 		}
 		h.scheduleQuoteRefreshLocked(nil)
@@ -869,11 +907,14 @@ func (h *SubscriptionHub) handleSubscribeCandlesticks(ctx context.Context, sessi
 	if exists {
 		prevSession = entry.session
 	}
-	needsUpstreamCall := !exists || (entry.session != SessionAll && desiredSession == SessionAll)
 	effectiveSession := desiredSession
-	if exists && (entry.session == SessionAll || desiredSession == SessionAll) {
+	if h.unifiedUSSessions && market == MarketUS && isMinutePeriod(period) {
 		effectiveSession = SessionAll
 	}
+	if exists && entry.session == SessionAll {
+		effectiveSession = SessionAll
+	}
+	needsUpstreamCall := !exists || entry.session != effectiveSession
 	previousRequested, alreadyInSession := session.candleKeys[key]
 	addedToSession := !alreadyInSession
 	sessionUpgraded := exists && entry.session != effectiveSession
@@ -998,11 +1039,16 @@ func (h *SubscriptionHub) handleSubscribeCandlesticks(ctx context.Context, sessi
 	h.mu.Lock()
 	var snapBars []NormalizedCandlestick
 	var snapSession SessionMode
+	var auditNotice map[string]any
 	if cached, ok := h.liveCandles[key]; ok {
 		bootstrapUncertain = bootstrapUncertain || cached.uncertain
 		if !cached.uncertain && len(cached.bars) > 0 {
 			for _, bar := range cached.bars {
 				if candleSessionMatches(desiredSession, bar.Session) {
+					if entry:=h.candleSubs[key]; entry!=nil && h.unifiedUSSessions {
+						_,dirty:=entry.auditPending[barRevisionKey{time:bar.Time,session:bar.Session}]
+						if dirty || entry.auditOverflow || bar.Ambiguous {continue}
+					}
 					snapBars = append(snapBars, bar)
 				}
 			}
@@ -1018,6 +1064,11 @@ func (h *SubscriptionHub) handleSubscribeCandlesticks(ctx context.Context, sessi
 				_, inSnapshot := slices.BinarySearchFunc(snapBars, event.Candlestick, compareCandleIdentity)
 				return inSnapshot
 			})
+		}
+	}
+	if h.unifiedUSSessions && session.Reliable {
+		if entry:=h.candleSubs[key]; entry!=nil && entry.auditMismatch {
+			auditNotice=entry.auditNotice(desiredSession)
 		}
 	}
 	h.mu.Unlock()
@@ -1041,6 +1092,9 @@ func (h *SubscriptionHub) handleSubscribeCandlesticks(ctx context.Context, sessi
 		return nil
 	}
 
+	if auditNotice!=nil {
+		h.sendJSONClass(session.WS,auditNotice,outboundReliable)
+	}
 	if len(snapBars) > 0 {
 		h.sendJSON(session.WS, candleSnapshotFrame(symbol, period, snapSession, snapBars, session.Reliable))
 	}
@@ -1097,21 +1151,39 @@ func (h *SubscriptionHub) GetLiveCandlesticks(symbol string, period PeriodKey, c
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	entry, ok := h.candleSubs[key]
-	if !ok || entry.bootstrap != nil {
+	if !ok || entry.bootstrap != nil || entry.auditMismatch {
 		return nil, false
 	}
 	cached, ok := h.liveCandles[key]
-	if !ok || cached.uncertain || cached.session != session || len(cached.bars) < count {
+	if !ok || cached.uncertain || count <= 0 {
 		return nil, false
 	}
-	start := len(cached.bars) - count
-	return slices.Clone(cached.bars[start:]), true
+	if cached.session == session && len(cached.bars) >= count {
+		return slices.Clone(cached.bars[len(cached.bars)-count:]), true
+	}
+	// Never return a short RTH page just because the all-session ring
+	// contains enough rows. Let the gateway request the correct history.
+	if h.unifiedUSSessions && cached.session == SessionAll && session == SessionIntraday &&
+		MustDetectMarket(symbol) == MarketUS && isMinutePeriod(period) {
+		return projectIntradayCandles(cached.bars, count)
+	}
+	return nil, false
 }
 
 func (h *SubscriptionHub) Stats() SubscriptionStats {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	dirty := 0
+	for _, sub := range h.candleSubs {
+		if sub.auditMismatch { dirty++ }
+	}
+	load := h.schedulerLoadLocked(h.now())
 	return SubscriptionStats{
+		QuoteRefreshDue: load.quoteDue,
+		QuoteRefreshMissingSnapshots: load.quoteMissing,
+		QuoteRefreshOldestAttemptMs: load.quoteAge,
+		CandleAuditDue: load.candleDue,
+		CandleAuditOldestAttemptMs: load.candleAge,
 		ConnectedClients:         len(h.clients),
 		UniqueSymbols:            len(h.activeUniqueSymbolsLocked()),
 		MaxSubscriptions:         h.maxSubscriptions,
@@ -1123,6 +1195,10 @@ func (h *SubscriptionHub) Stats() SubscriptionStats {
 		TransportEpochGapCount:   h.epochGapCount,
 		StaleCandleMergeCount:    h.staleCandleMerges,
 		CandleMergeConflictCount: h.candleMergeConflicts,
+		CandleAuditAttempts: h.candleAuditAttempts,
+		CandleAuditFailures: h.candleAuditFailures,
+		CandleAuditMismatches: h.candleAuditMismatches,
+		CandleAuditDirtySeries: dirty,
 	}
 }
 
@@ -1157,6 +1233,7 @@ func (h *SubscriptionHub) Close() {
 	clear(h.clients)
 	h.mu.Unlock()
 
+	h.candleAuditWG.Wait()
 	for _, client := range clients {
 		_ = client.WS.Close(1001, "Server shutting down")
 	}
@@ -1413,9 +1490,14 @@ func (h *SubscriptionHub) scheduleQuoteRefreshLocked(_ *marketSubEntry) {
 	if len(eligible) == 0 {
 		return
 	}
-	slices.SortFunc(eligible, func(a, b *marketSubEntry) int { return a.lastQuoteAttempt.Compare(b.lastQuoteAttempt) })
-	if len(eligible) > 50 {
-		eligible = eligible[:50]
+	slices.SortFunc(eligible, func(a, b *marketSubEntry) int {
+		if order := a.lastQuoteAttempt.Compare(b.lastQuoteAttempt); order != 0 { return order }
+		if a.symbol < b.symbol { return -1 }
+		if a.symbol > b.symbol { return 1 }
+		return 0
+	})
+	if len(eligible) > quoteRefreshBatchSize {
+		eligible = eligible[:quoteRefreshBatchSize]
 	}
 	for _, sub := range eligible {
 		sub.quoteRefreshing = true
@@ -1439,9 +1521,17 @@ func (h *SubscriptionHub) refreshQuoteBatch(generations []*marketSubEntry, epoch
 	}
 	ctx, cancel := context.WithTimeout(h.ctx, quoteRefreshTimeout)
 	defer cancel()
-	snapshots, err := ScheduleTyped(h.limiter, ctx, PriorityLow, "ws.refresh_quote", func(c context.Context) ([]NormalizedQuote, error) {
-		return h.upstream.Quote(c, symbols)
-	})
+	var snapshots []NormalizedQuote
+	var err error
+	if h.quoteBatcher!=nil{
+		var result BatchResult[NormalizedQuote]
+		result,err=h.quoteBatcher.Request(ctx,symbols,PriorityLow)
+		for _,sym:=range symbols{if q,ok:=result.Items[sym];ok{snapshots=append(snapshots,q)}}
+	}else{
+		snapshots,err=ScheduleTyped(h.limiter,ctx,PriorityLow,"ws.refresh_quote",func(c context.Context)([]NormalizedQuote,error){
+			return h.upstream.Quote(c,symbols)
+		})
+	}
 	h.quoteBroadcastMu.Lock()
 	defer h.quoteBroadcastMu.Unlock()
 	h.mu.Lock()
@@ -1613,6 +1703,10 @@ func (h *SubscriptionHub) markCandleUncertainLocked(key string) []uncertainTarge
 func (h *SubscriptionHub) handleCandlestickPush(event NormalizedPushCandlestick) {
 	key := event.Symbol + ":" + string(event.Period)
 
+	if event.Gap!=nil && event.Gap.Reason=="late_after_vendor_repair" {
+		h.noteLateRepairedCandle(key,event)
+		return
+	}
 	h.mu.Lock()
 	if event.Candlestick.Ambiguous && event.Gap != nil {
 		// A gap-bearing ambiguous event is an invalidation: the series crossed an
@@ -1629,7 +1723,7 @@ func (h *SubscriptionHub) handleCandlestickPush(event NormalizedPushCandlestick)
 	// The live cache is the shared truth for already-subscribed clients: an older
 	// state must not overwrite a newer one just because it arrived later.
 	if existing, ok := h.liveCandles[key]; ok {
-		bars, outcome := mergeCandleSeries(existing.bars, event.Candlestick)
+		bars, outcome := mergeLiveCandleFrame(existing.bars, event.Candlestick, event.Period)
 		existing.bars = bars
 		switch outcome {
 		case candleMergeStale:
@@ -1642,6 +1736,19 @@ func (h *SubscriptionHub) handleCandlestickPush(event NormalizedPushCandlestick)
 			h.mu.Unlock()
 			h.notifyCandleUncertain(targets, event.Symbol, nil, "CANDLE_AMBIGUOUS", "Two states claim the same candlestick revision; historical reconciliation required")
 			return
+		}
+	}
+ 	var rowNotice map[string]any
+	if sub := h.candleSubs[key]; sub != nil {
+		sub.lastActivity = h.now()
+		if h.unifiedUSSessions && event.Gap==nil && event.Candlestick.Ambiguous &&
+			sub.session==SessionAll && MustDetectMarket(sub.symbol)==MarketUS && isMinutePeriod(sub.period) &&
+			event.Candlestick.Time>0 && sub.markAuditPending(barRevisionKey{time:event.Candlestick.Time,session:event.Candlestick.Session}) {
+			rowNotice=map[string]any{
+				"type":"candle_reconcile_needed","symbol":event.Symbol,"period":event.Period,
+				"reason":"closed_bar_mismatch","from":event.Candlestick.Time,"to":event.Candlestick.Time,
+				"pendingTimes":[]int64{event.Candlestick.Time},"pendingOverflow":sub.auditOverflow,
+			}
 		}
 	}
 	if sub := h.candleSubs[key]; sub != nil && sub.bootstrap != nil && !sub.bootstrap.uncertain {
@@ -1659,9 +1766,10 @@ func (h *SubscriptionHub) handleCandlestickPush(event NormalizedPushCandlestick)
 		}
 		if pending := c.candlePending[key]; pending != nil {
 			if !pending.overflow {
-				if len(pending.events) >= maxCandleRing {
+				if len(pending.events)+len(pending.notices) >= maxCandleRing {
 					pending.overflow = true
 					pending.events = nil
+					pending.notices = nil
 				} else {
 					pending.events = append(pending.events, event)
 				}
@@ -1670,13 +1778,24 @@ func (h *SubscriptionHub) handleCandlestickPush(event NormalizedPushCandlestick)
 		}
 		return true
 	})
+	var integrityTargets []OutboundSocket
+	if rowNotice!=nil {
+		integrityTargets=h.matchingClientsLocked(func(c *ClientSession)bool{
+			mode,ok:=c.candleKeys[key]
+			return c.Reliable && ok && (candleSessionMatches(mode,event.Candlestick.Session) || rowNotice["pendingOverflow"]==true) &&
+				h.queueOrSendCandleNoticeLocked(c,key,rowNotice)
+		})
+	}
 	h.mu.Unlock()
 
+	if rowNotice!=nil {
+		h.broadcastTargetsClass(integrityTargets,rowNotice,outboundReliable)
+	}
 	if len(targets) == 0 {
 		return
 	}
 	class := outboundProvisional
-	if event.IsConfirmed || event.Gap != nil {
+	if event.IsConfirmed || event.Candlestick.Revision > 0 || event.Gap != nil {
 		// A confirmed bar, a revision or a gap boundary replaces provisional
 		// state, so the client cannot rebuild it from later ticks.
 		class = outboundReliable
@@ -1714,6 +1833,13 @@ func (h *SubscriptionHub) flushCandlePending(session *ClientSession, key string)
 			pending.ambiguous = false
 			h.mu.Unlock()
 			h.sendError(session.WS, "CANDLE_AMBIGUOUS", "Candlestick requires historical reconciliation")
+			continue
+		}
+		if len(pending.notices)>0 {
+			notices:=pending.notices
+			pending.notices=nil
+			h.mu.Unlock()
+			for _,notice:=range notices {h.sendJSONClass(session.WS,notice,outboundReliable)}
 			continue
 		}
 		if len(pending.events) == 0 {
@@ -2019,6 +2145,10 @@ func (h *SubscriptionHub) handleTransportEpochChange(epoch int64) {
 		sub.lastSession, sub.lastSessionTime, sub.lastTransitionTime = "", 0, 0
 	}
 	for _, sub := range h.candleSubs {
+		sub.lastAudit = time.Time{}
+		sub.auditMismatch = false
+		sub.auditPending = nil
+		sub.auditOverflow = false
 		if sub.bootstrap != nil {
 			sub.bootstrap.uncertain = true
 			sub.bootstrap.pending = nil
@@ -2033,6 +2163,7 @@ func (h *SubscriptionHub) handleTransportEpochChange(epoch int64) {
 				continue
 			}
 			pending.events = nil
+			pending.notices = nil
 			pending.overflow = false
 			pending.ambiguous = true
 			client.candlePending[key] = pending
@@ -2339,6 +2470,26 @@ const (
 // Revision wins over arrival order, and a confirmed row is never regressed to a
 // provisional one. Two different row bodies claiming the same revision cannot
 // be ordered locally, so they report a conflict instead of picking a winner.
+// A normal forming minute update is cumulative within a revision. A delayed
+// provisional frame must not rewind the shared ring or every client's chart.
+ // An explicit higher revision or confirmed row retains the existing repair
+// semantics. Price-only trades can change Close without changing Volume.
+func mergeLiveCandleFrame(bars []NormalizedCandlestick,incoming NormalizedCandlestick,period PeriodKey)([]NormalizedCandlestick,candleMergeOutcome){
+	if isMinutePeriod(period)&&incoming.Quality==CandleQualityProvisional{
+		if i,ok:=slices.BinarySearchFunc(bars,incoming,compareCandleIdentity);ok{
+			old:=bars[i]
+			// A first traded row replacing a flat zero-volume seed can
+			// legitimately lose the placeholder extreme. It remains ambiguous.
+			firstTrade := flatZeroVolumeCandle(old) && incoming.Volume>0 && incoming.Ambiguous
+			if !firstTrade&&old.Quality==CandleQualityProvisional&&old.Revision==incoming.Revision&&validAuditCandle(old)&&validAuditCandle(incoming)&&
+				(incoming.Volume<old.Volume||incoming.High<old.High||incoming.Low>old.Low){
+				return bars,candleMergeStale
+			}
+		}
+	}
+	return mergeCandleSeries(bars,incoming)
+}
+
 func mergeCandleSeries(bars []NormalizedCandlestick, incoming NormalizedCandlestick) ([]NormalizedCandlestick, candleMergeOutcome) {
 	idx, found := slices.BinarySearchFunc(bars, incoming, compareCandleIdentity)
 	if !found {

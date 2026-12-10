@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -181,6 +182,8 @@ type SymbolBatcher[T any] struct {
 	pending []*pendingBatchRequest[T]
 	timer   *time.Timer
 	closed  bool
+	ctx context.Context
+	cancel context.CancelFunc
 }
 
 func NewSymbolBatcher[T any](opts SymbolBatcherOptions[T]) *SymbolBatcher[T] {
@@ -192,7 +195,9 @@ func NewSymbolBatcher[T any](opts SymbolBatcherOptions[T]) *SymbolBatcher[T] {
 	if maxBatch <= 0 {
 		maxBatch = 500
 	}
+	ctx,cancel:=context.WithCancel(context.Background())
 	return &SymbolBatcher[T]{
+		ctx:ctx,cancel:cancel,
 		window:       win,
 		maxBatchSize: maxBatch,
 		limiter:      opts.Limiter,
@@ -219,6 +224,7 @@ func (b *SymbolBatcher[T]) Request(ctx context.Context, symbols []string, priori
 		return BatchResult[T]{}, errors.New("SymbolBatcher closed")
 	}
 
+	if len(b.pending)>=1024{b.mu.Unlock();return BatchResult[T]{},NewHubError(429,"HUB_QUEUE_FULL","Batch request queue full")}
 	req := &pendingBatchRequest[T]{
 		ctx:      ctx,
 		symbols:  slices.Clone(symbols),
@@ -235,6 +241,9 @@ func (b *SymbolBatcher[T]) Request(ctx context.Context, symbols []string, priori
 	case out := <-req.done:
 		return out.result, out.err
 	case <-ctx.Done():
+		b.mu.Lock()
+		b.pending=slices.DeleteFunc(b.pending,func(p *pendingBatchRequest[T])bool{return p==req})
+		b.mu.Unlock()
 		return BatchResult[T]{}, ctx.Err()
 	}
 }
@@ -246,6 +255,7 @@ func (b *SymbolBatcher[T]) Close() {
 		return
 	}
 	b.closed = true
+	b.cancel()
 	if b.timer != nil {
 		b.timer.Stop()
 		b.timer = nil
@@ -274,11 +284,13 @@ func (b *SymbolBatcher[T]) flush() {
 	mergedSymbols := make([]string, 0, len(waiters)*2)
 	batchPriority := PriorityLow
 	activeCount := 0
+	var active []*pendingBatchRequest[T]
 	for _, w := range waiters {
 		if w.ctx.Err() != nil {
 			continue
 		}
 		activeCount++
+		active=append(active,w)
 		if w.priority == PriorityHigh {
 			batchPriority = PriorityHigh
 		}
@@ -300,6 +312,17 @@ func (b *SymbolBatcher[T]) flush() {
 		return
 	}
 
+	// A flushed batch is bounded by Hub lifetime and by its remaining
+	// callers, not context.Background. Cancel queued work when all leave.
+	ctx,cancel:=context.WithTimeout(b.ctx,30*time.Second)
+	defer cancel()
+	var remaining atomic.Int32
+	remaining.Store(int32(len(active)))
+	var stops []func()bool
+	for _,w:=range active{
+		stops=append(stops,context.AfterFunc(w.ctx,func(){if remaining.Add(-1)==0{cancel()}}))
+	}
+	defer func(){for _,stop:=range stops{stop()}}()
 	coalesced := activeCount > 1
 	mergedResult := make(map[string]T, len(mergedSymbols))
 
@@ -307,7 +330,7 @@ func (b *SymbolBatcher[T]) flush() {
 	for start := 0; start < len(mergedSymbols); start += b.maxBatchSize {
 		end := min(start+b.maxBatchSize, len(mergedSymbols))
 		chunk := mergedSymbols[start:end]
-		rows, err := ScheduleTyped(b.limiter, context.Background(), batchPriority, b.label, func(c context.Context) ([]T, error) {
+		rows, err := ScheduleTyped(b.limiter, ctx, batchPriority, b.label, func(c context.Context) ([]T, error) {
 			return b.fetchBatch(c, chunk)
 		})
 		if err != nil {

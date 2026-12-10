@@ -136,3 +136,41 @@ func TestLiveCacheConflictingConfirmedRevisionStopsSeries(t *testing.T) {
 		t.Fatal("subscriber was not told to reconcile after a candle contradiction")
 	}
 }
+
+func TestLiveMinuteProvisionalFrameCannotRewindAccumulatedFields(t *testing.T){
+	for _,session:=range []TradeSessionName{TradeSessionIntraday,TradeSessionPre,TradeSessionPost,TradeSessionOvernight}{
+		row:=intradayRow(1795617120)
+		row.Session=session
+		row.Quality=CandleQualityProvisional
+		row.Volume=100
+		row.Revision=2
+		for _,field:=range []string{"volume","high","low"}{
+			stale:=row
+			switch field{case "volume":stale.Volume=99;case "high":stale.High=10.5;case "low":stale.Low=9.5}
+			bars,result:=mergeLiveCandleFrame([]NormalizedCandlestick{row},stale,Period1m)
+			if result!=candleMergeStale||bars[0].Volume!=100||bars[0].High!=11||bars[0].Low!=9{t.Fatalf("session=%s field=%s result=%v rows=%+v",session,field,result,bars)}
+		}
+		next:=row
+		next.Close=10.5 // legitimate price-only update
+		if got,result:=mergeLiveCandleFrame([]NormalizedCandlestick{row},next,Period1m);result!=candleMergeReplaced||got[0].Close!=10.5{t.Fatal("price-only update suppressed")}
+		next.Volume=90
+		next.Revision++
+		if got,result:=mergeLiveCandleFrame([]NormalizedCandlestick{row},next,Period1m);result!=candleMergeReplaced||got[0].Volume!=90{t.Fatal("explicit revision suppressed")}
+		next.Revision=row.Revision
+		next.Quality=CandleQualityConfirmed
+		if got,result:=mergeLiveCandleFrame([]NormalizedCandlestick{row},next,Period1m);result!=candleMergeReplaced||got[0].Volume!=90{t.Fatal("confirmation suppressed")}
+	}
+}
+
+func TestLiveMinuteFirstTradedFrameReplacesFlatPlaceholder(t *testing.T){
+	old:=intradayRow(1795617120)
+	old.Open,old.High,old.Low,old.Close,old.Volume=50.27,50.27,50.27,50.27,0
+	old.Quality=CandleQualityProvisional
+	next:=old
+	next.Open,next.High,next.Low,next.Close,next.Volume=50.32,50.32,50.32,50.32,100
+	next.Ambiguous=true
+	got,outcome:=mergeLiveCandleFrame([]NormalizedCandlestick{old},next,Period1m)
+	if outcome!=candleMergeReplaced||got[0].Open!=50.32||got[0].Low!=50.32{t.Fatalf("first traded frame suppressed: %+v %v",got,outcome)}
+	next.Ambiguous=false
+	if _,outcome:=mergeLiveCandleFrame([]NormalizedCandlestick{old},next,Period1m);outcome!=candleMergeStale{t.Fatal("unqualified range reset accepted")}
+}

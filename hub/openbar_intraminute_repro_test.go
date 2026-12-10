@@ -55,3 +55,23 @@ func TestOpenbarPriceAfterAmbiguousVolumeOnly(t *testing.T) {
 		t.Fatalf("first price missing after ambiguous volume-only trades: %+v", ev)
 	}
 }
+
+func TestOpenbarSeedOpenSurvivesOutOfOrderTrades(t *testing.T) {
+	ts:=time.Date(2026,12,9,10,25,0,0,tzNewYork).Unix()
+	for _,session:=range []TradeSessionName{TradeSessionIntraday,TradeSessionPre,TradeSessionPost,TradeSessionOvernight}{
+		start:=ts
+		switch session{
+		case TradeSessionPre:start=time.Date(2026,12,9,8,25,0,0,tzNewYork).Unix()
+		case TradeSessionPost:start=time.Date(2026,12,9,17,25,0,0,tzNewYork).Unix()
+		case TradeSessionOvernight:start=time.Date(2026,12,9,21,25,0,0,tzNewYork).Unix()
+		}
+		s:=newCandleSeriesState("MUU.US",MarketUS,Period1m,SessionAll,"USMain",[]NormalizedCandlestick{
+			{Time:start,Session:session,Open:13.24,High:13.29,Low:13.205,Close:13.279,Volume:95900},
+		})
+		s.applyTrade(nil,"realtime",NormalizedTrade{Time:start+20,Price:13.28,Volume:10,TradeSession:session})
+		ev:=s.applyTrade(nil,"realtime",NormalizedTrade{Time:start+10,Price:13.23,Volume:20,TradeSession:session})
+		if len(ev)!=1||ev[0].Candlestick.Open!=13.24||ev[0].Candlestick.Close!=13.28||!ev[0].Candlestick.Ambiguous||ev[0].IsConfirmed{
+			t.Fatalf("session=%s delayed event changed vendor open or finality: %+v",session,ev)
+		}
+	}
+}

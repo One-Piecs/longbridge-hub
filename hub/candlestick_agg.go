@@ -468,6 +468,7 @@ type candleTail struct {
 	candle         NormalizedCandlestick
 	openUpdated    bool
 	priceTimeKnown bool
+	seedOpen bool // vendor opening price; tick cut is not available
 	firstPriceTime int64
 	lastPriceTime  int64
 	trades         map[tradeFingerprint]struct{}
@@ -503,6 +504,9 @@ type candleSeriesState struct {
 	// no longer the tail. Those bars no longer carry tick-order state, so their
 	// revisions are conservative and stay flagged ambiguous.
 	barRevisionFingerprints map[barRevisionKey]map[tradeFingerprint]struct{}
+	// Vendor-repaired closed rows cannot accept additive late trades: the
+	// snapshot does not expose the set of trades already included in it.
+	vendorSealed map[barRevisionKey]uint64
 	// dirtyReason says why synthesis stopped, so health can attribute a dirty
 	// series instead of only counting it.
 	dirtyReason string
@@ -521,6 +525,7 @@ func newCandleSeriesState(symbol string, market MarketCode, period PeriodKey, se
 			index:       i,
 			candle:      bar,
 			openUpdated: true,
+			seedOpen: bar.Open > 0,
 		}
 	}
 	return &candleSeriesState{
@@ -571,6 +576,16 @@ func (s *candleSeriesState) trim() {
 		}
 	}
 	s.bars = slices.Clone(s.bars[removeCount:])
+	for key := range s.vendorSealed {
+		if key.time < s.bars[0].Time { delete(s.vendorSealed,key) }
+	}
+}
+
+// A flat zero-volume seed can be a carry-forward placeholder. This is
+// not evidence of an opening trade. Restrict the exception to an untouched
+// provisional seed; vendor audit must still verify the eventual closed row.
+func flatZeroVolumeCandle(b NormalizedCandlestick) bool {
+	return b.Volume == 0 && b.Open > 0 && b.Open == b.High && b.Open == b.Low && b.Open == b.Close
 }
 
 func (s *candleSeriesState) applyTrade(halfDays map[string]struct{}, pushMode string, trade NormalizedTrade) []NormalizedPushCandlestick {
@@ -594,6 +609,9 @@ func (s *candleSeriesState) applyTrade(halfDays map[string]struct{}, pushMode st
 	barTime, ok := CandlestickTime(s.market, s.board, trade.TradeSession, halfDays, s.period, trade.Time)
 	if !ok {
 		return nil
+	}
+	if ev, sealed := s.sealedLate(barTime, trade.TradeSession); sealed {
+		return ev
 	}
 	tail := s.tails[trade.TradeSession]
 	if tail != nil && barTime < tail.candle.Time {
@@ -622,9 +640,24 @@ func (s *candleSeriesState) applyTrade(halfDays map[string]struct{}, pushMode st
 			// volume must not be added twice.
 			if pushMode == "realtime" {
 				tail.candle.Ambiguous = true
-				tail.priceTimeKnown = true
-				tail.firstPriceTime = trade.Time
-				tail.lastPriceTime = trade.Time - 1
+				if s.market == MarketUS && isMinutePeriod(s.period) &&
+					tail.seedOpen && !tail.finalized && len(tail.trades)==0 &&
+					tail.candle.Quality != CandleQualityConfirmed && flatZeroVolumeCandle(tail.candle) &&
+					fields&updatePrice!=0 && fields&updateVolume!=0 && trade.Volume>0 {
+					// Replace the placeholder range with the first observed
+					// eligible trade. Do not assert that the tape is complete.
+					tail.candle.Open,tail.candle.High,tail.candle.Low,tail.candle.Close=trade.Price,trade.Price,trade.Price,trade.Price
+					tail.candle.Turnover=new(0.0)
+					tail.seedOpen=false
+				}
+				// A volume-only trade says nothing about the ordering of the
+				// seed close. Wait for an eligible price trade before establishing
+				// a price watermark, otherwise a delayed price can be suppressed.
+				if fields&updatePrice!=0{
+					tail.priceTimeKnown = true
+					tail.firstPriceTime = trade.Time
+					tail.lastPriceTime = trade.Time - 1
+				}
 			} else {
 				return s.ambiguousTradeEvent(trade.TradeSession)
 			}
@@ -859,11 +892,17 @@ func (s *candleSeriesState) mergeQuoteDay(pushMode string, q NormalizedPushQuote
 		Session:   q.TradeSession,
 	}
 
+	if !validAuditCandle(bar){return nil}
 	tail := s.tails[q.TradeSession]
 	if tail != nil && barTime == tail.candle.Time {
+		// Daily quote carries cumulative OHLCV, not a delta.
+		if tail.priceTimeKnown&&(q.Time<tail.lastPriceTime||(q.Time==tail.lastPriceTime&&bar.Volume<tail.candle.Volume)){return nil}
+		if !tail.priceTimeKnown&&tail.seedOpen&&bar.Volume<tail.candle.Volume{return nil}
 		s.bars[tail.index] = bar
 		tail.candle = bar
 		tail.openUpdated = true
+		tail.priceTimeKnown=true
+		tail.lastPriceTime=q.Time
 		if pushMode == "realtime" && s.sessionAllowed(q.TradeSession) {
 			return []NormalizedPushCandlestick{s.event(bar, false)}
 		}
@@ -875,7 +914,12 @@ func (s *candleSeriesState) mergeQuoteDay(pushMode string, q NormalizedPushQuote
 			prev := tail.candle
 			confirmed = &prev
 		}
-		return s.appendNewBar(pushMode, q.TradeSession, bar, true, confirmed)
+		events:=s.appendNewBar(pushMode, q.TradeSession, bar, true, confirmed)
+		if next:=s.tails[q.TradeSession];next!=nil&&next.candle.Time==barTime{
+			next.priceTimeKnown=true
+			next.lastPriceTime=q.Time
+		}
+		return events
 	}
 	return nil
 }
@@ -895,6 +939,9 @@ func (s *candleSeriesState) mergeTick(
 		return nil
 	}
 
+	if ev, sealed := s.sealedLate(barTime,ts); sealed {
+		return ev
+	}
 	tail := s.tails[ts]
 	if tail != nil && barTime == tail.candle.Time {
 		revising := tail.finalized
@@ -924,7 +971,10 @@ func (s *candleSeriesState) mergeTick(
 				tail.firstPriceTime, tail.lastPriceTime = tickTime, tickTime
 			} else if tail.priceTimeKnown {
 				if tickTime < tail.firstPriceTime {
-					bar.Open = price
+					// A vendor seed already describes the opening trade. The
+					// first locally observed event is not the first trade of
+					// the bucket. A delayed event cannot rewrite that open.
+					if !tail.seedOpen { bar.Open = price }
 					tail.firstPriceTime = tickTime
 				} else if tickTime == tail.firstPriceTime && bar.Open != price {
 					bar.Ambiguous = true
@@ -996,7 +1046,7 @@ func (s *candleSeriesState) mergeTick(
 		var unpriced *NormalizedCandlestick
 		if tail.openUpdated && tail.priceTimeKnown && !tail.candle.Ambiguous && !tail.finalized {
 			confirmed = new(tail.candle)
-		} else if !tail.openUpdated || !tail.priceTimeKnown || tail.candle.Ambiguous {
+		} else if !tail.finalized && (!tail.openUpdated || !tail.priceTimeKnown || tail.candle.Ambiguous) {
 			// The bucket is abandoned exactly once: its tail is replaced below,
 			// so this notice cannot repeat for the same bar identity.
 			unpriced = new(tail.candle)
