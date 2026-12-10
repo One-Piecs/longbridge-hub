@@ -16,3 +16,21 @@ jobs:
       - run: go vet ./...
       - run: go test -count=1 ./...
       - run: go test -race -count=1 ./hub
+
+  diagnostic-preview:
+    if: github.event_name == 'push' && github.ref_name == 'diagnostic/wave-daily-vendor-candles'
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build standalone diagnostic binaries
+        run: VERSION=2.3.6-diagnostic bash scripts/build-release.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hub-daily-diagnostic-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7

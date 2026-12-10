@@ -70,6 +70,17 @@ func diagnosticScalar(raw json.RawMessage)(string,error){
 	return string(raw),nil
 }
 
+// Only bounded decimal/numeric fields are echoed; never include arbitrary
+// vendor text, HTTP bodies, URLs or credentials in a diagnostic.
+func safeDiagnosticNumber(raw json.RawMessage)string{
+	s,err:=diagnosticScalar(raw)
+	if err!=nil{return "<missing-or-invalid>"}
+	if len(s)>40||strings.ContainsAny(s,"eE"){return "<invalid>"}
+	for _,c:=range s{if !(c>='0'&&c<='9'||c=='+'||c=='-'||c=='.'){return "<invalid>"}}
+	if _,err:=decimal.NewFromString(s);err!=nil{return "<invalid>"}
+	return s
+}
+
 func decodeHTTPCandleDiagnostic(raw json.RawMessage,symbol string,session SessionMode,count int)([]httpDiagnosticCandle,error){
 	var payload struct{
 		Symbol string `json:"symbol"`
@@ -81,25 +92,32 @@ func decodeHTTPCandleDiagnostic(raw json.RawMessage,symbol string,session Sessio
 	rows:=make([]httpDiagnosticCandle,0,len(payload.Candles))
 	seen:=make(map[int64]bool,len(payload.Candles))
 	for i,row:=range payload.Candles{
-		fail:=func()([]httpDiagnosticCandle,error){return nil,fmt.Errorf("invalid HTTP candle row %d",i)}
-		ts,err:=diagnosticScalar(row["timestamp"]);if err!=nil{return fail()}
-		t,err:=strconv.ParseInt(ts,10,64);if err!=nil||t<=0||seen[t]{return fail()}
+		fail:=func(reason string)([]httpDiagnosticCandle,error){
+			return nil,fmt.Errorf("invalid HTTP candle row %d/%d (index=%d) reason=%s time=%s session=%s O=%s H=%s L=%s C=%s V=%s",i+1,len(payload.Candles),i,reason,
+				safeDiagnosticNumber(row["timestamp"]),safeDiagnosticNumber(row["trade_session"]),safeDiagnosticNumber(row["open"]),safeDiagnosticNumber(row["high"]),safeDiagnosticNumber(row["low"]),safeDiagnosticNumber(row["close"]),safeDiagnosticNumber(row["volume"]))
+		}
+		if row==nil{return fail("null-row")}
+		ts,err:=diagnosticScalar(row["timestamp"]);if err!=nil{return fail("invalid-timestamp")}
+		t,err:=strconv.ParseInt(ts,10,64);if err!=nil||t<=0{return fail("invalid-timestamp")}
+		if seen[t]{return fail("duplicate-timestamp")}
 		seen[t]=true
-		ss,err:=diagnosticScalar(row["trade_session"]);if err!=nil{return fail()}
-		si,err:=strconv.ParseInt(ss,10,32);if err!=nil{return fail()}
+		ss,err:=diagnosticScalar(row["trade_session"]);if err!=nil{return fail("invalid-session")}
+		si,err:=strconv.ParseInt(ss,10,32);if err!=nil{return fail("invalid-session")}
 		s:=mapProtoTradeSession(quotev1.TradeSession(si))
-		if s==TradeSessionUnknown||(session!=SessionAll&&s!=TradeSessionIntraday){return fail()}
-		vs,err:=diagnosticScalar(row["volume"]);if err!=nil{return fail()}
-		v,err:=strconv.ParseInt(vs,10,64);if err!=nil||v<0{return fail()}
+		if s==TradeSessionUnknown{return fail("unknown-session")}
+		if session!=SessionAll&&s!=TradeSessionIntraday{return fail("session-mismatch")}
+		vs,err:=diagnosticScalar(row["volume"]);if err!=nil{return fail("invalid-volume")}
+		v,err:=strconv.ParseInt(vs,10,64);if err!=nil{return fail("invalid-volume")}
+		if v<0{return fail("negative-volume")}
 		var prices [4]string
 		var values [4]decimal.Decimal
 		for j,k:=range []string{"open","high","low","close"}{
-			prices[j],err=diagnosticScalar(row[k]);if err!=nil{return fail()}
+			prices[j],err=diagnosticScalar(row[k]);if err!=nil{return fail("invalid-"+k)}
 			// Bound exponent/length before decimal parsing, and reject non-price syntax.
-			if strings.ContainsAny(prices[j],"eE")||len(prices[j])>40{return fail()}
-			values[j],err=decimal.NewFromString(prices[j]);if err!=nil||!values[j].IsPositive(){return fail()}
+			if strings.ContainsAny(prices[j],"eE")||len(prices[j])>40{return fail("invalid-"+k)}
+			values[j],err=decimal.NewFromString(prices[j]);if err!=nil||!values[j].IsPositive(){return fail("invalid-"+k)}
 		}
-		if values[2].GreaterThan(values[0])||values[2].GreaterThan(values[3])||values[1].LessThan(values[0])||values[1].LessThan(values[3]){return fail()}
+		if values[2].GreaterThan(values[0])||values[2].GreaterThan(values[3])||values[1].LessThan(values[0])||values[1].LessThan(values[3]){return fail("invalid-range")}
 		rows=append(rows,httpDiagnosticCandle{Time:t,Session:s,Open:prices[0],High:prices[1],Low:prices[2],Close:prices[3],Volume:v})
 	}
 	return rows,nil
