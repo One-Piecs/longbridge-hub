@@ -1,7 +1,7 @@
 name: Recovery contract
 on:
   push:
-    branches: [fix/openbar-market-reliability, refactor/market-boundary]
+    branches: [fix/openbar-market-reliability, refactor/market-boundary, diagnostic/wave-daily-vendor-candles]
   pull_request:
 permissions:
   contents: read

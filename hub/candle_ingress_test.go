@@ -2,6 +2,7 @@ package hub
 
 import(
 	"testing"
+	"strings"
 	"time"
 
 	quotev1 "github.com/longbridge/openapi-protobufs/gen/go/quote"
@@ -39,4 +40,25 @@ func TestDailyCumulativeQuoteDoesNotRewind(t *testing.T){
 	q.Time++;q.Volume=210;q.LastDone=new(13.58)
 	s.mergeQuoteDay("realtime",q)
 	if s.bars[0].Close!=13.58||s.bars[0].Volume!=210{t.Fatal("new cumulative quote not applied")}
+}
+
+func TestDailyVendorCandleDiagnosticPreservesRejection(t *testing.T){
+	row:=func()*quotev1.Candlestick{return &quotev1.Candlestick{Timestamp:1796832240,Open:"13.535",High:"13.566",Low:"13.530",Close:"13.565",Volume:26200,TradeSession:quotev1.TradeSession_NORMAL_TRADE}}
+	for _,tc:=range []struct{reason string;mutate func(*quotev1.Candlestick) []*quotev1.Candlestick}{
+		{"invalid-timestamp",func(b *quotev1.Candlestick)[]*quotev1.Candlestick{b.Timestamp=0;return []*quotev1.Candlestick{b}}},
+		{"negative-volume",func(b *quotev1.Candlestick)[]*quotev1.Candlestick{b.Volume=-1;return []*quotev1.Candlestick{b}}},
+		{"unknown-session",func(b *quotev1.Candlestick)[]*quotev1.Candlestick{b.TradeSession=quotev1.TradeSession(99);return []*quotev1.Candlestick{b}}},
+		{"invalid-open",func(b *quotev1.Candlestick)[]*quotev1.Candlestick{b.Open="private-token";return []*quotev1.Candlestick{b}}},
+		{"invalid-range",func(b *quotev1.Candlestick)[]*quotev1.Candlestick{b.High="13.50";return []*quotev1.Candlestick{b}}},
+		{"duplicate-identity",func(b *quotev1.Candlestick)[]*quotev1.Candlestick{return []*quotev1.Candlestick{b,row()}}},
+		{"null-row",func(b *quotev1.Candlestick)[]*quotev1.Candlestick{return []*quotev1.Candlestick{b,nil}}},
+	}{
+		t.Run(tc.reason,func(t *testing.T){
+			rows,err:=checkedVendorCandlesticks(tc.mutate(row()),SessionIntraday,Period1d)
+			if err==nil||len(rows)!=0{t.Fatal("invalid page accepted")}
+			e,ok:=err.(*HubError)
+			if !ok||e.Status!=502||e.Code!="INVALID_VENDOR_CANDLES"||!strings.Contains(e.Message,"reason="+tc.reason)||!strings.Contains(e.Message,"row=")||strings.Contains(e.Message,"private-token"){t.Fatalf("unexpected diagnostic: %+v",err)}
+		})
+	}
+	if rows,err:=checkedVendorCandlesticks([]*quotev1.Candlestick{row()},SessionIntraday,Period1d);err!=nil||len(rows)!=1{t.Fatalf("valid daily page rejected: %v",err)}
 }

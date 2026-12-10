@@ -2549,17 +2549,43 @@ func normalizeSecurityQuote(q *quotev1.SecurityQuote) NormalizedQuote {
 // Validate the vendor page before it reaches a seed, audit or cache.
 func checkedVendorCandlesticks(raw []*quotev1.Candlestick,session SessionMode,period PeriodKey)([]NormalizedCandlestick,error){
 	rows:=normalizeCandlesticks(raw)
-	if len(rows)!=len(raw){return nil,NewHubError(502,"INVALID_VENDOR_CANDLES","Null candle in vendor page")}
+	if len(rows)!=len(raw){
+		if period==Period1d{
+			for i,c:=range raw{if c==nil{return nil,NewHubError(502,"INVALID_VENDOR_CANDLES",fmt.Sprintf("Daily vendor page: row=%d/%d reason=null-row",i+1,len(raw)))}}
+		}
+		return nil,NewHubError(502,"INVALID_VENDOR_CANDLES","Null candle in vendor page")
+	}
 	seen:=make(map[barRevisionKey]struct{},len(rows))
-	for _,b:=range rows{
+	for i,b:=range rows{
 		if !validAuditCandle(b)||(isMinutePeriod(period)&&session!=SessionAll&&b.Session!=TradeSessionIntraday){
+			if period==Period1d{return nil,dailyVendorCandleError(i,len(rows),b,int32(raw[i].GetTradeSession()),dailyVendorCandleReason(b))}
 			return nil,NewHubError(502,"INVALID_VENDOR_CANDLES","Invalid OHLCV or trading session in vendor page")
 		}
 		key:=barRevisionKey{time:b.Time,session:b.Session}
-		if _,ok:=seen[key];ok{return nil,NewHubError(502,"INVALID_VENDOR_CANDLES","Duplicate candle identity in vendor page")}
+		if _,ok:=seen[key];ok{
+			if period==Period1d{return nil,dailyVendorCandleError(i,len(rows),b,int32(raw[i].GetTradeSession()),"duplicate-identity")}
+			return nil,NewHubError(502,"INVALID_VENDOR_CANDLES","Duplicate candle identity in vendor page")
+		}
 		seen[key]=struct{}{}
 	}
 	return rows,nil
+}
+
+// Diagnostics describe the existing rejection only. Never emit untrusted
+// vendor strings, credentials or raw payloads; normalized numeric fields
+// and the numeric protocol session are enough to identify a failed row.
+func dailyVendorCandleReason(b NormalizedCandlestick)string{
+	if b.Time<=0{return "invalid-timestamp"}
+	if b.Volume<0{return "negative-volume"}
+	if !knownTradeSession(b.Session){return "unknown-session"}
+	for i,p:=range []float64{b.Open,b.High,b.Low,b.Close}{
+		if p<=0||math.IsNaN(p)||math.IsInf(p,0){return []string{"invalid-open","invalid-high","invalid-low","invalid-close"}[i]}
+	}
+	if b.Low>min(b.Open,b.Close)||b.High<max(b.Open,b.Close){return "invalid-range"}
+	return "invalid-row"
+}
+func dailyVendorCandleError(i,total int,b NormalizedCandlestick,session int32,reason string)error{
+	return NewHubError(502,"INVALID_VENDOR_CANDLES",fmt.Sprintf("Daily vendor page: row=%d/%d reason=%s time=%d session=%d O=%g H=%g L=%g C=%g V=%d",i+1,total,reason,b.Time,session,b.Open,b.High,b.Low,b.Close,b.Volume))
 }
 
 func normalizeCandlesticks(rows []*quotev1.Candlestick) []NormalizedCandlestick {
