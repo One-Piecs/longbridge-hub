@@ -499,6 +499,8 @@ type candleSeriesState struct {
 	board       string
 	bars        []NormalizedCandlestick
 	tails       map[TradeSessionName]*candleTail
+	// Display-only, bounded by trading sessions; never used for OHLCV.
+	pricePreviews map[TradeSessionName]CandlePricePreview
 	pending     []NormalizedCandlestick
 	// barRevisionFingerprints deduplicates late trades applied to bars that are
 	// no longer the tail. Those bars no longer carry tick-order state, so their

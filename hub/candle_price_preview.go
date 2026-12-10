@@ -58,16 +58,34 @@ func (a *candlestickAggregator) quotePricePreviews(q NormalizedPushQuote, now ti
 		if !ok {
 			continue
 		}
-		// Do not rewind behind a newer trade-derived candle or event.
+		// A quote and a trade can have the same whole-second timestamp
+		// and different prices. A strictly older quote must not rewind
+		// the display. Within that same second a changed quote remains a
+		// display observation, not evidence of a new canonical trade.
 		tail := series.tails[session]
 		if tail != nil && (bucket < tail.candle.Time ||
-			(bucket == tail.candle.Time && tail.priceTimeKnown && q.Time <= tail.lastPriceTime)) {
+			(bucket == tail.candle.Time && tail.priceTimeKnown &&
+				(q.Time < tail.lastPriceTime ||
+					(q.Time == tail.lastPriceTime && *q.LastDone == tail.candle.Close)))) {
 			continue
 		}
-		out = append(out, CandlePricePreview{
+		// Keep the quote-derived preview watermark separate from the trade
+		// tape. An older quote cannot undo a later preview; unchanged
+		// repeated quotes at the same second do not need another frame.
+		prev := series.pricePreviews[session]
+		if prev.EventTime > q.Time || (prev.EventTime == q.Time &&
+			prev.BarTime == bucket && prev.Price == *q.LastDone && prev.HasTradeActivity == (q.CurrentVolume > 0)) {
+			continue
+		}
+		if series.pricePreviews == nil {
+			series.pricePreviews = make(map[TradeSessionName]CandlePricePreview)
+		}
+		preview := CandlePricePreview{
 			Symbol:q.Symbol, Period:series.period, Session:session, BarTime:bucket,
 			EventTime:q.Time, Price:*q.LastDone, HasTradeActivity:q.CurrentVolume > 0,
-		})
+		}
+		series.pricePreviews[session] = preview
+		out = append(out, preview)
 	}
 	return out
 }

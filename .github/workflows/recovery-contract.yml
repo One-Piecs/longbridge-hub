@@ -1,7 +1,7 @@
 name: Recovery contract
 on:
   push:
-    branches: [fix/openbar-market-reliability]
+    branches: [fix/openbar-market-reliability, refactor/market-boundary]
   pull_request:
 permissions:
   contents: read
