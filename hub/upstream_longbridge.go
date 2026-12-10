@@ -149,6 +149,7 @@ type pushQuoteState struct {
 type incomingPush struct {
 	cmd    uint32
 	packet *protocol.Packet
+	traceAt int64
 }
 
 type calendarRefreshState struct {
@@ -1197,7 +1198,12 @@ func (u *LongbridgeUpstream) Candlesticks(ctx context.Context, symbol string, pe
 	}, &resp); err != nil {
 		return nil, err
 	}
-	return checkedVendorCandlesticks(resp.GetCandlesticks(),session,period)
+	rows,err:=checkedVendorCandlesticks(resp.GetCandlesticks(),session,period)
+	if traceMarketEnabled(symbol,period){
+		reason:="ok";if err!=nil{reason="invalid_vendor_rows"}
+		traceMarket(marketTraceRow{Kind:"vendor_history",Symbol:symbol,Period:period,Reason:reason,Bars:append([]NormalizedCandlestick(nil),rows...)})
+	}
+	return rows,err
 }
 
 func (u *LongbridgeUpstream) HistoryCandlesticksByDate(ctx context.Context, symbol string, period PeriodKey, adjust AdjustMode, start, end string, session SessionMode) ([]NormalizedCandlestick, error) {
@@ -1598,6 +1604,9 @@ func (u *LongbridgeUpstream) SubscribeCandlesticks(ctx context.Context, symbol s
 	}
 
 	bars := u.candleAgg.subscribeSeries(symbol, market, period, session, board, initial)
+	if traceMarketEnabled(symbol,period){
+		traceMarket(marketTraceRow{Kind:"aggregate_seed",Symbol:symbol,Period:period,Reason:string(session),Bars:append([]NormalizedCandlestick(nil),bars...)})
+	}
 
 	needSub := make([]quotev1.SubType, 0, 2)
 	u.subMu.Lock()
@@ -1959,8 +1968,10 @@ func (u *LongbridgeUpstream) enqueuePush(cmd uint32, p *protocol.Packet) {
 		u.staleEpochDropped.Add(1)
 		return
 	}
+	var traceAt int64
+	if marketTrace.Load()!=nil{traceAt=time.Now().UnixMicro()}
 	select {
-	case u.pushCh <- incomingPush{cmd: cmd, packet: p}:
+	case u.pushCh <- incomingPush{cmd: cmd, packet: p, traceAt:traceAt}:
 	case <-u.pushStop:
 	default:
 		u.pushDropped.Add(1)
@@ -2256,6 +2267,9 @@ func (u *LongbridgeUpstream) handlePushPacket(item incomingPush) {
 		symbol := pb.GetSymbol()
 		market := MustDetectMarket(symbol)
 		pq := u.mergeAndNormalizePushQuote(symbol, market, &pb)
+		if traceMarketEnabled(symbol,""){
+			traceMarket(marketTraceRow{Kind:"upstream_quote",Symbol:symbol,EnqueuedAt:item.traceAt,EventAt:pb.GetTimestamp(),RawPrice:pb.GetLastDone(),Quote:&pq})
+		}
 
 		u.pushCandleQuote(symbol, market, pq, listeners)
 		// Only an actual price in the current packet may drive a preview.
@@ -2267,6 +2281,11 @@ func (u *LongbridgeUpstream) handlePushPacket(item incomingPush) {
 			}
 		}
 
+		if traceMarketEnabled(symbol,""){
+			reason:="eligible"
+			if !u.config.UnifiedUSSessions{reason="unified_disabled"}else if listeners.OnCandlePricePreview==nil{reason="no_listener"}else if isEmptyOrZeroDecimalStr(pb.GetLastDone()){reason="no_packet_price"}
+			traceMarket(marketTraceRow{Kind:"preview_gate",Symbol:symbol,EventAt:pq.Time,Reason:reason})
+		}
 		if listeners.OnQuote != nil && u.isDirectSubscribed(symbol, ChannelQuote) {
 			listeners.OnQuote(pq)
 		}
@@ -2279,6 +2298,9 @@ func (u *LongbridgeUpstream) handlePushPacket(item incomingPush) {
 		symbol := pb.GetSymbol()
 		market := MustDetectMarket(symbol)
 		trades := normalizeTrades(pb.GetTrade())
+		if traceMarketEnabled(symbol,""){
+			for _,trade:=range trades{traceMarket(marketTraceRow{Kind:"upstream_trade",Symbol:symbol,EnqueuedAt:item.traceAt,EventAt:trade.Time,Trade:&trade})}
+		}
 
 		u.pushCandleTrades(symbol, market, trades, listeners)
 

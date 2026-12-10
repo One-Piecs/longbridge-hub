@@ -1701,6 +1701,9 @@ func (h *SubscriptionHub) markCandleUncertainLocked(key string) []uncertainTarge
 }
 
 func (h *SubscriptionHub) handleCandlestickPush(event NormalizedPushCandlestick) {
+	if traceMarketEnabled(event.Symbol,event.Period){
+		traceMarket(marketTraceRow{Kind:"aggregate_candle",Symbol:event.Symbol,Period:event.Period,Bar:&event.Candlestick,Confirmed:event.IsConfirmed,Ambiguous:event.Candlestick.Ambiguous})
+	}
 	key := event.Symbol + ":" + string(event.Period)
 
 	if event.Gap!=nil && event.Gap.Reason=="late_after_vendor_repair" {
@@ -2299,10 +2302,12 @@ func (h *SubscriptionHub) sendFrame(ws OutboundSocket, data []byte, class outbou
 		class = outboundControl
 	}
 	if !ws.IsOpen() {
+		traceMarketWire("route_drop",data,"socket_closed")
 		h.recordDownstreamDrop(class)
 		return
 	}
 	if ws.BufferedAmount() > maxBufferedBytes {
+		traceMarketWire("route_drop",data,"backpressure")
 		h.handleDownstreamBackpressure(ws, class)
 		return
 	}
@@ -2315,6 +2320,7 @@ func (h *SubscriptionHub) sendFrame(ws OutboundSocket, data []byte, class outbou
 		err = ws.Send(data)
 	}
 	if err != nil {
+		traceMarketWire("route_drop",data,"enqueue_error")
 		h.handleDownstreamBackpressure(ws, class)
 	}
 }

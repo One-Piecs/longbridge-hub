@@ -844,6 +844,7 @@ func (g *gorillaOutboundConn) SendClass(data []byte, class outboundFrameClass) e
 			for i, queued := range g.frames {
 				if queued.class == outboundProvisional && outboundFrameIdentity(queued.data) == id {
 					g.bufferedAmt.Add(n - int64(len(queued.data)))
+					traceMarketWire("coalesced",queued.data,"superseded")
 					g.frames[i] = outboundFrame{data: data, class: class}
 					g.signalLocked()
 					return nil
@@ -960,8 +961,10 @@ func (g *gorillaOutboundConn) writeLoop() {
 				g.bufferedAmt.Add(-int64(len(msg)))
 				_ = g.conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
 				if err := g.conn.WriteMessage(websocket.TextMessage, msg); err != nil {
+					traceMarketWire("write_failed",msg,"socket_write")
 					return
 				}
+				traceMarketWire("written",msg,"")
 			}
 		case <-ticker.C:
 			_ = g.conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
