@@ -1,0 +1,63 @@
+name: Frozen Hub v2.3.6 release
+on:
+  push:
+    branches: [release/market-freeze-v2.3.6]
+    paths: ['.github/workflows/freeze-v2.3.6-release.yml']
+permissions:
+  contents: write
+concurrency:
+  group: frozen-hub-v2.3.6
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 13afbf9742d290a00b5d29eb698d2d5bc439705e
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Verify exact source and run release gates
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "13afbf9742d290a00b5d29eb698d2d5bc439705e"
+          go vet ./...
+          go test -count=1 ./...
+          go test -race -count=1 ./hub
+      - name: Build final five-platform artifacts
+        env:
+          VERSION: v2.3.6
+          COMMIT: 13afbf9742d290a00b5d29eb698d2d5bc439705e
+        run: |
+          set -euo pipefail
+          bash scripts/build-release.sh
+          (cd dist && sha256sum -c SHA256SUMS)
+          dist/longbridge-hub-linux-amd64 version | grep -F "longbridge-hub v2.3.6 (commit=${COMMIT} "
+      - name: Publish only new immutable tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=v2.3.6
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release already exists; refusing to replace it."
+            exit 1
+          fi
+          if [ -n "$(git ls-remote --tags origin "refs/tags/$tag")" ]; then
+            echo "::error::Tag already exists; refusing to move it."
+            exit 1
+          fi
+          cat > "$RUNNER_TEMP/notes.md" <<'EOF'
+          ## 行情可靠性维护版本
+          - 保留美股同秒异价预览，独立维护显示预览水位；拒绝更旧事件及同秒重复预览。
+          - 不修改正式 OHLCV、实时聚合、历史查询策略、SDK 或通信协议。
+          - 生产源码固定为 13afbf9742d290a00b5d29eb698d2d5bc439705e；实盘诊断版 cc17cb8 使用相同预览判定规则，另含诊断记录器。
+          - 通过完整 Go 测试、Race 检测及五平台构建；用户确认最新客户端 e81475c 与诊断 Hub 使用无异常。未单独取得逐根正式 OHLCV 对账或生产候选的全时段实盘记录，不作相关通过声明。
+          EOF
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "13afbf9742d290a00b5d29eb698d2d5bc439705e" --draft --title "Longbridge Hub v2.3.6 · 行情可靠性维护" --notes-file "$RUNNER_TEMP/notes.md"
+          gh release upload "$tag" --repo "$GITHUB_REPOSITORY" dist/longbridge-hub-* dist/SHA256SUMS
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          test "$(git ls-remote --tags origin "refs/tags/$tag" | cut -f1)" = "13afbf9742d290a00b5d29eb698d2d5bc439705e"
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,tagName,isDraft,assets
