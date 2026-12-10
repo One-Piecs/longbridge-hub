@@ -1,0 +1,43 @@
+name: Hub v2.3.6 candidate
+on:
+  push:
+    branches: [release/market-freeze-v2.3.6]
+permissions:
+  contents: read
+concurrency:
+  group: hub-v2.3.6-candidate
+  cancel-in-progress: false
+jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 13afbf9742d290a00b5d29eb698d2d5bc439705e
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Verify frozen source and test
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "13afbf9742d290a00b5d29eb698d2d5bc439705e"
+          go vet ./...
+          go test -count=1 ./...
+          go test -race -count=1 ./hub
+      - name: Build five candidate binaries
+        env:
+          VERSION: v2.3.6-rc.1
+          COMMIT: 13afbf9742d290a00b5d29eb698d2d5bc439705e
+        run: |
+          bash scripts/build-release.sh
+          (cd dist && sha256sum -c SHA256SUMS)
+          printf 'Candidate only; not a published release.\nSource: %s\n' "$COMMIT" > dist/BUILD-INFO.txt
+          dist/longbridge-hub-linux-amd64 version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hub-v2.3.6-rc.1-13afbf9
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
