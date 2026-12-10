@@ -120,6 +120,9 @@ func runServeCmd(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	stopTrace,err:=hub.StartMarketTrace()
+	if err!=nil{return err}
+	defer stopTrace()
 	upstream := hub.NewLongbridgeUpstream(cfg)
 	meta := upstream.Init(ctx)
 

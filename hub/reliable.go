@@ -199,9 +199,11 @@ func (r *reliableOutboundSocket) SendClass(data []byte, class outboundFrameClass
 	}
 	// Sequenced frames must share one FIFO and cannot be coalesced after stamping.
 	if err := sendInner(r.inner, stamped, outboundReliable); err != nil {
+		traceMarketWire("enqueue_failed",stamped,"socket_queue")
 		_ = r.inner.Close(1011, "reliable send failed")
 		return err
 	}
+	traceMarketWire("enqueued",stamped,"")
 	return nil
 }
 

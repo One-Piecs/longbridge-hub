@@ -1,7 +1,7 @@
 name: Recovery contract
 on:
   push:
-    branches: [fix/openbar-market-reliability]
+    branches: [fix/openbar-market-reliability, diag/dual-channel-baseline]
   pull_request:
 permissions:
   contents: read
@@ -16,3 +16,26 @@ jobs:
       - run: go vet ./...
       - run: go test -count=1 ./...
       - run: go test -race -count=1 ./hub
+
+  diagnostic-build:
+    if: github.ref_name == 'diag/dual-channel-baseline'
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Cross-build diagnostic binaries
+        run: |
+          mkdir -p dist
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags "-s -w -X main.commit=$GITHUB_SHA" -o dist/longbridge-hub-darwin-arm64 ./cmd/longbridge-hub
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags "-s -w -X main.commit=$GITHUB_SHA" -o dist/longbridge-hub-windows-amd64.exe ./cmd/longbridge-hub
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w -X main.commit=$GITHUB_SHA" -o dist/longbridge-hub-linux-amd64 ./cmd/longbridge-hub
+          (cd dist && sha256sum longbridge-hub-* > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hub-dual-channel-baseline-${{ github.sha }}
+          path: dist/*
+          retention-days: 14
+          if-no-files-found: error
