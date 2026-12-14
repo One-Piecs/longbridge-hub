@@ -572,6 +572,26 @@ func (s *HubServer) routesHandler() http.Handler {
 				"items":    items,
 			}, headOnly)
 
+		case "/v1/stock-detail":
+			symbol, err := NormalizeSymbol(q.Get("symbol"))
+			if err != nil {
+				s.handleRouteError(w, err)
+				return
+			}
+			lang, err := ParseNewsLanguage(q.Get("lang"), s.config.Language)
+			if err != nil {
+				s.handleRouteError(w, err)
+				return
+			}
+			refresh := q.Get("refresh") == "1" || strings.EqualFold(q.Get("refresh"), "true")
+			detail, cached, err := s.gateway.GetStockDetail(ctx, symbol, lang, refresh, priority)
+			if err != nil {
+				s.handleRouteError(w, err)
+				return
+			}
+			detail.Cached = cached
+			s.writeJSON(w, http.StatusOK, detail, headOnly)
+
 		default:
 			s.writeJSON(w, http.StatusNotFound, errorEnvelope("NOT_FOUND", "Unknown route "+r.URL.Path, nil), headOnly)
 		}

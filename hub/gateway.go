@@ -13,6 +13,7 @@ import (
 const (
 	historyUnsupportedTTL = 6 * time.Hour
 	defaultNewsTTL        = 3 * time.Minute
+	defaultStockDetailTTL = 30 * time.Minute
 )
 
 func klineTTL(period PeriodKey) time.Duration {
@@ -131,9 +132,11 @@ type HistoryKlineOptions struct {
 }
 
 type MarketGatewayOptions struct {
-	Upstream UpstreamQuoteClient
-	Config   HubConfig
-	Now      func() time.Time
+	Upstream          UpstreamQuoteClient
+	Config            HubConfig
+	Now               func() time.Time
+	CNFallback        CNFundamentalFallback
+	DisableCNFallback bool
 }
 
 // MarketGateway orchestrates caches, micro-batching, singleflight dedup,
@@ -148,10 +151,12 @@ type MarketGateway struct {
 	startedAt   time.Time
 	quoteTTL    time.Duration
 	staticTTL   time.Duration
-	quoteCache  *TTLCache[string, NormalizedQuote]
-	staticCache *TTLCache[string, NormalizedStaticInfo]
-	klineCache  *TTLCache[string, []NormalizedCandlestick]
-	newsCache   *TTLCache[string, []NormalizedNewsItem]
+	quoteCache       *TTLCache[string, NormalizedQuote]
+	staticCache      *TTLCache[string, NormalizedStaticInfo]
+	klineCache       *TTLCache[string, []NormalizedCandlestick]
+	newsCache        *TTLCache[string, []NormalizedNewsItem]
+	stockDetailCache *TTLCache[string, NormalizedStockDetail]
+	cnFallback       CNFundamentalFallback
 
 	quoteBatcher  *SymbolBatcher[NormalizedQuote]
 	staticBatcher *SymbolBatcher[NormalizedStaticInfo]
@@ -163,8 +168,9 @@ type MarketGateway struct {
 	sfIntraday *Singleflight[[]NormalizedIntradayLine]
 	sfCalc     *Singleflight[[]NormalizedCalcIndex]
 	sfSession  *Singleflight[[]NormalizedTradingSession]
-	sfDays     *Singleflight[NormalizedTradingDays]
-	sfNews     *Singleflight[[]NormalizedNewsItem]
+	sfDays        *Singleflight[NormalizedTradingDays]
+	sfNews        *Singleflight[[]NormalizedNewsItem]
+	sfStockDetail *Singleflight[NormalizedStockDetail]
 
 	histMu                  sync.Mutex
 	historyUnsupportedUntil time.Time
@@ -212,6 +218,14 @@ func NewMarketGateway(opts MarketGatewayOptions) *MarketGateway {
 		freshCandles: freshCandles,
 	})
 
+	var cnFallback CNFundamentalFallback
+	if !opts.DisableCNFallback {
+		cnFallback = opts.CNFallback
+		if cnFallback == nil {
+			cnFallback = NewEastmoneyCNFallback(nil)
+		}
+	}
+
 	g := &MarketGateway{
 		Limiter:       limiter,
 		Subscriptions: subs,
@@ -223,18 +237,21 @@ func NewMarketGateway(opts MarketGatewayOptions) *MarketGateway {
 		staticTTL:     time.Duration(cfg.StaticTTLMs) * time.Millisecond,
 		quoteBatcher: quoteBatcher,
 		freshCandles: freshCandles,
-		quoteCache:    NewTTLCache[string, NormalizedQuote](2000, nowFn),
-		staticCache:   NewTTLCache[string, NormalizedStaticInfo](4000, nowFn),
-		klineCache:    NewTTLCache[string, []NormalizedCandlestick](2000, nowFn),
-		newsCache:     NewTTLCache[string, []NormalizedNewsItem](1000, nowFn),
-		sfCandles:     NewSingleflight[[]NormalizedCandlestick](),
-		sfDepth:       NewSingleflight[NormalizedDepth](),
-		sfTrades:      NewSingleflight[[]NormalizedTrade](),
-		sfIntraday:    NewSingleflight[[]NormalizedIntradayLine](),
-		sfCalc:        NewSingleflight[[]NormalizedCalcIndex](),
-		sfSession:     NewSingleflight[[]NormalizedTradingSession](),
-		sfDays:        NewSingleflight[NormalizedTradingDays](),
-		sfNews:        NewSingleflight[[]NormalizedNewsItem](),
+		quoteCache:       NewTTLCache[string, NormalizedQuote](2000, nowFn),
+		staticCache:      NewTTLCache[string, NormalizedStaticInfo](4000, nowFn),
+		klineCache:       NewTTLCache[string, []NormalizedCandlestick](2000, nowFn),
+		newsCache:        NewTTLCache[string, []NormalizedNewsItem](1000, nowFn),
+		stockDetailCache: NewTTLCache[string, NormalizedStockDetail](500, nowFn),
+		cnFallback:       cnFallback,
+		sfCandles:        NewSingleflight[[]NormalizedCandlestick](),
+		sfDepth:          NewSingleflight[NormalizedDepth](),
+		sfTrades:         NewSingleflight[[]NormalizedTrade](),
+		sfIntraday:       NewSingleflight[[]NormalizedIntradayLine](),
+		sfCalc:           NewSingleflight[[]NormalizedCalcIndex](),
+		sfSession:        NewSingleflight[[]NormalizedTradingSession](),
+		sfDays:           NewSingleflight[NormalizedTradingDays](),
+		sfNews:           NewSingleflight[[]NormalizedNewsItem](),
+		sfStockDetail:    NewSingleflight[NormalizedStockDetail](),
 	}
 
 	g.staticBatcher = NewSymbolBatcher(SymbolBatcherOptions[NormalizedStaticInfo]{
@@ -725,6 +742,60 @@ func (g *MarketGateway) GetNews(ctx context.Context, symbol, language string, re
 	return slices.Clone(items), false, nil
 }
 
+// GetStockDetail returns cached or freshly aggregated fundamental and reference details for symbol.
+func (g *MarketGateway) GetStockDetail(ctx context.Context, symbol, language string, refresh bool, priority Priority) (NormalizedStockDetail, bool, error) {
+	lang, err := ParseNewsLanguage(language, g.config.Language)
+	if err != nil {
+		return NormalizedStockDetail{}, false, err
+	}
+	market, err := DetectMarket(symbol)
+	if err != nil {
+		return NormalizedStockDetail{}, false, err
+	}
+	cacheKey := fmt.Sprintf("detail:%s:%s", symbol, lang)
+	if !refresh {
+		if cached, ok := g.stockDetailCache.Get(cacheKey); ok {
+			return cloneStockDetail(cached), true, nil
+		}
+	}
+	sc, ok := g.upstream.(UpstreamStockDetailClient)
+	if !ok {
+		return NormalizedStockDetail{}, false, NewHubError(501, "STOCK_DETAIL_UNSUPPORTED", "Upstream does not support stock detail")
+	}
+	sfKey := cacheKey
+	if refresh {
+		sfKey += ":refresh"
+	}
+	detail, _, err := g.sfStockDetail.DoPriority(ctx, sfKey, priority, func(c context.Context) (NormalizedStockDetail, error) {
+		res, e := ScheduleTyped(g.Limiter, c, priority, "stockDetail", func(inner context.Context) (NormalizedStockDetail, error) {
+			return sc.StockDetail(inner, symbol, lang)
+		})
+		if e != nil {
+			return NormalizedStockDetail{}, e
+		}
+		if res.Symbol == "" {
+			res.Symbol = symbol
+		}
+		if res.Market == "" {
+			res.Market = market
+		}
+		if res.Language == "" {
+			res.Language = lang
+		}
+		if market == MarketCN && g.cnFallback != nil {
+			if fbErr := g.cnFallback.EnrichCNStockDetail(c, symbol, lang, &res); fbErr != nil {
+				res.Warnings = append(res.Warnings, fmt.Sprintf("cn_fallback: %v", fbErr))
+			}
+		}
+		return res, nil
+	})
+	if err != nil {
+		return NormalizedStockDetail{}, false, err
+	}
+	g.stockDetailCache.Set(cacheKey, cloneStockDetail(detail), defaultStockDetailTTL)
+	return cloneStockDetail(detail), false, nil
+}
+
 func (g *MarketGateway) Close() {
 	g.quoteBatcher.Close()
 	g.staticBatcher.Close()
@@ -734,6 +805,7 @@ func (g *MarketGateway) Close() {
 	g.staticCache.Clear()
 	g.klineCache.Clear()
 	g.newsCache.Clear()
+	g.stockDetailCache.Clear()
 }
 
 func sortCandlesCopy(rows []NormalizedCandlestick) []NormalizedCandlestick {

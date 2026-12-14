@@ -237,6 +237,7 @@ type LongbridgeUpstream struct {
 	pushWorkerStarted bool
 	lastPanicLogUnix  atomic.Int64
 	calendarRefresh   map[MarketCode]*calendarRefreshState
+	cnEarnings        *cnEarningsCalendarCache
 
 	subMu         sync.Mutex
 	directSubs    map[string]map[SubscribeChannel]bool
@@ -319,6 +320,7 @@ func NewLongbridgeUpstream(cfg HubConfig) *LongbridgeUpstream {
 		pushStop:        make(chan struct{}),
 		overflowWake:    make(chan struct{}, 1),
 		calendarRefresh: make(map[MarketCode]*calendarRefreshState),
+		cnEarnings:      &cnEarningsCalendarCache{},
 		recoveryState:   RecoveryStateConnected,
 	}
 	if cfg.OvernightMode == OvernightModeSynthesize {
