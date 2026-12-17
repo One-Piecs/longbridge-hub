@@ -12,6 +12,8 @@ type persistentTestUpstream struct {
 	rows []NormalizedCandlestick
 	counts []int
 	history int
+	historyCounts []int
+	respectCursor bool
 }
 
 func(p *persistentTestUpstream) Candlesticks(_ context.Context,_ string,_ PeriodKey,n int,_ AdjustMode,_ SessionMode)([]NormalizedCandlestick,error) {
@@ -19,9 +21,16 @@ func(p *persistentTestUpstream) Candlesticks(_ context.Context,_ string,_ Period
 	return sortCandlesCopy(p.rows[max(0,len(p.rows)-n):]),nil
 }
 
-func(p *persistentTestUpstream) HistoryCandlesticksByOffset(_ context.Context,_ string,_ PeriodKey,_ AdjustMode,_ bool,_ string,n int,_ SessionMode)([]NormalizedCandlestick,error) {
+func(p *persistentTestUpstream) HistoryCandlesticksByOffset(_ context.Context,_ string,_ PeriodKey,_ AdjustMode,forward bool,datetime string,n int,_ SessionMode)([]NormalizedCandlestick,error) {
 	p.history++
-	return sortCandlesCopy(p.rows[:min(n,len(p.rows))]),nil
+	p.historyCounts=append(p.historyCounts,n)
+	if !p.respectCursor { return sortCandlesCopy(p.rows[:min(n,len(p.rows))]),nil }
+	at,err:=time.ParseInLocation("2006-01-02 15:04",datetime,tzNewYork)
+	if err!=nil { return nil,err }
+	var out []NormalizedCandlestick
+	for _,b:=range p.rows { if (forward && b.Time>=at.Unix()) || (!forward && b.Time<=at.Unix()) { out=append(out,b) } }
+	if forward { return sortCandlesCopy(out[:min(n,len(out))]),nil }
+	return sortCandlesCopy(out[max(0,len(out)-n):]),nil
 }
 
 func denseFixture(start int64,n int) []NormalizedCandlestick {
@@ -107,4 +116,64 @@ func TestPersistentDisabledAndBadPath(t *testing.T) {
 	defer g.Close()
 	if g.persistent.health().Ready { t.Fatal("directory opened") }
 	if _,err:=g.GetCandlesticks(context.Background(),"SOXL.US",Period1m,60,AdjustNone,SessionAll,PriorityHigh);err!=nil { t.Fatal(err) }
+}
+
+func historyFixtureOpts(p *persistentTestUpstream,lo,hi int,forward bool) HistoryKlineOptions {
+	anchor:=p.rows[hi].Time
+	if forward { anchor=p.rows[lo].Time }
+	return HistoryKlineOptions{Symbol:"SOXL.US",Period:Period1m,Adjust:AdjustNone,Session:SessionAll,Mode:"offset",Datetime:time.Unix(anchor,0).In(tzNewYork).Format("2006-01-02 15:04"),Count:hi-lo+1,Forward:forward}
+}
+
+func TestPersistentHistoryExactGapAndUnion(t *testing.T) {
+	for _,forward:=range []bool{false,true} {
+		t.Run(map[bool]string{true:"forward",false:"backward"}[forward],func(t *testing.T){
+			cfg,p,now:=persistentFixture(t)
+			p.respectCursor=true
+			// Start 09:20 local, crossing into RTH at 09:30 with observed
+			// contiguous rows; no non-trading time is inferred.
+			p.rows=denseFixture(time.Date(2026,12,15,14,20,0,0,time.UTC).Unix(),40)
+			for i:=0;i<10;i++ { p.rows[i].Session=TradeSessionPre }
+			g:=NewMarketGateway(MarketGatewayOptions{Upstream:p,Config:cfg,Now:func()time.Time{return now}})
+			ctx:=context.Background()
+			for _,span:=range [][2]int{{0,9},{15,24},{25,39}} {
+				if _,_,err:=g.GetHistoryCandlesticks(ctx,historyFixtureOpts(p,span[0],span[1],forward));err!=nil { t.Fatal(err) }
+			}
+			g.Close()
+			g=NewMarketGateway(MarketGatewayOptions{Upstream:p,Config:cfg,Now:func()time.Time{return now}})
+			defer g.Close()
+			got,_,err:=g.GetHistoryCandlesticks(ctx,historyFixtureOpts(p,0,39,forward))
+			if err!=nil || len(got)!=40 || g.persistent.gapFills.Load()!=1 || p.historyCounts[len(p.historyCounts)-1]!=7 { t.Fatalf("gap fill: %d %v calls=%v",len(got),err,p.historyCounts) }
+			for i,b:=range got { if !sameDiskBar(b,p.rows[i]) { t.Fatalf("row %d mismatch",i) } }
+			calls:=p.history
+			if _,_,err=g.GetHistoryCandlesticks(ctx,historyFixtureOpts(p,0,39,forward));err!=nil || p.history!=calls { t.Fatalf("merged proof not reused: %v %v",err,p.historyCounts) }
+		})
+	}
+}
+
+func TestPersistentHistoryGapOverlapRevisionFallsBack(t *testing.T) {
+	cfg,p,now:=persistentFixture(t)
+	p.respectCursor=true
+	g:=NewMarketGateway(MarketGatewayOptions{Upstream:p,Config:cfg,Now:func()time.Time{return now}})
+	defer g.Close()
+	ctx:=context.Background()
+	for _,span:=range [][2]int{{0,9},{15,29}} {
+		if _,_,err:=g.GetHistoryCandlesticks(ctx,historyFixtureOpts(p,span[0],span[1],false));err!=nil { t.Fatal(err) }
+	}
+	p.rows[9].Close=12
+	got,_,err:=g.GetHistoryCandlesticks(ctx,historyFixtureOpts(p,0,29,false))
+	if err!=nil || len(got)!=30 || got[9].Close!=12 || g.persistent.gapFills.Load()!=0 { t.Fatalf("stale merge: %v %v",got,err) }
+	if p.history!=4 || p.historyCounts[2]!=7 || p.historyCounts[3]!=30 { t.Fatalf("fallback calls %v",p.historyCounts) }
+}
+
+func TestPersistentHistoryDisjointCoverageUnionNoWire(t *testing.T) {
+	cfg,p,now:=persistentFixture(t)
+	p.respectCursor=true
+	g:=NewMarketGateway(MarketGatewayOptions{Upstream:p,Config:cfg,Now:func()time.Time{return now}})
+	defer g.Close()
+	ctx:=context.Background()
+	for _,span:=range [][2]int{{0,9},{10,19}} {
+		if _,_,err:=g.GetHistoryCandlesticks(ctx,historyFixtureOpts(p,span[0],span[1],false));err!=nil { t.Fatal(err) }
+	}
+	got,_,err:=g.GetHistoryCandlesticks(ctx,historyFixtureOpts(p,0,19,false))
+	if err!=nil || len(got)!=20 || p.history!=2 { t.Fatalf("union: %d %v calls=%v",len(got),err,p.historyCounts) }
 }

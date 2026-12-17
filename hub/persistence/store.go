@@ -188,7 +188,7 @@ func (s *Store) Commit(ctx context.Context,k Series,token int64,bars []Bar,proof
 	if _,err=advance(ctx,tx,k); err!=nil { return err }
 	for _,b:=range bars {
 		if err=upsert(ctx,tx,k,b); err!=nil { return err }
-		if err=invalidate(ctx,tx,k,Range{b.Time,b.Time}); err!=nil { return err }
+		if proof==nil { if err=invalidate(ctx,tx,k,Range{b.Time,b.Time}); err!=nil { return err } }
 	}
 	if proof!=nil {
 		r:=proof.Range
@@ -262,4 +262,57 @@ func (s *Store) LatestRange(ctx context.Context,k Series) (Range,bool,error) {
 	err:=s.db.QueryRowContext(ctx,"SELECT start_time,end_time FROM candle_coverage WHERE "+where+" ORDER BY end_time DESC,start_time ASC LIMIT 1",k.args()...).Scan(&r.From,&r.To)
 	if errors.Is(err,sql.ErrNoRows) { return Range{},false,nil }
 	return r,err==nil,err
+}
+
+// Fragments is a consistent read of the requested rows and all intersecting
+// proof records. The planner, not the store, interprets their evidence.
+type Fragments struct {
+	Bars []Bar
+	Proofs []Proof
+}
+
+func (s *Store) ReadFragments(ctx context.Context,k Series,r Range) (Fragments,error) {
+	if !k.valid() || !r.valid() || r.To-r.From>7*24*3600 { return Fragments{},ErrInvalid }
+	tx,err:=s.db.BeginTx(ctx,nil)
+	if err!=nil { return Fragments{},err }
+	defer tx.Rollback()
+	var out Fragments
+	rows,err:=tx.QueryContext(ctx,"SELECT start_time,end_time,evidence FROM candle_coverage WHERE "+where+" AND start_time<=? AND end_time>=? ORDER BY start_time,end_time",append(k.args(),r.To,r.From)...)
+	if err!=nil { return Fragments{},err }
+	for rows.Next() {
+		var p Proof
+		if err=rows.Scan(&p.Range.From,&p.Range.To,&p.Evidence);err!=nil { rows.Close();return Fragments{},err }
+		out.Proofs=append(out.Proofs,p)
+	}
+	err=rows.Err()
+	rows.Close()
+	if err!=nil { return Fragments{},err }
+	rows,err=tx.QueryContext(ctx,"SELECT bar_time,trade_session,open,high,low,close,volume,turnover,revision FROM candle_bars WHERE "+where+" AND bar_time BETWEEN ? AND ? ORDER BY bar_time,trade_session",append(k.args(),r.From,r.To)...)
+	if err!=nil { return Fragments{},err }
+	for rows.Next() {
+		var b Bar
+		if err=rows.Scan(&b.Time,&b.Session,&b.Open,&b.High,&b.Low,&b.Close,&b.Volume,&b.Turnover,&b.Revision);err!=nil { rows.Close();return Fragments{},err }
+		out.Bars=append(out.Bars,b)
+	}
+	err=rows.Err()
+	rows.Close()
+	if err!=nil { return Fragments{},err }
+	return out,tx.Commit()
+}
+
+// InvalidateObservation removes proof only if this observation still owns the
+// series fence. A delayed failed response cannot invalidate a newer commit.
+func (s *Store) InvalidateObservation(ctx context.Context,k Series,token int64,r Range) error {
+	if !k.valid() || !r.valid() || token<=0 { return ErrInvalid }
+	tx,err:=s.db.BeginTx(ctx,nil)
+	if err!=nil { return err }
+	defer tx.Rollback()
+	var current int64
+	err=tx.QueryRowContext(ctx,"SELECT generation FROM series_state WHERE "+where,k.args()...).Scan(&current)
+	if errors.Is(err,sql.ErrNoRows) { return ErrStale }
+	if err!=nil { return err }
+	if token!=current { return ErrStale }
+	if _,err=advance(ctx,tx,k);err!=nil { return err }
+	if err=invalidate(ctx,tx,k,r);err!=nil { return err }
+	return tx.Commit()
 }

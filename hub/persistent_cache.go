@@ -25,11 +25,12 @@ type PersistentCacheHealth struct {
 	Misses int64 `json:"misses"`
 	Errors int64 `json:"errors"`
 	TailMerges int64 `json:"tailMerges"`
+	GapFills int64 `json:"gapFills"`
 }
 
 type persistentCache struct {
 	store *persistence.Store
-	hits, misses, failures, merges atomic.Int64
+	hits, misses, failures, merges, gapFills atomic.Int64
 }
 
 func newPersistentCache(cfg HubConfig) *persistentCache {
@@ -45,7 +46,7 @@ func newPersistentCache(cfg HubConfig) *persistentCache {
 
 func(p *persistentCache) health() *PersistentCacheHealth {
 	if p==nil { return nil }
-	return &PersistentCacheHealth{p.store!=nil,p.hits.Load(),p.misses.Load(),p.failures.Load(),p.merges.Load()}
+	return &PersistentCacheHealth{p.store!=nil,p.hits.Load(),p.misses.Load(),p.failures.Load(),p.merges.Load(),p.gapFills.Load()}
 }
 
 func(p *persistentCache) close() {
@@ -138,8 +139,12 @@ func(g *MarketGateway) readDisk(ctx context.Context,k persistence.Series,r persi
 // saveDense does not invent empty bars, and never renews the age of a
 // previously cached prefix merely because its recent overlap was checked.
 func(g *MarketGateway) saveDense(ctx context.Context,o *cacheObservation,rows []NormalizedCandlestick,verified time.Time) bool {
-	if o==nil || !g.sameCacheScope(ctx,o) || !denseDiskRows(rows,SessionMode(o.key.Session)) { return false }
-	if rows[len(rows)-1].Time>o.start.Unix()-75 { return false }
+	if o==nil || !denseDiskRows(rows,SessionMode(o.key.Session)) { return false }
+	return g.saveDiskProof(ctx,o,rows,verified)
+}
+
+func(g *MarketGateway) saveDiskProof(ctx context.Context,o *cacheObservation,rows []NormalizedCandlestick,verified time.Time) bool {
+	if o==nil || len(rows)==0 || !g.sameCacheScope(ctx,o) || rows[len(rows)-1].Time>o.start.Unix()-75 { return false }
 	io,cancel:=context.WithTimeout(ctx,persistentIOTimeout)
 	defer cancel()
 	proof:=persistence.Proof{Range:persistence.Range{From:rows[0].Time,To:rows[len(rows)-1].Time},Evidence:fmt.Sprintf("dense-v1:%d",verified.Unix())}
@@ -257,9 +262,9 @@ func(g *MarketGateway) persistentHistoryRead(ctx context.Context,opts HistoryKli
 	if !ok { return nil,false }
 	k,epoch,ok:=g.persistentKey(ctx,opts.Symbol,opts.Period,opts.Adjust,opts.Session)
 	if !ok { return nil,false }
-	rows,_,ok:=g.readDisk(ctx,k,r)
-	if ok && g.sameCacheScope(ctx,&cacheObservation{key:k,epoch:epoch}) {
-		g.persistent.hits.Add(1);return rows,true
+	plan,ok:=g.planHistory(ctx,k,r)
+	if ok && plan.missing==0 && g.sameCacheScope(ctx,&cacheObservation{key:k,epoch:epoch}) {
+		g.persistent.hits.Add(1);return plan.rows,true
 	}
 	g.persistent.misses.Add(1)
 	return nil,false
@@ -279,6 +284,11 @@ func(g *MarketGateway) persistentHistoryBegin(ctx context.Context,opts HistoryKl
 func(g *MarketGateway) persistentHistoryCommit(ctx context.Context,o *cacheObservation,rows []NormalizedCandlestick) {
 	if o==nil { return }
 	rows=sortCandlesCopy(rows)
-	if len(rows)==0 || rows[0].Time!=o.wanted.From || rows[len(rows)-1].Time!=o.wanted.To { return }
-	g.saveDense(ctx,o,rows,o.start)
+	if !exactHistoryRows(rows,o.wanted,SessionMode(o.key.Session)) {
+		// An authoritative page that cannot substantiate the requested dense range
+		// must not leave earlier coverage eligible for another cache hit.
+		g.invalidateHistory(ctx,o)
+		return
+	}
+	g.saveDiskProof(ctx,o,rows,o.start)
 }

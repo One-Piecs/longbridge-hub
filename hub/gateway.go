@@ -589,6 +589,9 @@ func (g *MarketGateway) GetHistoryCandlesticks(ctx context.Context, opts History
 
 	bars, coalesced, err := g.sfCandles.DoPriority(ctx, key, priority, func(c context.Context) ([]NormalizedCandlestick, error) {
 		obs := g.persistentHistoryBegin(c, opts)
+		if rows, ok, err := g.fillPersistentHistory(c, obs, opts, priority); ok || err != nil { return rows, err }
+		// A rejected partial fetch may have invalidated coverage. Reserve a new fence before the full fallback.
+		if obs != nil { obs = g.persistentHistoryBegin(c, opts) }
 		rows, err := ScheduleTyped(g.Limiter, c, priority, "history_candlesticks", func(inner context.Context) ([]NormalizedCandlestick, error) {
 			if opts.Mode == "date" {
 				return g.upstream.HistoryCandlesticksByDate(inner, opts.Symbol, opts.Period, opts.Adjust, opts.Start, opts.End, opts.Session)
