@@ -57,6 +57,7 @@ func(s *Store) PruneOldest(ctx context.Context,cutoff int64,limit int)(int,error
 	// Invalidating an entire intersecting proof is conservative and avoids
 	// claiming coverage across the deleted range.
 	if _,err=tx.ExecContext(ctx,"DELETE FROM candle_coverage AS c WHERE EXISTS(SELECT 1 FROM prune_batch AS p WHERE "+match+" AND p.bar_time BETWEEN c.start_time AND c.end_time)");err!=nil{return 0,err}
+	if _,err=tx.ExecContext(ctx,"DELETE FROM candle_pages AS c WHERE EXISTS(SELECT 1 FROM prune_batch AS p WHERE "+match+")");err!=nil{return 0,err}
 	if _,err=tx.ExecContext(ctx,"UPDATE series_state AS c SET generation=generation+1 WHERE EXISTS(SELECT 1 FROM prune_batch AS p WHERE "+match+")");err!=nil{return 0,err}
 	result,err:=tx.ExecContext(ctx,"DELETE FROM candle_bars WHERE ("+key+",bar_time,trade_session) IN (SELECT "+key+",bar_time,trade_session FROM prune_batch)")
 	if err!=nil{return 0,err}

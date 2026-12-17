@@ -27,6 +27,8 @@ type PersistentCacheHealth struct {
 	Errors int64 `json:"errors"`
 	TailMerges int64 `json:"tailMerges"`
 	GapFills int64 `json:"gapFills"`
+	PageHits int64 `json:"pageHits"`
+	PageWrites int64 `json:"pageWrites"`
 	AuditWrites int64 `json:"auditWrites"`
 	AuditRows int64 `json:"auditRows"`
 	DirtyPending int64 `json:"dirtyPending"`
@@ -42,6 +44,7 @@ type PersistentCacheHealth struct {
 type persistentCache struct {
 	store *persistence.Store
 	hits, misses, failures, merges, gapFills atomic.Int64
+	pageHits,pageWrites atomic.Int64
 	auditWrites,auditRows,dirtyPending,dirtyOverflow atomic.Int64
 	unsafe atomic.Bool
 	dirtyVersion atomic.Uint64
@@ -76,7 +79,7 @@ func newPersistentCache(cfg HubConfig) *persistentCache {
 
 func(p *persistentCache) health() *PersistentCacheHealth {
 	if p==nil { return nil }
-	return &PersistentCacheHealth{Ready:p.store!=nil && !p.unsafe.Load(),Hits:p.hits.Load(),Misses:p.misses.Load(),Errors:p.failures.Load(),TailMerges:p.merges.Load(),GapFills:p.gapFills.Load(),AuditWrites:p.auditWrites.Load(),AuditRows:p.auditRows.Load(),DirtyPending:p.dirtyPending.Load(),DirtyOverflow:p.dirtyOverflow.Load(),Unsafe:p.unsafe.Load(),AllocatedBytes:p.allocatedBytes.Load(),UsedBytes:p.usedBytes.Load(),WALBytes:p.walBytes.Load(),EvictedRows:p.evictedRows.Load(),MaintenanceErrors:p.maintenanceErrors.Load()}
+	return &PersistentCacheHealth{Ready:p.store!=nil && !p.unsafe.Load(),Hits:p.hits.Load(),Misses:p.misses.Load(),Errors:p.failures.Load(),TailMerges:p.merges.Load(),GapFills:p.gapFills.Load(),PageHits:p.pageHits.Load(),PageWrites:p.pageWrites.Load(),AuditWrites:p.auditWrites.Load(),AuditRows:p.auditRows.Load(),DirtyPending:p.dirtyPending.Load(),DirtyOverflow:p.dirtyOverflow.Load(),Unsafe:p.unsafe.Load(),AllocatedBytes:p.allocatedBytes.Load(),UsedBytes:p.usedBytes.Load(),WALBytes:p.walBytes.Load(),EvictedRows:p.evictedRows.Load(),MaintenanceErrors:p.maintenanceErrors.Load()}
 }
 
 func(p *persistentCache) close() {
@@ -103,7 +106,7 @@ type cacheObservation struct {
 
 func(g *MarketGateway) persistentKey(ctx context.Context,symbol string,period PeriodKey,adjust AdjustMode,session SessionMode) (persistence.Series,int64,bool) {
 	p:=g.persistent
-	if p==nil || p.store==nil || p.unsafe.Load() || p.dirtyPending.Load()!=0 || period!=Period1m || adjust!=AdjustNone || MustDetectMarket(symbol)!=MarketUS { return persistence.Series{},0,false }
+	if p==nil || p.store==nil || p.unsafe.Load() || p.dirtyPending.Load()!=0 || !persistentNativePeriod(period) || adjust!=AdjustNone || MustDetectMarket(symbol)!=MarketUS { return persistence.Series{},0,false }
 	// Meta is the existing account/entitlement snapshot, not a new history
 	// request. Disconnected or unidentified accounts cannot read disk data.
 	meta,err:=g.upstream.Meta(ctx)
@@ -114,7 +117,9 @@ func(g *MarketGateway) persistentKey(ctx context.Context,symbol string,period Pe
 		end,e:=time.Parse(time.RFC3339Nano,pkg.EndAt)
 		if e!=nil || !end.After(g.now()) { return persistence.Series{},0,false }
 	}
-	raw,err:=json.Marshal([]any{"longbridge-ws/raw-us-1m/v1",g.config.Region,*meta.MemberID,meta.QuoteLevel,meta.Packages})
+	semantic:="longbridge-ws/raw-us-1m/v1"
+	if period!=Period1m {semantic="longbridge-ws/raw-us-native/v1"}
+	raw,err:=json.Marshal([]any{semantic,g.config.Region,*meta.MemberID,meta.QuoteLevel,meta.Packages})
 	if err!=nil { return persistence.Series{},0,false }
 	key:=persistence.Series{Namespace:fmt.Sprintf("%x",sha256.Sum256(raw)),Symbol:symbol,Period:string(period),Adjust:string(adjust),Session:string(session)}
 	return key,meta.Epoch,true
@@ -198,6 +203,7 @@ func(g *MarketGateway) wireLatest(ctx context.Context,symbol string,period Perio
 
 func(g *MarketGateway) persistentLatest(ctx context.Context,symbol string,period PeriodKey,count int,adjust AdjustMode,session SessionMode,priority Priority) ([]NormalizedCandlestick,error) {
 	full:=func()([]NormalizedCandlestick,error){return g.wireLatest(ctx,symbol,period,count,adjust,session,priority)}
+	if period!=Period1m{return full()}
 	k,epoch,ok:=g.persistentKey(ctx,symbol,period,adjust,session)
 	if !ok || count<=0 || count>1000 { return full() }
 	o:=g.observe(ctx,k,epoch)

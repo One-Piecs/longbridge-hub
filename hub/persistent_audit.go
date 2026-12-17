@@ -12,7 +12,7 @@ type diskDirty struct { symbol string; period PeriodKey; at int64 }
 // Called under the live lock: no disk, network, wait, or per-tick goroutine.
 // Pending work disables disk reuse until durable invalidation completes.
 func(p *persistentCache) enqueueDirty(symbol string,period PeriodKey,at int64) {
-	if p==nil || p.store==nil || period!=Period1m {return}
+	if p==nil || p.store==nil || !persistentNativePeriod(period) {return}
 	p.dirtyPending.Add(1)
 	p.dirtyVersion.Add(1)
 	select {
@@ -54,6 +54,7 @@ func(p *persistentCache) applyDirty(d diskDirty) {
 // This runs only on the existing single low-priority audit worker, outside
 // h.mu. Reserve the durable observation before the actual vendor fetch.
 func(g *MarketGateway) beginPersistentAudit(ctx context.Context,symbol string,period PeriodKey,session SessionMode,epoch int64)*cacheObservation {
+	if period!=Period1m{return nil}
 	k,e,ok:=g.persistentKey(ctx,symbol,period,AdjustNone,session)
 	if !ok || e!=epoch {return nil}
 	return g.observe(ctx,k,e)

@@ -85,7 +85,13 @@ CREATE TABLE IF NOT EXISTS candle_coverage (
  start_time INTEGER NOT NULL, end_time INTEGER NOT NULL, evidence TEXT NOT NULL,
  PRIMARY KEY(namespace,symbol,period,adjust_mode,session_mode,start_time,end_time)
 ) WITHOUT ROWID;
-PRAGMA user_version=1;
+CREATE TABLE IF NOT EXISTS candle_pages (
+ namespace TEXT NOT NULL, symbol TEXT NOT NULL, period TEXT NOT NULL,
+ adjust_mode TEXT NOT NULL, session_mode TEXT NOT NULL,
+ request_key TEXT NOT NULL, verified_at INTEGER NOT NULL, identities TEXT NOT NULL,
+ PRIMARY KEY(namespace,symbol,period,adjust_mode,session_mode,request_key)
+) WITHOUT ROWID;
+PRAGMA user_version=2;
 `
 
 // Open owns the local database exclusively for its lifetime. A single SQLite
@@ -123,12 +129,12 @@ func Open(ctx context.Context, path string) (*Store, error) {
 func (s *Store) init(ctx context.Context) error {
 	var version int
 	if err := s.db.QueryRowContext(ctx,"PRAGMA user_version").Scan(&version); err != nil { return err }
-	if version != 0 && version != 1 { return fmt.Errorf("unsupported candle cache schema %d",version) }
+	if version != 0 && version != 1 && version != 2 { return fmt.Errorf("unsupported candle cache schema %d",version) }
 	var mode string
 	if err := s.db.QueryRowContext(ctx,"PRAGMA journal_mode=WAL").Scan(&mode); err != nil { return err }
 	if mode != "wal" { return fmt.Errorf("candle cache WAL unavailable: %s",mode) }
 	if _,err := s.db.ExecContext(ctx,"PRAGMA synchronous=FULL; PRAGMA busy_timeout=1000"); err != nil { return err }
-	if version == 1 { return nil }
+	if version == 2 { return nil }
 	tx,err := s.db.BeginTx(ctx,nil)
 	if err != nil { return err }
 	defer tx.Rollback()
@@ -202,6 +208,7 @@ func (s *Store) Commit(ctx context.Context,k Series,token int64,bars []Bar,proof
 	if current!=token { return ErrStale }
 	// Consume the token in the same transaction; it cannot be replayed.
 	if _,err=advance(ctx,tx,k); err!=nil { return err }
+	if err=dropPages(ctx,tx,k);err!=nil{return err}
 	for _,b:=range bars {
 		if err=upsert(ctx,tx,k,b); err!=nil { return err }
 		if proof==nil { if err=invalidate(ctx,tx,k,Range{b.Time,b.Time}); err!=nil { return err } }
@@ -242,6 +249,7 @@ func (s *Store) MarkDirty(ctx context.Context,k Series,r Range) error {
 	if err!=nil { return err }
 	defer tx.Rollback()
 	if _,err=advance(ctx,tx,k);err!=nil { return err }
+	if err=dropPages(ctx,tx,k);err!=nil{return err}
 	if err=invalidate(ctx,tx,k,r);err!=nil { return err }
 	return tx.Commit()
 }
@@ -329,6 +337,7 @@ func (s *Store) InvalidateObservation(ctx context.Context,k Series,token int64,r
 	if err!=nil { return err }
 	if token!=current { return ErrStale }
 	if _,err=advance(ctx,tx,k);err!=nil { return err }
+	if err=dropPages(ctx,tx,k);err!=nil{return err}
 	if err=invalidate(ctx,tx,k,r);err!=nil { return err }
 	return tx.Commit()
 }
@@ -372,6 +381,7 @@ func (s *Store) InvalidateSymbol(ctx context.Context,symbol,period string,at int
 	if err!=nil{return err}
 	defer tx.Rollback()
 	if _,err=tx.ExecContext(ctx,"UPDATE series_state SET generation=generation+1 WHERE symbol=? AND period=?",symbol,period);err!=nil{return err}
+	if _,err=tx.ExecContext(ctx,"DELETE FROM candle_pages WHERE symbol=? AND period=?",symbol,period);err!=nil{return err}
 	if _,err=tx.ExecContext(ctx,"DELETE FROM candle_coverage WHERE symbol=? AND period=? AND start_time<=? AND end_time>=?",symbol,period,at,at);err!=nil{return err}
 	return tx.Commit()
 }
@@ -388,7 +398,7 @@ func (s *Store) BeginRun(ctx context.Context) error {
 	err=tx.QueryRowContext(ctx,"SELECT active FROM cache_run WHERE id=1").Scan(&active)
 	if err!=nil && !errors.Is(err,sql.ErrNoRows){return err}
 	if active!=0 {
-		if _,err=tx.ExecContext(ctx,"DELETE FROM candle_coverage; UPDATE series_state SET generation=generation+1");err!=nil{return err}
+		if _,err=tx.ExecContext(ctx,"DELETE FROM candle_pages; DELETE FROM candle_coverage; UPDATE series_state SET generation=generation+1");err!=nil{return err}
 	}
 	if _,err=tx.ExecContext(ctx,"INSERT INTO cache_run(id,active) VALUES(1,1) ON CONFLICT(id) DO UPDATE SET active=1");err!=nil{return err}
 	return tx.Commit()

@@ -1,0 +1,112 @@
+package persistence
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+)
+
+type pageIdentity struct { Time int64; Session string }
+
+func dropPages(ctx context.Context,tx *sql.Tx,k Series) error {
+	_,err:=tx.ExecContext(ctx,"DELETE FROM candle_pages WHERE "+where,k.args()...)
+	return err
+}
+
+// CommitPage records exactly one full historical offset response. It does not
+// assert continuous time coverage, or infer any other cursor's result.
+func(s *Store) CommitPage(ctx context.Context,k Series,token int64,request string,verified int64,bars []Bar) error {
+	if !k.valid() || token<=0 || request=="" || verified<=0 || len(bars)==0 || len(bars)>1000{return ErrInvalid}
+	ids:=make([]pageIdentity,len(bars))
+	for i,b:=range bars{
+		if !b.valid(k) || (i>0 && b.Time<=bars[i-1].Time){return ErrInvalid}
+		ids[i]=pageIdentity{b.Time,b.Session}
+	}
+	raw,err:=json.Marshal(ids)
+	if err!=nil{return err}
+	tx,err:=s.db.BeginTx(ctx,nil)
+	if err!=nil{return err}
+	defer tx.Rollback()
+	var current int64
+	err=tx.QueryRowContext(ctx,"SELECT generation FROM series_state WHERE "+where,k.args()...).Scan(&current)
+	if errors.Is(err,sql.ErrNoRows){return ErrStale}
+	if err!=nil{return err}
+	if current!=token{return ErrStale}
+	if _,err=advance(ctx,tx,k);err!=nil{return err}
+	// Keep other manifests only if the incoming rows are unchanged. New
+	// observations may reveal previously omitted identities, so invalidate
+	// all same-series manifests when inserting or revising even one row.
+	changed:=false
+	for _,b:=range bars{
+		var old Bar
+		err=tx.QueryRowContext(ctx,"SELECT open,high,low,close,volume,turnover FROM candle_bars WHERE "+where+" AND bar_time=? AND trade_session=?",append(k.args(),b.Time,b.Session)...).Scan(&old.Open,&old.High,&old.Low,&old.Close,&old.Volume,&old.Turnover)
+		if err!=nil && !errors.Is(err,sql.ErrNoRows){return err}
+		if err!=nil || !equalPageValue(old,b){changed=true}
+		if err=upsert(ctx,tx,k,b);err!=nil{return err}
+	}
+	if changed{
+		if err=dropPages(ctx,tx,k);err!=nil{return err}
+		if err=invalidate(ctx,tx,k,Range{bars[0].Time,bars[len(bars)-1].Time});err!=nil{return err}
+	}
+	// Bound manifests per series. Rows are shared, not duplicated.
+	if _,err=tx.ExecContext(ctx,"INSERT INTO candle_pages ("+key+",request_key,verified_at,identities) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET verified_at=excluded.verified_at,identities=excluded.identities",append(k.args(),request,verified,string(raw))...);err!=nil{return err}
+	if _,err=tx.ExecContext(ctx,"DELETE FROM candle_pages WHERE "+where+" AND request_key NOT IN (SELECT request_key FROM candle_pages WHERE "+where+" ORDER BY verified_at DESC,request_key LIMIT 32)",append(k.args(),k.args()...)...);err!=nil{return err}
+	return tx.Commit()
+}
+
+func equalPageValue(a,b Bar)bool{
+	if a.Open!=b.Open || a.High!=b.High || a.Low!=b.Low || a.Close!=b.Close || a.Volume!=b.Volume{return false}
+	if a.Turnover==nil || b.Turnover==nil{return a.Turnover==nil && b.Turnover==nil}
+	return *a.Turnover==*b.Turnover
+}
+
+func(s *Store) ReadPage(ctx context.Context,k Series,request string,notBefore,now int64)([]Bar,bool,error){
+	if !k.valid() || request=="" {return nil,false,ErrInvalid}
+	tx,err:=s.db.BeginTx(ctx,nil)
+	if err!=nil{return nil,false,err}
+	defer tx.Rollback()
+	var verified int64
+	var raw string
+	err=tx.QueryRowContext(ctx,"SELECT verified_at,identities FROM candle_pages WHERE "+where+" AND request_key=?",append(k.args(),request)...).Scan(&verified,&raw)
+	if errors.Is(err,sql.ErrNoRows){return nil,false,nil}
+	if err!=nil{return nil,false,err}
+	if verified<notBefore || verified>now{return nil,false,nil}
+	var ids []pageIdentity
+	if err=json.Unmarshal([]byte(raw),&ids);err!=nil{return nil,false,err}
+	if len(ids)==0 || len(ids)>1000{return nil,false,ErrInvalid}
+	// Read the complete bounded time envelope once. A new identity within
+	// the envelope invalidates replay instead of being silently ignored.
+	rows,err:=tx.QueryContext(ctx,"SELECT bar_time,trade_session,open,high,low,close,volume,turnover,revision FROM candle_bars WHERE "+where+" AND bar_time BETWEEN ? AND ? ORDER BY bar_time,trade_session",append(k.args(),ids[0].Time,ids[len(ids)-1].Time)...)
+	if err!=nil{return nil,false,err}
+	defer rows.Close()
+	out:=make([]Bar,0,len(ids))
+	for rows.Next(){
+		var b Bar
+		if err=rows.Scan(&b.Time,&b.Session,&b.Open,&b.High,&b.Low,&b.Close,&b.Volume,&b.Turnover,&b.Revision);err!=nil{return nil,false,err}
+		i:=len(out)
+		if i>=len(ids) || ids[i]!=(pageIdentity{b.Time,b.Session}) || !b.valid(k){return nil,false,nil}
+		out=append(out,b)
+	}
+	if err=rows.Err();err!=nil{return nil,false,err}
+	if len(out)!=len(ids){return nil,false,nil}
+	if err=rows.Close();err!=nil{return nil,false,err}
+	return out,true,tx.Commit()
+}
+
+// RejectPage fences only the observation that returned an incompatible page.
+func(s *Store) RejectPage(ctx context.Context,k Series,token int64,request string)error{
+	tx,err:=s.db.BeginTx(ctx,nil)
+	if err!=nil{return err}
+	defer tx.Rollback()
+	var current int64
+	err=tx.QueryRowContext(ctx,"SELECT generation FROM series_state WHERE "+where,k.args()...).Scan(&current)
+	if errors.Is(err,sql.ErrNoRows){return ErrStale}
+	if err!=nil{return err}
+	if current!=token{return ErrStale}
+	if _,err=advance(ctx,tx,k);err!=nil{return err}
+	// A sparse/short response may contradict other manifests too.
+	if err=dropPages(ctx,tx,k);err!=nil{return err}
+	if _,err=tx.ExecContext(ctx,"DELETE FROM candle_coverage WHERE "+where,k.args()...);err!=nil{return err}
+	return tx.Commit()
+}

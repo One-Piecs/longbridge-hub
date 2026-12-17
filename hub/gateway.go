@@ -564,6 +564,7 @@ func (g *MarketGateway) getCandlesticks(ctx context.Context, symbol string, peri
 
 func (g *MarketGateway) GetHistoryCandlesticks(ctx context.Context, opts HistoryKlineOptions) ([]NormalizedCandlestick, bool, error) {
 	if rows, ok := g.persistentHistoryRead(ctx, opts); ok { return rows, false, nil }
+	if rows,ok:=g.persistentPageRead(ctx,opts);ok{return rows,false,nil}
 	now := g.now()
 	g.histMu.Lock()
 	unsupported := g.historyUnsupportedUntil.After(now)
@@ -598,13 +599,16 @@ func (g *MarketGateway) GetHistoryCandlesticks(ctx context.Context, opts History
 		if rows, ok, err := g.fillPersistentHistory(c, obs, opts, priority); ok || err != nil { return rows, err }
 		// A rejected partial fetch may have invalidated coverage. Reserve a new fence before the full fallback.
 		if obs != nil { obs = g.persistentHistoryBegin(c, opts) }
+		pageObs:=g.persistentPageBegin(c,opts,obs)
 		rows, err := ScheduleTyped(g.Limiter, c, priority, "history_candlesticks", func(inner context.Context) ([]NormalizedCandlestick, error) {
 			if opts.Mode == "date" {
 				return g.upstream.HistoryCandlesticksByDate(inner, opts.Symbol, opts.Period, opts.Adjust, opts.Start, opts.End, opts.Session)
 			}
 			return g.upstream.HistoryCandlesticksByOffset(inner, opts.Symbol, opts.Period, opts.Adjust, opts.Forward, opts.Datetime, count, opts.Session)
 		})
-		if err == nil { g.persistentHistoryCommit(c, obs, rows) }
+		if err == nil {
+			if obs!=nil && exactHistoryRows(sortCandlesCopy(rows),obs.wanted,SessionMode(obs.key.Session)){g.persistentHistoryCommit(c,obs,rows)}else if pageObs!=nil{g.persistentPageCommit(c,pageObs,opts,rows)}else{g.persistentHistoryCommit(c,obs,rows)}
+		}
 		return rows, err
 	})
 	if err != nil {
