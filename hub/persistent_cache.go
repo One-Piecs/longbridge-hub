@@ -38,6 +38,7 @@ type PersistentCacheHealth struct {
 	AuditSkippedCut int64 `json:"auditSkippedCut"`
 	AuditSkippedCommit int64 `json:"auditSkippedCommit"`
 	RejectedViews int64 `json:"rejectedViews"`
+	DivergentViews int64 `json:"divergentViews"`
 	DirtyPending int64 `json:"dirtyPending"`
 	DirtyOverflow int64 `json:"dirtyOverflow"`
 	Unsafe bool `json:"unsafe"`
@@ -58,7 +59,7 @@ type persistentCache struct {
 	// Bounded TTL generation slots, indexed by symbol/period. Collisions
 	// can only force harmless cache misses, never cross-series reuse.
 	ttlVersions [256]atomic.Uint64
-	rejectedViews atomic.Int64
+	rejectedViews,divergentViews atomic.Int64
 	dirtyVersion atomic.Uint64
 	closeOnce sync.Once
 	retention time.Duration
@@ -91,7 +92,7 @@ func newPersistentCache(cfg HubConfig) *persistentCache {
 
 func(p *persistentCache) health() *PersistentCacheHealth {
 	if p==nil { return nil }
-	return &PersistentCacheHealth{Ready:p.store!=nil && !p.unsafe.Load(),Hits:p.hits.Load(),Misses:p.misses.Load(),Errors:p.failures.Load(),TailMerges:p.merges.Load(),GapFills:p.gapFills.Load(),PageHits:p.pageHits.Load(),PageWrites:p.pageWrites.Load(),AuditWrites:p.auditWrites.Load(),AuditRows:p.auditRows.Load(),AuditSkippedEpoch:p.auditSkippedEpoch.Load(),AuditSkippedScope:p.auditSkippedScope.Load(),AuditSkippedPage:p.auditSkippedPage.Load(),AuditSkippedCut:p.auditSkippedCut.Load(),AuditSkippedCommit:p.auditSkippedCommit.Load(),RejectedViews:p.rejectedViews.Load(),DirtyPending:p.dirtyPending.Load(),DirtyOverflow:p.dirtyOverflow.Load(),Unsafe:p.unsafe.Load(),AllocatedBytes:p.allocatedBytes.Load(),UsedBytes:p.usedBytes.Load(),WALBytes:p.walBytes.Load(),EvictedRows:p.evictedRows.Load(),MaintenanceErrors:p.maintenanceErrors.Load()}
+	return &PersistentCacheHealth{Ready:p.store!=nil && !p.unsafe.Load(),Hits:p.hits.Load(),Misses:p.misses.Load(),Errors:p.failures.Load(),TailMerges:p.merges.Load(),GapFills:p.gapFills.Load(),PageHits:p.pageHits.Load(),PageWrites:p.pageWrites.Load(),AuditWrites:p.auditWrites.Load(),AuditRows:p.auditRows.Load(),AuditSkippedEpoch:p.auditSkippedEpoch.Load(),AuditSkippedScope:p.auditSkippedScope.Load(),AuditSkippedPage:p.auditSkippedPage.Load(),AuditSkippedCut:p.auditSkippedCut.Load(),AuditSkippedCommit:p.auditSkippedCommit.Load(),RejectedViews:p.rejectedViews.Load(),DivergentViews:p.divergentViews.Load(),DirtyPending:p.dirtyPending.Load(),DirtyOverflow:p.dirtyOverflow.Load(),Unsafe:p.unsafe.Load(),AllocatedBytes:p.allocatedBytes.Load(),UsedBytes:p.usedBytes.Load(),WALBytes:p.walBytes.Load(),EvictedRows:p.evictedRows.Load(),MaintenanceErrors:p.maintenanceErrors.Load()}
 }
 
 func(p *persistentCache) close() {
@@ -113,7 +114,8 @@ type cacheObservation struct {
 	start time.Time
 	epoch int64
 	dirtyVersion uint64
-	auditSiblingGeneration *int64 // nonnil only for a pre-fetch two-view audit cut
+	auditSiblingGeneration *int64 // pre-fetch two-view cut
+	observed []NormalizedCandlestick // actual wire subset when merging
 	wanted persistence.Range // nonzero for exact historical queries
 }
 
@@ -186,7 +188,7 @@ func persistentEntitlementKeys(packages []UpstreamPackageInfo,now time.Time)([]s
 }
 
 func(g *MarketGateway) observe(ctx context.Context,k persistence.Series,epoch int64) *cacheObservation {
-	return g.observeWithAudit(ctx,k,epoch,false)
+	return g.observeWithAudit(ctx,k,epoch,true)
 }
 
 func(g *MarketGateway) observeWithAudit(ctx context.Context,k persistence.Series,epoch int64,audit bool) *cacheObservation {
@@ -272,9 +274,14 @@ func(g *MarketGateway) saveDiskProof(ctx context.Context,o *cacheObservation,row
 	proof:=persistence.Proof{Range:persistence.Range{From:rows[0].Time,To:rows[len(rows)-1].Time},Evidence:fmt.Sprintf("dense-v1:%d",verified.Unix())}
 	var err error
 	if o.auditSiblingGeneration!=nil {
-		err=g.persistent.store.CommitAudit(io,o.key,o.token,*o.auditSiblingGeneration,toDisk(rows),&proof)
+		observed:=o.observed
+		if observed==nil{observed=rows}
+		err=g.persistent.store.CommitObserved(io,o.key,o.token,*o.auditSiblingGeneration,toDisk(rows),&proof,toDisk(observed))
 	}else{err=g.persistent.store.Commit(io,o.key,o.token,toDisk(rows),&proof)}
-	if err!=nil { g.persistent.failures.Add(1);g.invalidateHistory(ctx,&cacheObservation{key:o.key,token:o.token,wanted:proof.Range,auditSiblingGeneration:o.auditSiblingGeneration});return false }
+	if err!=nil {
+		if !errors.Is(err,persistence.ErrStale){g.persistent.failures.Add(1)}
+		g.invalidateHistory(ctx,&cacheObservation{key:o.key,token:o.token,wanted:proof.Range,auditSiblingGeneration:o.auditSiblingGeneration});return false
+	}
 	return g.sameCacheScope(ctx,o)
 }
 
@@ -360,6 +367,10 @@ func(g *MarketGateway) tryPersistentTail(ctx context.Context,o *cacheObservation
 		return nil,false,nil
 	}
 	closed:=nativeClosedSuffix(merged,o.start,SessionMode(k.Session),step)
+	if len(closed)==0{return nil,false,nil}
+	o.observed=make([]NormalizedCandlestick,0,len(tail))
+	for _,b:=range tail{if b.Time>=closed[0].Time&&b.Time<=closed[len(closed)-1].Time{o.observed=append(o.observed,b)}}
+	if len(o.observed)==0{return nil,false,nil}
 	if !g.saveDense(ctx,o,closed,age) { return nil,false,nil }
 	g.persistent.hits.Add(1)
 	g.persistent.merges.Add(1)

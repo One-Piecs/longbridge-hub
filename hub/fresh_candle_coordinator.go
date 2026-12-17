@@ -12,6 +12,8 @@ var errFreshCandleBeforeCut=errors.New("shared candle snapshot started before au
 type freshCandleResult struct{
 	rows []NormalizedCandlestick
 	started time.Time
+	cut *rejectedPageObservation
+	wireRows []NormalizedCandlestick // before caller-specific truncation
 }
 
 // Only in-flight work is shared; finished results are never reused as
@@ -42,6 +44,8 @@ func(c *freshCandleCoordinator)fetch(ctx context.Context,symbol string,period Pe
 			return freshCandleResult{rows:sortCandlesCopy(rows),started:started},err
 		})
 		if c.persistence!=nil{c.persistence.rejectVendorPage(sharedCtx,symbol,period,adjust,session,cut,err)}
+		result.cut=cut
+		result.wireRows=result.rows
 		return result,err
 	})
 	if err!=nil{return freshCandleResult{},shared,err}

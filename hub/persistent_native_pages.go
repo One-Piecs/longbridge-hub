@@ -90,9 +90,10 @@ func(g *MarketGateway) persistentPageCommit(ctx context.Context,o *cacheObservat
 		if err:=g.persistent.store.RejectPage(io,o.key,o.token,request);err!=nil && !errors.Is(err,persistence.ErrStale){g.persistent.failures.Add(1);g.persistent.unsafe.Store(true)}
 		return
 	}
-	if err:=g.persistent.store.CommitPage(io,o.key,o.token,request,o.start.Unix(),toDisk(rows));err!=nil{
-		g.persistent.failures.Add(1)
-		if !errors.Is(err,persistence.ErrStale){g.persistent.unsafe.Store(true)}
+	var err error
+	if o.auditSiblingGeneration!=nil{err=g.persistent.store.CommitObservedPage(io,o.key,o.token,*o.auditSiblingGeneration,request,o.start.Unix(),toDisk(rows))}else{err=g.persistent.store.CommitPage(io,o.key,o.token,request,o.start.Unix(),toDisk(rows))}
+	if err!=nil{
+		if !errors.Is(err,persistence.ErrStale){g.persistent.failures.Add(1);g.persistent.unsafe.Store(true)}
 		return
 	}
 	g.persistent.pageWrites.Add(1)

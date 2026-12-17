@@ -548,6 +548,7 @@ func (g *MarketGateway) getCandlesticks(ctx context.Context, symbol string, peri
 		var result freshCandleResult
 		result,coalesced,err=g.freshCandles.fetch(ctx,symbol,period,count,adjust,session,priority)
 		bars=result.rows
+		if err==nil{g.compareFreshPage(ctx,result)}
 	} else {
 		bars,coalesced,err=g.sfCandles.DoPriority(ctx, cacheKey, priority, func(c context.Context) ([]NormalizedCandlestick, error) {
 			return g.persistentLatest(c, symbol, period, count, adjust, session, priority)
@@ -621,7 +622,10 @@ func (g *MarketGateway) GetHistoryCandlesticks(ctx context.Context, opts History
 		})
 		g.rejectVendorPage(c,opts.Symbol,opts.Period,opts.Adjust,opts.Session,rejectedCut,err)
 		if err == nil {
-			if obs!=nil && exactHistoryRows(sortCandlesCopy(rows),obs.wanted,SessionMode(obs.key.Session)){g.persistentHistoryCommit(c,obs,rows)}else if pageObs!=nil{g.persistentPageCommit(c,pageObs,opts,rows)}else{g.persistentHistoryCommit(c,obs,rows)}
+			if obs!=nil && exactHistoryRows(sortCandlesCopy(rows),obs.wanted,SessionMode(obs.key.Session)){g.persistentHistoryCommit(c,obs,rows)}else if pageObs!=nil{g.persistentPageCommit(c,pageObs,opts,rows)}else{
+				g.persistentHistoryCommit(c,obs,rows)
+				if obs==nil{g.compareFreshPage(c,freshCandleResult{cut:rejectedCut,wireRows:sortCandlesCopy(rows)})}
+			}
 		}
 		return rows, err
 	})

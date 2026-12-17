@@ -17,6 +17,15 @@ func dropPages(ctx context.Context,tx *sql.Tx,k Series) error {
 // CommitPage records exactly one full historical offset response. It does not
 // assert continuous time coverage, or infer any other cursor's result.
 func(s *Store) CommitPage(ctx context.Context,k Series,token int64,request string,verified int64,bars []Bar) error {
+ return s.commitPage(ctx,k,token,request,verified,bars,nil)
+}
+
+func(s *Store) CommitObservedPage(ctx context.Context,k Series,token,siblingGeneration int64,request string,verified int64,bars []Bar) error {
+ if k.Adjust!="none"||siblingGeneration<0{return ErrInvalid}
+ return s.commitPage(ctx,k,token,request,verified,bars,&siblingGeneration)
+}
+
+func(s *Store) commitPage(ctx context.Context,k Series,token int64,request string,verified int64,bars []Bar,siblingGeneration *int64) error {
 	if !k.valid() || token<=0 || request=="" || verified<=0 || len(bars)==0 || len(bars)>1000{return ErrInvalid}
 	ids:=make([]pageIdentity,len(bars))
 	for i,b:=range bars{
@@ -33,6 +42,7 @@ func(s *Store) CommitPage(ctx context.Context,k Series,token int64,request strin
 	if errors.Is(err,sql.ErrNoRows){return ErrStale}
 	if err!=nil{return err}
 	if current!=token{return ErrStale}
+	if siblingGeneration!=nil{if err=checkAuditSibling(ctx,tx,k,*siblingGeneration);err!=nil{return err}}
 	if _,err=advance(ctx,tx,k);err!=nil{return err}
 	// Keep other manifests only if the incoming rows are unchanged. New
 	// observations may reveal previously omitted identities, so invalidate
@@ -59,6 +69,9 @@ func(s *Store) CommitPage(ctx context.Context,k Series,token int64,request strin
 	// Bound manifests per series. Rows are shared, not duplicated.
 	if _,err=tx.ExecContext(ctx,"INSERT INTO candle_pages ("+key+",request_key,verified_at,identities) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET verified_at=excluded.verified_at,identities=excluded.identities",append(k.args(),request,verified,string(raw))...);err!=nil{return err}
 	if _,err=tx.ExecContext(ctx,"DELETE FROM candle_pages WHERE "+where+" AND request_key NOT IN (SELECT request_key FROM candle_pages WHERE "+where+" ORDER BY verified_at DESC,request_key LIMIT 32)",append(k.args(),k.args()...)...);err!=nil{return err}
+	if siblingGeneration!=nil&&*siblingGeneration>0{
+		if err=reconcileAuditSibling(ctx,tx,k,r,bars);err!=nil{return err}
+	}
 	return tx.Commit()
 }
 

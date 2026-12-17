@@ -114,6 +114,7 @@ func(g *MarketGateway) fillPersistentHistory(ctx context.Context,o *cacheObserva
 		plan.rows[j]=b
 		plan.known[j]=true
 	}
+	o.observed=rows
 	if !exactHistoryRows(plan.rows,o.wanted,SessionMode(o.key.Session)) || !g.saveDiskProof(ctx,o,plan.rows,plan.age) { return nil,false,nil }
 	g.persistent.hits.Add(1)
 	g.persistent.gapFills.Add(1)

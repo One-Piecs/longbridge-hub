@@ -4,6 +4,7 @@ import (
  "context"
  "errors"
  "fmt"
+ "time"
 
  "github.com/One-Piecs/longbridge-hub/v2/hub/persistence"
 )
@@ -37,6 +38,7 @@ type rejectedPageObservation struct{
  key persistence.Series
  epoch int64
  cut persistence.RejectionCut
+ started time.Time
 }
 func(g *MarketGateway) captureRejectedPage(ctx context.Context,symbol string,period PeriodKey,adjust AdjustMode,session SessionMode)*rejectedPageObservation{
  if g.persistentTTLSlot(symbol,period,adjust)==nil{return nil}
@@ -45,7 +47,7 @@ func(g *MarketGateway) captureRejectedPage(ctx context.Context,symbol string,per
  io,cancel:=context.WithTimeout(ctx,persistentIOTimeout);defer cancel()
  cut,err:=g.persistent.store.CaptureRejectionCut(io,k)
  if err!=nil{g.persistent.failures.Add(1);return nil}
- return &rejectedPageObservation{k,epoch,cut}
+ return &rejectedPageObservation{k,epoch,cut,g.now()}
 }
 
 func(g *MarketGateway) rejectVendorPage(ctx context.Context,symbol string,period PeriodKey,adjust AdjustMode,session SessionMode,o *rejectedPageObservation,err error){
@@ -79,3 +81,25 @@ func(g *MarketGateway) candleTTLKey(base,symbol string,period PeriodKey,adjust A
  return fmt.Sprintf("%s:integrity:%d:%d",base,epoch,v),slot,v,!g.persistent.unsafe.Load()&&g.persistent.dirtyPending.Load()==0
 }
 
+
+
+// HTTP fresh success compares actual closed vendor rows after shared fetch.
+// The audit-only caller still owns its existing durable write transaction.
+func(g *MarketGateway) compareFreshPage(ctx context.Context,result freshCandleResult){
+ o:=result.cut
+ if o==nil{return}
+ period:=PeriodKey(o.key.Period)
+ session:=SessionMode(o.key.Session)
+ rows:=result.wireRows
+ end:=len(rows)
+ for end>0&&rows[end-1].Time>nativeClosedBefore(period,o.started){end--}
+ if end==0||end>1000{return}
+ rows=rows[:end]
+ for i,b:=range rows{if !eligibleDiskRow(b,session)||(i>0&&b.Time<=rows[i-1].Time){return}}
+ k,epoch,ok:=g.persistentKey(ctx,o.key.Symbol,period,AdjustNone,session)
+ if !ok||k!=o.key||epoch!=o.epoch{return}
+ io,cancel:=context.WithTimeout(context.WithoutCancel(ctx),persistentIOTimeout);defer cancel()
+ count,err:=g.persistent.store.CompareObservedPage(io,k,o.cut,toDisk(rows))
+ if err!=nil{g.persistent.failures.Add(1);g.persistent.unsafe.Store(true);return}
+ if count>0{g.persistent.ttlSlot(k.Symbol,period).bump();g.persistent.divergentViews.Add(int64(count))}
+}

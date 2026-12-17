@@ -190,17 +190,30 @@ func advance(ctx context.Context,q queryRower,k Series) (int64,error) {
 // Commit accepts only closed, validated vendor rows. It never infers absence
 // or completeness. A verified range is an atomic caller-proven assertion.
 func (s *Store) Commit(ctx context.Context,k Series,token int64,bars []Bar,proof *Proof) error {
-	return s.commit(ctx,k,token,bars,proof,nil)
+	return s.commit(ctx,k,token,bars,proof,nil,nil)
 }
 
 // CommitAudit validates the sibling observation cut and revokes contradictory
 // sibling proofs atomically with the source proof. It never copies rows.
 func (s *Store) CommitAudit(ctx context.Context,k Series,token,siblingGeneration int64,bars []Bar,proof *Proof) error {
 	if k.Adjust!="none"||siblingGeneration<0||proof==nil||len(bars)==0{return ErrInvalid}
-	return s.commit(ctx,k,token,bars,proof,&siblingGeneration)
+	return s.CommitObserved(ctx,k,token,siblingGeneration,bars,proof,bars)
 }
 
-func (s *Store) commit(ctx context.Context,k Series,token int64,bars []Bar,proof *Proof,siblingGeneration *int64) error {
+// CommitObserved writes a verified source proof, but compares the sibling
+// only against actual wire observations, not a reused cached prefix.
+func (s *Store) CommitObserved(ctx context.Context,k Series,token,siblingGeneration int64,bars []Bar,proof *Proof,observed []Bar) error {
+ if k.Adjust!="none"||siblingGeneration<0||proof==nil||len(observed)==0{return ErrInvalid}
+ byID:=make(map[pageIdentity]Bar,len(bars))
+ for _,b:=range bars{byID[pageIdentity{b.Time,b.Session}]=b}
+ for i,b:=range observed{
+  old,ok:=byID[pageIdentity{b.Time,b.Session}]
+  if !ok||!equalPageValue(old,b)||(i>0&&b.Time<=observed[i-1].Time){return ErrInvalid}
+ }
+ return s.commit(ctx,k,token,bars,proof,&siblingGeneration,observed)
+}
+
+func (s *Store) commit(ctx context.Context,k Series,token int64,bars []Bar,proof *Proof,siblingGeneration *int64,observed []Bar) error {
 	if !k.valid() || token<=0 || (proof!=nil && (!proof.Range.valid() || strings.TrimSpace(proof.Evidence)=="")) { return ErrInvalid }
 	type identity struct { t int64; session string }
 	seen:=make(map[identity]bool,len(bars))
@@ -238,7 +251,7 @@ func (s *Store) commit(ctx context.Context,k Series,token int64,bars []Bar,proof
 		if _,err=tx.ExecContext(ctx,"INSERT INTO candle_coverage ("+key+",start_time,end_time,evidence) VALUES (?,?,?,?,?,?,?,?)",append(k.args(),r.From,r.To,proof.Evidence)...);err!=nil { return err }
 	}
 	if siblingGeneration!=nil && *siblingGeneration>0 {
-		if err=reconcileAuditSibling(ctx,tx,k,proof.Range,bars);err!=nil{return err}
+		if err=reconcileAuditSibling(ctx,tx,k,Range{observed[0].Time,observed[len(observed)-1].Time},observed);err!=nil{return err}
 	}
 	return tx.Commit()
 }
