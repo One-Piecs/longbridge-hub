@@ -2135,6 +2135,10 @@ func (h *SubscriptionHub) handleTransportEpochChange(epoch int64) {
 	defer h.quoteBroadcastMu.Unlock()
 
 	h.mu.Lock()
+	if h.closed{h.mu.Unlock();return}
+	if epoch>h.upstreamEpoch && h.persistentAudit!=nil{
+		h.persistentAudit.persistent.enqueueTransportDirty()
+	}
 	h.liveQuotes = make(map[string]*liveQuoteEntry)
 	h.liveCandles = make(map[string]*liveCandleEntry)
 	h.liveDepth = make(map[string]NormalizedDepth)

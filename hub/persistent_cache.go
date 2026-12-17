@@ -40,6 +40,7 @@ type PersistentCacheHealth struct {
 	AuditSkippedCommit int64 `json:"auditSkippedCommit"`
 	RejectedViews int64 `json:"rejectedViews"`
 	DivergentViews int64 `json:"divergentViews"`
+	EpochInvalidations int64 `json:"epochInvalidations"`
 	DirtyPending int64 `json:"dirtyPending"`
 	DirtyOverflow int64 `json:"dirtyOverflow"`
 	Unsafe bool `json:"unsafe"`
@@ -60,7 +61,7 @@ type persistentCache struct {
 	// Bounded TTL generation slots, indexed by symbol/period. Collisions
 	// can only force harmless cache misses, never cross-series reuse.
 	ttlVersions [256]atomic.Uint64
-	rejectedViews,divergentViews atomic.Int64
+	rejectedViews,divergentViews,epochInvalidations atomic.Int64
 	dirtyVersion atomic.Uint64
 	closeOnce sync.Once
 	retention time.Duration
@@ -93,7 +94,7 @@ func newPersistentCache(cfg HubConfig) *persistentCache {
 
 func(p *persistentCache) health() *PersistentCacheHealth {
 	if p==nil { return nil }
-	return &PersistentCacheHealth{Ready:p.store!=nil && !p.unsafe.Load(),Hits:p.hits.Load(),Misses:p.misses.Load(),Errors:p.failures.Load(),TailMerges:p.merges.Load(),GapFills:p.gapFills.Load(),PageHits:p.pageHits.Load(),PageWrites:p.pageWrites.Load(),AuditWrites:p.auditWrites.Load(),AuditRows:p.auditRows.Load(),AuditSkippedEpoch:p.auditSkippedEpoch.Load(),AuditSkippedScope:p.auditSkippedScope.Load(),AuditSkippedPage:p.auditSkippedPage.Load(),AuditSkippedCut:p.auditSkippedCut.Load(),AuditSkippedCommit:p.auditSkippedCommit.Load(),RejectedViews:p.rejectedViews.Load(),DivergentViews:p.divergentViews.Load(),DirtyPending:p.dirtyPending.Load(),DirtyOverflow:p.dirtyOverflow.Load(),Unsafe:p.unsafe.Load(),AllocatedBytes:p.allocatedBytes.Load(),UsedBytes:p.usedBytes.Load(),WALBytes:p.walBytes.Load(),EvictedRows:p.evictedRows.Load(),MaintenanceErrors:p.maintenanceErrors.Load()}
+	return &PersistentCacheHealth{Ready:p.store!=nil && !p.unsafe.Load(),Hits:p.hits.Load(),Misses:p.misses.Load(),Errors:p.failures.Load(),TailMerges:p.merges.Load(),GapFills:p.gapFills.Load(),PageHits:p.pageHits.Load(),PageWrites:p.pageWrites.Load(),AuditWrites:p.auditWrites.Load(),AuditRows:p.auditRows.Load(),AuditSkippedEpoch:p.auditSkippedEpoch.Load(),AuditSkippedScope:p.auditSkippedScope.Load(),AuditSkippedPage:p.auditSkippedPage.Load(),AuditSkippedCut:p.auditSkippedCut.Load(),AuditSkippedCommit:p.auditSkippedCommit.Load(),RejectedViews:p.rejectedViews.Load(),DivergentViews:p.divergentViews.Load(),EpochInvalidations:p.epochInvalidations.Load(),DirtyPending:p.dirtyPending.Load(),DirtyOverflow:p.dirtyOverflow.Load(),Unsafe:p.unsafe.Load(),AllocatedBytes:p.allocatedBytes.Load(),UsedBytes:p.usedBytes.Load(),WALBytes:p.walBytes.Load(),EvictedRows:p.evictedRows.Load(),MaintenanceErrors:p.maintenanceErrors.Load()}
 }
 
 func(p *persistentCache) close() {

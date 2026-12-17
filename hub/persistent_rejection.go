@@ -78,7 +78,7 @@ func(g *MarketGateway) candleTTLKey(ctx context.Context,base,symbol string,perio
  v:=slot.load()
  k,epoch,ok:=g.cachedPersistentKey(ctx,symbol,period,adjust,session)
  if !ok{return base+":unscoped",slot,v,false}
- return fmt.Sprintf("%s:integrity:%s:%d:%d",base,k.Namespace,epoch,v),slot,v,slot.load()==v
+ return fmt.Sprintf("%s:integrity:%s:%d:%d",base,k.Namespace,epoch,v),slot,v,slot.load()==v&&!g.persistent.unsafe.Load()&&g.persistent.dirtyPending.Load()==0
 }
 
 func(g *MarketGateway) sameCandleTTLKey(ctx context.Context,key,base,symbol string,period PeriodKey,adjust AdjustMode,session SessionMode)bool{

@@ -457,6 +457,16 @@ func (s *Store) InvalidateSymbol(ctx context.Context,symbol,period string,at int
 	return tx.Commit()
 }
 
+// RevokeTransportProofs fences every retained observation and removes all
+// reusable coverage/offset manifests, in one transaction. An unbounded
+// transport gap does not provide a trustworthy time or symbol boundary.
+// Rows remain candidates for later vendor revalidation, never proof.
+func(s *Store) RevokeTransportProofs(ctx context.Context)error{
+ tx,err:=s.db.BeginTx(ctx,nil);if err!=nil{return err};defer tx.Rollback()
+ if _,err=tx.ExecContext(ctx,"DELETE FROM candle_pages; DELETE FROM candle_coverage; UPDATE series_state SET generation=generation+1");err!=nil{return err}
+ return tx.Commit()
+}
+
 // BeginRun is for an exclusively owned Hub database, not shared by multiple
 // Hub processes. A crash leaves the marker set; the next start discards
 // reusable proof and fences old tokens atomically, retaining observed rows.

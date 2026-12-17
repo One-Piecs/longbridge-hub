@@ -7,7 +7,7 @@ import (
 	"github.com/One-Piecs/longbridge-hub/v2/hub/persistence"
 )
 
-type diskDirty struct { symbol string; period PeriodKey; at int64 }
+type diskDirty struct { symbol string; period PeriodKey; at int64; transport bool }
 
 // Called under the live lock: no disk, network, wait, or per-tick goroutine.
 // Pending work disables disk reuse until durable invalidation completes.
@@ -16,8 +16,23 @@ func(p *persistentCache) enqueueDirty(symbol string,period PeriodKey,at int64) {
 	p.dirtyPending.Add(1)
 	p.ttlSlot(symbol,period).bump()
 	p.dirtyVersion.Add(1)
+	p.queueDirty(diskDirty{symbol:symbol,period:period,at:at})
+}
+
+// Called only for an advancing transport notification, under h.mu. No
+// SQLite/network work here. The global version fences already admitted
+// readers; pending blocks new disk reads until revocation is durable.
+func(p *persistentCache) enqueueTransportDirty(){
+	if p==nil||p.store==nil{return}
+	p.dirtyPending.Add(1)
+	p.dirtyVersion.Add(1)
+	for i:=range p.ttlVersions{p.ttlVersions[i].Add(1)}
+	p.queueDirty(diskDirty{transport:true})
+}
+
+func(p *persistentCache) queueDirty(d diskDirty){
 	select {
-	case p.dirtyQ<-diskDirty{symbol,period,at}:
+	case p.dirtyQ<-d:
 	default:
 		p.unsafe.Store(true)
 		p.dirtyOverflow.Add(1)
@@ -45,7 +60,12 @@ func(p *persistentCache) runDirty() {
 func(p *persistentCache) applyDirty(d diskDirty) {
 	ctx,cancel:=context.WithTimeout(context.Background(),persistentIOTimeout)
 	defer cancel()
-	if err:=p.store.InvalidateSymbol(ctx,d.symbol,string(d.period),d.at);err!=nil {
+	var err error
+	if d.transport{
+		err=p.store.RevokeTransportProofs(ctx)
+		if err==nil{p.epochInvalidations.Add(1)}
+	}else{err=p.store.InvalidateSymbol(ctx,d.symbol,string(d.period),d.at)}
+	if err!=nil {
 		p.failures.Add(1)
 		p.unsafe.Store(true)
 	}
