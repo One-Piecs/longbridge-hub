@@ -90,3 +90,48 @@ func TestFreshHistoryRejectsCrossEpochWire(t *testing.T){
  e,ok:=err.(*HubError);if !ok||e.Code!="CANDLE_SCOPE_CHANGED"{t.Fatal("old epoch response",err)}
  newer,ok:=g.freshHistoryScope(ctx,opts);if !ok||newer==scope{t.Fatal("epoch token unchanged")}
 }
+
+
+func TestFreshHistoryDoesNotShareOrdinaryOrOtherFresh(t *testing.T){
+ cfg,p,now:=persistentFixture(t)
+ cfg.HistoryConcurrency=3
+ u:=&scopedWireFixture{persistentTestUpstream:p,started:make(chan int64,4),release:make(chan struct{})}
+ u.epoch.Store(1)
+ g:=NewMarketGateway(MarketGatewayOptions{Upstream:u,Config:cfg,Now:func()time.Time{return now}});defer g.Close()
+ o:=historyFixtureOpts(p,0,9,false)
+ scope,ok:=g.freshHistoryScope(t.Context(),o);if !ok{t.Fatal("scope")}
+ ctx,cancel:=context.WithTimeout(t.Context(),5*time.Second);defer cancel()
+ done:=make(chan error,3)
+ go func(){_,_,err:=g.GetHistoryCandlesticks(ctx,o);done<-err}()
+ select{case <-u.started:case <-ctx.Done():t.Fatal(ctx.Err())}
+ for _,id:=range []string{"0123456789abcdef","fedcba9876543210"}{
+  go func(id string){
+   _,att,err:=g.GetFreshHistoryCandlesticks(ctx,o,scope,id)
+   if err==nil&&att.RequestID!=id{err=NewHubError(500,"TEST","request ID mismatch")}
+   done<-err
+  }(id)
+ }
+ for i:=0;i<2;i++{select{case <-u.started:case <-ctx.Done():t.Fatal("fresh shared old observation or scheduler blocked")}}
+ close(u.release)
+ for i:=0;i<3;i++{if err:=<-done;err!=nil{t.Fatal(err)}}
+ if u.calls.Load()!=3{t.Fatal("wrong wire count",u.calls.Load())}
+}
+
+func TestFreshHistoryCanceledRequestNotAttested(t *testing.T){
+ cfg,p,now:=persistentFixture(t)
+ u:=&scopedWireFixture{persistentTestUpstream:p,started:make(chan int64,4),release:make(chan struct{})}
+ u.epoch.Store(1)
+ g:=NewMarketGateway(MarketGatewayOptions{Upstream:u,Config:cfg,Now:func()time.Time{return now}});defer g.Close()
+ o:=historyFixtureOpts(p,0,9,false)
+ scope,ok:=g.freshHistoryScope(t.Context(),o);if !ok{t.Fatal("scope")}
+ ctx,cancel:=context.WithCancel(t.Context());defer cancel()
+ done:=make(chan error,1)
+ go func(){
+  rows,att,err:=g.GetFreshHistoryCandlesticks(ctx,o,scope,"0123456789abcdef")
+  if len(rows)!=0||att.Contract!=""{done<-NewHubError(500,"TEST","canceled response attested");return}
+  done<-err
+ }()
+ select{case <-u.started:case <-time.After(5*time.Second):t.Fatal("no dispatch")}
+ cancel()
+ select{case err:=<-done:if err!=context.Canceled{t.Fatal("expected cancel",err)};case <-time.After(5*time.Second):t.Fatal("cancel did not return")}
+}

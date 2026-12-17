@@ -309,6 +309,9 @@ func (s *HubServer) routesHandler() http.Handler {
 		case "/v1/kline/cache-capabilities":
 			s.handleCacheCapabilities(w,r,headOnly)
 
+		case "/v1/kline/cache-seed":
+			s.handleCacheSeed(w,r,headOnly)
+
 		case "/v1/kline/history":
 			fresh,err:=parseFreshHistoryQuery(q)
 			if err!=nil{s.handleRouteError(w,err);return}

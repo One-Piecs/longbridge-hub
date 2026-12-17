@@ -78,8 +78,8 @@ func(s *HubServer) handleCacheCapabilities(w http.ResponseWriter,r *http.Request
  opts:=HistoryKlineOptions{Symbol:symbol,Period:period,Adjust:adjust,Session:session}
  scope,ready:=s.gateway.freshHistoryScope(r.Context(),opts)
  // Advertise protocol support separately from scope readiness. No implicit
- // profile refresh and no implication that a cache-only seed is implemented.
- s.writeJSON(w,http.StatusOK,map[string]any{"freshHistoryContract":FreshHistoryContract,"ready":ready,"scope":scope,"symbol":symbol,"period":period,"adjust":adjust,"session":session},headOnly)
+ // profile refresh; readiness is not a promise that any seed is cached.
+ s.writeJSON(w,http.StatusOK,map[string]any{"freshHistoryContract":FreshHistoryContract,"cacheSeedContract":CacheSeedContract,"ready":ready,"scope":scope,"symbol":symbol,"period":period,"adjust":adjust,"session":session},headOnly)
 }
 
 // Explicit fresh history is intentionally not coalesced. Joining an older
@@ -90,6 +90,7 @@ func(g *MarketGateway) GetFreshHistoryCandlesticks(ctx context.Context,o History
  if !freshHistoryEligible(o)||o.Mode!="offset"||o.Datetime==""||o.Forward||o.Count<1||o.Count>1000||!validFreshHistoryRequestID(requestID){
   return nil,observation,NewHubError(400,"UNSUPPORTED_FRESH_HISTORY","fresh history pilot requires native raw US 1m/5m backward offset, explicit datetime and count")
  }
+ if err:=ctx.Err();err!=nil{return nil,observation,err}
  if !g.freshHistoryScopeCurrent(ctx,o,scope){return nil,observation,changedCandleScope()}
  g.histMu.Lock()
  unsupported:=g.historyUnsupportedUntil.After(g.now())
@@ -107,6 +108,7 @@ func(g *MarketGateway) GetFreshHistoryCandlesticks(ctx context.Context,o History
  })
  rows:=result.rows
  observation.StartedAt,observation.CompletedAt=result.started,result.completed
+ if ctx.Err()!=nil{return nil,FreshHistoryObservation{},ctx.Err()}
  if !g.freshHistoryScopeCurrent(ctx,o,scope){return nil,FreshHistoryObservation{},changedCandleScope()}
  if err==nil{
   rows=sortCandlesCopy(rows)
