@@ -1594,7 +1594,9 @@ func (u *LongbridgeUpstream) SubscribeCandlesticks(ctx context.Context, symbol s
 		_ = u.refreshHalfDays(ctx, market)
 	}
 
-	initial, err := u.Candlesticks(ctx, symbol, period, 1000, AdjustNone, session)
+	initial, err := candleSubscriptionSeed(ctx, func(count int) ([]NormalizedCandlestick, error) {
+		return u.Candlesticks(ctx, symbol, period, count, AdjustNone, session)
+	})
 	if err != nil {
 		return nil, err
 	}
