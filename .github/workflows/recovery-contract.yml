@@ -1,7 +1,7 @@
 name: Recovery contract
 on:
   push:
-    branches: [fix/openbar-market-reliability, refactor/market-boundary]
+    branches: [fix/openbar-market-reliability, refactor/market-boundary, feat/persistent-market-cache]
   pull_request:
 permissions:
   contents: read
@@ -15,4 +15,4 @@ jobs:
           go-version-file: go.mod
       - run: go vet ./...
       - run: go test -count=1 ./...
-      - run: go test -race -count=1 ./hub
+      - run: go test -race -count=1 ./hub ./hub/persistence

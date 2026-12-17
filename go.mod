@@ -3,6 +3,7 @@ module github.com/One-Piecs/longbridge-hub/v2
 go 1.26
 
 require (
+	modernc.org/sqlite v1.38.2
 	github.com/gorilla/websocket v1.5.3
 	github.com/longbridge/openapi-go v0.31.0
 	github.com/longbridge/openapi-protobufs/gen/go v0.7.0
@@ -11,6 +12,16 @@ require (
 )
 
 require (
+	github.com/dustin/go-humanize v1.0.1 // indirect
+	github.com/google/uuid v1.6.0 // indirect
+	github.com/mattn/go-isatty v0.0.20 // indirect
+	github.com/ncruces/go-strftime v0.1.9 // indirect
+	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
+	golang.org/x/exp v0.0.0-20250620022241-b7579e27df2b // indirect
+	golang.org/x/sys v0.34.0 // indirect
+	modernc.org/libc v1.66.3 // indirect
+	modernc.org/mathutil v1.7.1 // indirect
+	modernc.org/memory v1.11.0 // indirect
 	github.com/Allenxuxu/ringbuffer v0.0.11 // indirect
 	github.com/BurntSushi/toml v1.3.2 // indirect
 	github.com/Netflix/go-env v0.0.0-20220526054621-78278af1949d // indirect
