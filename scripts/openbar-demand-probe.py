@@ -34,9 +34,15 @@ DIAG=("live","ttl","freshDispatch","freshWiderJoined","freshWiderReused","freshW
       "windowMerge","denseMerge","historyDense","historyPage","legacyDirect")
 BYPASS=("disabled","store","integrity","period","adjust","market","meta","recovery","epoch","entitlement","count","reservation")
 TASKS=("normalTask","freshTask","historyTask","historyGapTask")
+WIDER=("scopeUnknown","adjust","market","period","session","count","canceled",
+       "exactPending","noCandidate","sealed","attached")
 def diagnostic(data):
     d=data["candleDiagnostics"]
     out={k:integer(d,k) for k in DIAG}
+    # v2 remains readable for older binaries; missing counters are not zero.
+    if "freshWiderDecisions" in d:
+        for k in WIDER:
+            out["wider."+k]=integer(d["freshWiderDecisions"],k)
     for k in BYPASS:
         out["bypass."+k]=integer(d["l2Bypass"],k)
     for k in TASKS:
@@ -97,6 +103,8 @@ def differences(a,b):
     if a["epoch"]!=b["epoch"] or b["uptime"]<a["uptime"]:
         raise ValueError("epoch changed or process restarted")
     def subtract(x,y):
+        if x.keys()!=y.keys():
+            raise ValueError("metric set changed")
         out={k:y[k]-v for k,v in x.items()}
         if any(v<0 for v in out.values()):
             raise ValueError("counter reset")
@@ -179,7 +187,7 @@ def main():
     except (ValueError,KeyError,TypeError,RuntimeError,OSError) as exc:
         # Never emit response bodies, account details, URLs or tokens.
         result["failure"]=type(exc).__name__
-        if isinstance(exc,ValueError) and str(exc) in ("epoch changed or process restarted","counter reset","request snapshot raced completion; repeat stage","request snapshot inconsistent"):
+        if isinstance(exc,ValueError) and str(exc) in ("epoch changed or process restarted","counter reset","request snapshot raced completion; repeat stage","request snapshot inconsistent","metric set changed"):
             result["reason"]=str(exc)
     fd=os.open(args.output,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
     with os.fdopen(fd,"w",encoding="utf-8") as out:

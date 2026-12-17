@@ -57,6 +57,19 @@ class ProbeTest(unittest.TestCase):
         del data["persistence"]
         self.assertEqual(m.project(data,False)["cache"],{})
 
+    def test_wider_decisions_are_optional_but_not_invented(self):
+        data=self.fixture()
+        old=m.project(data,True)
+        self.assertNotIn("wider.attached",old["diagnostics"])
+        data["candleDiagnostics"]["freshWiderDecisions"]={k:0 for k in m.WIDER}
+        before=m.project(data,True)
+        with self.assertRaises(ValueError): m.differences(old,before)
+        data["candleDiagnostics"]["freshWiderDecisions"]["noCandidate"]=3
+        after=m.project(data,True)
+        self.assertEqual(m.differences(before,after)["diagnostics"]["wider.noCandidate"],3)
+        del data["candleDiagnostics"]["freshWiderDecisions"]["sealed"]
+        with self.assertRaises(ValueError): m.project(data,True)
+
     def test_raced_snapshot(self):
         a=m.project(self.fixture(),True)
         b=copy.deepcopy(a)

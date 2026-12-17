@@ -116,20 +116,30 @@ func (s *Singleflight[T]) DoPriority(ctx context.Context, key string, priority P
 // Check and attach under the same registry lock used for cancellation;
 // the atomic seal load linearizes admission before supplier dispatch.
 func(s *Singleflight[T]) tryJoinQueued(ctx context.Context,exact string,candidates []string,priority Priority)(T,int,error){
-	var zero T
-	if err:=ctx.Err();err!=nil{return zero,-1,err}
-	s.mu.Lock()
-	if s.inflight[exact]!=nil{s.mu.Unlock();return zero,-1,nil}
-	for i,key:=range candidates{
-		call:=s.inflight[key]
-		if call==nil||call.priority.crossJoinSealed.Load(){continue}
-		call.waiters++
-		s.mu.Unlock()
-		val,_,err:=s.wait(ctx,key,priority,call,true)
-		return val,i,err
-	}
-	s.mu.Unlock()
-	return zero,-1,nil
+ val,index,err,_:=s.tryJoinQueuedObserved(ctx,exact,candidates,priority)
+ return val,index,err
+}
+
+// The observation is made under the existing registry lock. A sealed
+// candidate means the cross-count admission cut has passed, not that
+// the supplier necessarily finished. Never expose keys or add a wait.
+func(s *Singleflight[T]) tryJoinQueuedObserved(ctx context.Context,exact string,candidates []string,priority Priority)(T,int,error,freshWiderDecision){
+ var zero T
+ if err:=ctx.Err();err!=nil{return zero,-1,err,widerCanceled}
+ s.mu.Lock()
+ if s.inflight[exact]!=nil{s.mu.Unlock();return zero,-1,nil,widerExactPending}
+ reason:=widerNoCandidate
+ for i,key:=range candidates{
+  call:=s.inflight[key]
+  if call==nil{continue}
+  if call.priority.crossJoinSealed.Load(){reason=widerSealed;continue}
+  call.waiters++
+  s.mu.Unlock()
+  val,_,err:=s.wait(ctx,key,priority,call,true)
+  return val,i,err,widerAttached
+ }
+ s.mu.Unlock()
+ return zero,-1,nil,reason
 }
 
 func sealCrossJoin(ctx context.Context){

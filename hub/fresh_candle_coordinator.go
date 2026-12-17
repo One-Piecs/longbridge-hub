@@ -26,6 +26,7 @@ type freshCandleCoordinator struct{
 	persistence *MarketGateway // optional, shared wire leader only
 	diagnostic candleTaskCounter
 	widerJoined,widerReused,widerFallbacks atomic.Uint64
+ widerDecisions [widerDecisionLimit]atomic.Uint64
 }
 
 func newFreshCandleCoordinator(upstream UpstreamQuoteClient,limiter *PriorityRateLimiter)*freshCandleCoordinator{
@@ -97,12 +98,18 @@ func(c *freshCandleCoordinator) fetchWithWider(ctx context.Context,symbol string
 	// A small request may use the suffix of a full, real larger vendor
 	// page only if it joined before dispatch in the identical known scope.
 	// No completed result, reverse widening, synthetic rows or audit join.
-	if allowWider&&scope.known&&adjust==AdjustNone&&MustDetectMarket(symbol)==MarketUS&&(period==Period1m||period==Period5m)&&(session==SessionAll||session==SessionIntraday)&&wireCount>0&&(wireCount<=candleAuditPage||wireCount==200){
+	decision:=widerNotHTTP
+ if allowWider{
+  decision=classifyFreshWider(scope,symbol,period,adjust,session,wireCount)
+  if decision!=widerEligible{c.widerDecisions[decision].Add(1)}
+ }
+ if decision==widerEligible{
 		widths:=[]int{1000}
 		if wireCount<=candleAuditPage{widths=[]int{200,1000}}
 		keys:=make([]string,len(widths))
 		for i,n:=range widths{keys[i]=keyFor(n)}
-		joined,index,joinErr:=c.sf.tryJoinQueued(ctx,key,keys,priority)
+		joined,index,joinErr,outcome:=c.sf.tryJoinQueuedObserved(ctx,key,keys,priority)
+  c.widerDecisions[outcome].Add(1)
 		if index>=0{
 			c.widerJoined.Add(1)
 			if ctx.Err()!=nil{return freshCandleResult{},true,ctx.Err()}
@@ -133,4 +140,38 @@ func validWiderFreshPage(rows []NormalizedCandlestick,n int,session SessionMode)
 		if !eligibleDiskRow(b,session)||(i>0&&b.Time<=rows[i-1].Time){return false}
 	}
 	return true
+}
+
+
+// One fixed-cardinality decision per HTTP Fresh invocation. Internal
+// audits are excluded. Order is deliberately identical to the old
+// short-circuit predicate; unknown scope is not an entitlement claim.
+type freshWiderDecision int
+const(
+ widerNotHTTP freshWiderDecision=iota
+ widerEligible
+ widerScopeUnknown
+ widerAdjust
+ widerMarket
+ widerPeriod
+ widerSession
+ widerCount
+ widerCanceled
+ widerExactPending
+ widerNoCandidate
+ widerSealed
+ widerAttached
+ widerDecisionLimit
+)
+var freshWiderNames=[widerDecisionLimit]string{"notHTTP","eligible","scopeUnknown","adjust","market","period","session","count","canceled","exactPending","noCandidate","sealed","attached"}
+func classifyFreshWider(scope candleRequestScope,symbol string,period PeriodKey,adjust AdjustMode,session SessionMode,wireCount int)freshWiderDecision{
+ switch{
+ case !scope.known:return widerScopeUnknown
+ case adjust!=AdjustNone:return widerAdjust
+ case MustDetectMarket(symbol)!=MarketUS:return widerMarket
+ case period!=Period1m&&period!=Period5m:return widerPeriod
+ case session!=SessionAll&&session!=SessionIntraday:return widerSession
+ case wireCount<=0||(wireCount>candleAuditPage&&wireCount!=200):return widerCount
+ default:return widerEligible
+ }
 }

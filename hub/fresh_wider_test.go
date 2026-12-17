@@ -34,7 +34,7 @@ func TestFreshWiderQueuedHTTP(t *testing.T){
    if a.err!=nil||b.err!=nil||a.v.Source!="upstream"||b.v.Source!="upstream"||len(b.v.Candles)!=5||!reflect.DeepEqual(b.v.Candles,p.rows[len(p.rows)-5:]){t.Fatal(a.err,b.err,b.v)}
    waitFreshWindow(t,g)
    h:=g.candleDiagnostics.snapshot()
-   if h.FreshWiderJoined!=1{t.Fatal(h)}
+   if h.FreshWiderJoined!=1||h.FreshWiderDecisions["attached"]!=1||h.FreshWiderDecisions["noCandidate"]!=1{t.Fatal(h)}
    if short{
     if !reflect.DeepEqual(p.counts,[]int{200,20})||h.FreshWiderFallbacks!=1||h.FreshWiderReused!=0||b.v.Coalesced{t.Fatal(p.counts,h)}
    }else{
@@ -78,4 +78,26 @@ func TestWiderFreshPageRejectsInvalidSequence(t *testing.T){
  if validWiderFreshPage(rows[:199],200,SessionAll){t.Fatal("short")}
  rows[1].Time=rows[0].Time;rows[1].Timestamp=rows[0].Timestamp
  if validWiderFreshPage(rows,200,SessionAll){t.Fatal("duplicate")}
+}
+
+
+func TestFreshWiderDecisionReasons(t *testing.T){
+ sf:=NewSingleflight[int]()
+ ctx:=t.Context()
+ if _,i,e,r:=sf.tryJoinQueuedObserved(ctx,"small",[]string{"wide"},PriorityHigh);i!=-1||e!=nil||r!=widerNoCandidate{t.Fatal(i,e,r)}
+ sf.inflight["small"]=&singleflightCall[int]{priority:&sharedPriority{}}
+ if _,i,e,r:=sf.tryJoinQueuedObserved(ctx,"small",[]string{"wide"},PriorityHigh);i!=-1||e!=nil||r!=widerExactPending{t.Fatal(i,e,r)}
+ delete(sf.inflight,"small")
+ call:=&singleflightCall[int]{priority:&sharedPriority{}}
+ call.priority.crossJoinSealed.Store(true)
+ sf.inflight["wide"]=call
+ if _,i,e,r:=sf.tryJoinQueuedObserved(ctx,"small",[]string{"wide"},PriorityHigh);i!=-1||e!=nil||r!=widerSealed{t.Fatal(i,e,r)}
+ if call.waiters!=0{t.Fatal("sealed candidate acquired waiter")}
+ canceled,stop:=context.WithCancel(ctx);stop()
+ if _,i,e,r:=sf.tryJoinQueuedObserved(canceled,"small",[]string{"wide"},PriorityHigh);i!=-1||!errors.Is(e,context.Canceled)||r!=widerCanceled{t.Fatal(i,e,r)}
+ known:=candleRequestScope{known:true}
+ if r:=classifyFreshWider(known,"SOXL.US",Period1m,AdjustNone,SessionAll,5);r!=widerEligible{t.Fatal(r)}
+ if r:=classifyFreshWider(known,"SOXL.US",Period5m,AdjustNone,SessionIntraday,1000);r!=widerCount{t.Fatal(r)}
+ if r:=classifyFreshWider(known,"SOXL.US",Period1m,AdjustForward,SessionAll,5);r!=widerAdjust{t.Fatal(r)}
+ if r:=classifyFreshWider(candleRequestScope{},"SOXL.US",Period1m,AdjustNone,SessionAll,5);r!=widerScopeUnknown{t.Fatal(r)}
 }
