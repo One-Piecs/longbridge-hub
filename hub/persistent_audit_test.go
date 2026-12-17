@@ -97,3 +97,46 @@ func TestPersistentDirtyVersionFencesReadAfterDrain(t *testing.T) {
 	g.finishPersistentAudit(ctx,o,p.rows[:10])
 	if g.persistent.auditWrites.Load()!=0{t.Fatal("stale audit wrote after drain")}
 }
+
+
+// Model native Longbridge: first connection has actual epoch 1 but does not
+// send OnEpochChange to the SubscriptionHub. No live epoch state is modified.
+type initialEpochPersistentUpstream struct{*persistentTestUpstream}
+func(u *initialEpochPersistentUpstream) UpstreamEpoch()int64{return u.meta.Epoch}
+
+func TestPersistentAuditNativeInitialEpoch(t *testing.T){
+	cfg,p,now:=persistentFixture(t)
+	p.meta.Epoch=1
+	u:=&initialEpochPersistentUpstream{p}
+	ctx:=context.Background()
+	g:=NewMarketGateway(MarketGatewayOptions{Upstream:u,Config:cfg,Now:func()time.Time{return now}})
+	defer g.Close()
+	o:=g.beginPersistentAudit(ctx,"SOXL.US",Period1m,SessionAll,0)
+	if o==nil||o.epoch!=1{t.Fatal("initial native epoch not admitted")}
+	g.finishPersistentAudit(ctx,o,p.rows[:20])
+	if g.persistent.auditWrites.Load()!=1||g.persistent.auditRows.Load()!=20{t.Fatal("initial native audit did not persist")}
+	snap,err:=g.persistent.store.ReadRange(ctx,o.key,persistence.Range{From:p.rows[0].Time,To:p.rows[19].Time})
+	if err!=nil||!snap.Covered||len(snap.Bars)!=20{t.Fatalf("missing durable proof: %+v %v",snap,err)}
+	// Old live epoch must not authorize a later generation even if the
+	// reconnect callback has not yet reached SubscriptionHub.
+	p.meta.Epoch=2
+	if g.beginPersistentAudit(ctx,"SOXL.US",Period1m,SessionAll,0)!=nil{t.Fatal("unobserved reconnect admitted")}
+	if g.beginPersistentAudit(ctx,"SOXL.US",Period1m,SessionAll,1)!=nil{t.Fatal("stale epoch admitted")}
+	if g.persistent.auditSkippedEpoch.Load()!=2{t.Fatal("epoch skip not reported")}
+	o=g.beginPersistentAudit(ctx,"SOXL.US",Period1m,SessionAll,2)
+	if o==nil{t.Fatal("matching reconnect epoch rejected")}
+	p.meta.Epoch=3
+	g.finishPersistentAudit(ctx,o,p.rows[20:40])
+	if g.persistent.auditWrites.Load()!=1||g.persistent.auditSkippedScope.Load()!=1{t.Fatal("in-flight old generation committed")}
+}
+func TestPersistentAuditInitialEpochStillRejectsSparsePage(t *testing.T){
+	cfg,p,now:=persistentFixture(t)
+	p.meta.Epoch=1
+	g:=NewMarketGateway(MarketGatewayOptions{Upstream:&initialEpochPersistentUpstream{p},Config:cfg,Now:func()time.Time{return now}})
+	defer g.Close()
+	ctx:=context.Background()
+	o:=g.beginPersistentAudit(ctx,"SOXL.US",Period1m,SessionAll,0)
+	if o==nil{t.Fatal("initial audit not admitted")}
+	g.finishPersistentAudit(ctx,o,[]NormalizedCandlestick{p.rows[0],p.rows[2]})
+	if g.persistent.auditWrites.Load()!=0||g.persistent.auditSkippedPage.Load()!=1{t.Fatal("sparse page accepted or not reported")}
+}

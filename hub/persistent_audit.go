@@ -54,20 +54,35 @@ func(p *persistentCache) applyDirty(d diskDirty) {
 // This runs only on the existing single low-priority audit worker, outside
 // h.mu. Reserve the durable observation before the actual vendor fetch.
 func(g *MarketGateway) beginPersistentAudit(ctx context.Context,symbol string,period PeriodKey,session SessionMode,epoch int64)*cacheObservation {
-	if persistentStep(period)<=0{return nil}
+	p:=g.persistent
+	if p==nil||persistentStep(period)<=0{return nil}
+	// The native upstream deliberately emits no epoch callback for its first
+	// connection. SubscriptionHub therefore starts at 0 while Meta reports 1.
+	// Bridge only that specific initial generation, using a pre-fetch live
+	// epoch sample; never adopt a later unobserved reconnect or weaken the
+	// observation's subsequent real-epoch and dirty-version fences.
+	if source,ok:=g.upstream.(interface{UpstreamEpoch() int64});ok{
+		current:=source.UpstreamEpoch()
+		if epoch==0&&current==1{epoch=1}
+		if current!=epoch{p.auditSkippedEpoch.Add(1);return nil}
+	}
 	k,e,ok:=g.persistentKey(ctx,symbol,period,AdjustNone,session)
-	if !ok || e!=epoch {return nil}
-	return g.observe(ctx,k,e)
+	if !ok{p.auditSkippedScope.Add(1);return nil}
+	if e!=epoch{p.auditSkippedEpoch.Add(1);return nil}
+	o:=g.observe(ctx,k,e)
+	if o==nil{p.auditSkippedScope.Add(1)}
+	return o
 }
 
 func(g *MarketGateway) finishPersistentAudit(ctx context.Context,o *cacheObservation,rows []NormalizedCandlestick) {
-	if o==nil || !g.sameCacheScope(ctx,o) {return}
+	if o==nil{return}
+	if !g.sameCacheScope(ctx,o){g.persistent.auditSkippedScope.Add(1);return}
 	rows=sortCandlesCopy(rows)
 	step:=persistentStep(PeriodKey(o.key.Period))
-	if step<=0{return}
+	if step<=0{g.persistent.auditSkippedPage.Add(1);return}
 	end:=len(rows)
 	for end>0 && rows[end-1].Time>o.start.Unix()-step-15 {end--}
-	if end==0{return}
+	if end==0{g.persistent.auditSkippedPage.Add(1);return}
 	// Only exact dense closed vendor pages establish coverage. A sparse page
 	// invalidates its bounded range, rather than asserting no-trade intervals.
 	closed:=rows[:end]
@@ -76,6 +91,7 @@ func(g *MarketGateway) finishPersistentAudit(ctx context.Context,o *cacheObserva
 	valid:=nativeDenseRows(closed,SessionMode(o.key.Session),step)
 	if step==60 {valid=exactHistoryRows(closed,r,SessionMode(o.key.Session))}
 	if !valid {
+		g.persistent.auditSkippedPage.Add(1)
 		g.invalidateHistory(ctx,o)
 		return
 	}
@@ -84,4 +100,5 @@ func(g *MarketGateway) finishPersistentAudit(ctx context.Context,o *cacheObserva
 		g.persistent.auditRows.Add(int64(len(closed)))
 		return
 	}
+	g.persistent.auditSkippedCommit.Add(1)
 }

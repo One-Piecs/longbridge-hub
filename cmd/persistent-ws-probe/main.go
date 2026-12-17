@@ -157,7 +157,7 @@ type health struct {
  Status string
  Upstream struct{Ready bool; Status string; Epoch int64}
  Subscriptions struct{ConnectedClients, CandleAuditAttempts,CandleAuditFailures,CandleAuditMismatches,CandleAuditDirtySeries int64}
- Persistence struct{Ready,Unsafe bool; Errors,DirtyPending,DirtyOverflow,AuditWrites,AuditRows int64}
+ Persistence struct{Ready,Unsafe bool; Errors,DirtyPending,DirtyOverflow,AuditWrites,AuditRows int64; AuditSkippedEpoch,AuditSkippedScope,AuditSkippedPage,AuditSkippedCut,AuditSkippedCommit *int64}
 }
 func readHealth() (health,error){
  var h health
@@ -209,6 +209,17 @@ func verdict(a,b outcome,before,after health) map[string]any{
  result["audit_mismatches"]=after.Subscriptions.CandleAuditMismatches-before.Subscriptions.CandleAuditMismatches
  result["audit_failures"]=after.Subscriptions.CandleAuditFailures-before.Subscriptions.CandleAuditFailures
  result["audit_dirty_series"]=after.Subscriptions.CandleAuditDirtySeries
+ skips:=map[string]any{}
+ for _,v:=range []struct{name string; before,after *int64}{
+  {"epoch",before.Persistence.AuditSkippedEpoch,after.Persistence.AuditSkippedEpoch},
+  {"scope",before.Persistence.AuditSkippedScope,after.Persistence.AuditSkippedScope},
+  {"page",before.Persistence.AuditSkippedPage,after.Persistence.AuditSkippedPage},
+  {"cut",before.Persistence.AuditSkippedCut,after.Persistence.AuditSkippedCut},
+  {"commit",before.Persistence.AuditSkippedCommit,after.Persistence.AuditSkippedCommit},
+ }{
+  if v.before!=nil&&v.after!=nil{skips[v.name]=*v.after-*v.before}else{skips[v.name]=nil}
+ }
+ result["audit_skipped"]=skips
  return result
 }
 func run() int{

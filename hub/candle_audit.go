@@ -77,7 +77,10 @@ func (h *SubscriptionHub) auditOneCandleSeries() {
 		// A client may already have started the shared fetch before our
 		// repair cut. Never rebase closed history from that older cut.
 		if err==nil&&result.started.Before(cutAt){err=errFreshCandleBeforeCut}
-		if result.started.Before(diskCut) { diskObs=nil }
+		if diskObs!=nil && result.started.Before(diskCut) {
+			h.persistentAudit.persistent.auditSkippedCut.Add(1)
+			diskObs=nil
+		}
 		rows=result.rows
 	}else{
 		rows,err=ScheduleTyped(h.limiter,ctx,PriorityLow,"ws.audit_candles",func(c context.Context)([]NormalizedCandlestick,error){

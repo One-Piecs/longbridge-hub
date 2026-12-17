@@ -74,3 +74,13 @@ func TestUnifiedWireRejectsWrongWatermarkAndLeaks(t *testing.T){
   })
  }
 }
+
+func TestAuditSkipDiagnosticsDistinguishAbsentFromZero(t *testing.T){
+ var before,after health
+ v:=verdict(outcome{},outcome{},before,after)
+ if v["audit_skipped"].(map[string]any)["epoch"]!=nil{t.Fatal(v)}
+ x,y:=int64(2),int64(5)
+ before.Persistence.AuditSkippedEpoch=&x;after.Persistence.AuditSkippedEpoch=&y
+ v=verdict(outcome{},outcome{},before,after)
+ if v["audit_skipped"].(map[string]any)["epoch"]!=int64(3){t.Fatal(v)}
+}
