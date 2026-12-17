@@ -8,9 +8,19 @@ import (
  "net/url"
  "reflect"
  "strconv"
+ "strings"
  "testing"
  "time"
 )
+
+type transparentHTTPUpstream struct{ *persistentTestUpstream }
+func(u *transparentHTTPUpstream)HistoryCandlesticksByOffset(ctx context.Context,symbol string,period PeriodKey,adjust AdjustMode,forward bool,datetime string,count int,session SessionMode)([]NormalizedCandlestick,error){
+ // Match the native adapter's market-local minute transport, after HTTP
+ // validation. The shared direct-gateway mock accepts minute text only.
+ datetime=strings.ReplaceAll(datetime,"T"," ")
+ if len(datetime)==19{datetime=datetime[:16]}
+ return u.persistentTestUpstream.HistoryCandlesticksByOffset(ctx,symbol,period,adjust,forward,datetime,count,session)
+}
 
 type transparentHistoryResponse struct{
  Candles []NormalizedCandlestick `json:"candles"`
@@ -22,7 +32,9 @@ func transparentHistoryHTTP(t *testing.T,g *MarketGateway,cfg HubConfig,o Histor
  t.Helper()
  // Literal existing OpenBar HTTP shape; only the already-supported strict
  // collector opts in. No fresh scope, nonce, new endpoint or client changes.
- q:=url.Values{"symbol":{o.Symbol},"period":{string(o.Period)},"adjust":{string(o.Adjust)},"session":{string(o.Session)},"mode":{"offset"},"forward":{"false"},"datetime":{o.Datetime},"count":{strconv.Itoa(o.Count)}}
+ datetime:=strings.ReplaceAll(o.Datetime," ","T")
+ if len(datetime)==16{datetime+=":00"}
+ q:=url.Values{"symbol":{o.Symbol},"period":{string(o.Period)},"adjust":{string(o.Adjust)},"session":{string(o.Session)},"mode":{"offset"},"forward":{"false"},"datetime":{datetime},"count":{strconv.Itoa(o.Count)}}
  if strict{q.Set("contract","strict-v1")}
  req:=httptest.NewRequest(http.MethodGet,"/v1/kline/history?"+q.Encode(),nil)
  if cfg.APIToken!=""{req.Header.Set("Authorization","Bearer "+cfg.APIToken)}
@@ -35,6 +47,7 @@ func transparentHistoryHTTP(t *testing.T,g *MarketGateway,cfg HubConfig,o Histor
   if fields["fresh"]!=nil||fields["observation"]!=nil||fields["seed"]!=nil{t.Fatal("legacy response shape changed")}
   if strict!=(result.Contract=="strict-v1"){t.Fatal("contract echo changed")}
  }
+ if rec.Code!=200{t.Logf("history HTTP %d: %s",rec.Code,rec.Body.String())}
  return rec.Code,result
 }
 
@@ -50,7 +63,7 @@ func TestTransparentLegacyHistoryUsesVendorEvenWithCompleteCache(t *testing.T){
      for i:=range p.rows{p.rows[i].Time=start+int64(i)*300;p.rows[i].Timestamp=unixToISOUTC(p.rows[i].Time)}
     }
     o:=historyFixtureOpts(p,0,9,false);o.Period=period;o.Session=session
-    g:=NewMarketGateway(MarketGatewayOptions{Upstream:p,Config:cfg,Now:func()time.Time{return now}});defer g.Close()
+    g:=NewMarketGateway(MarketGatewayOptions{Upstream:&transparentHTTPUpstream{p},Config:cfg,Now:func()time.Time{return now}});defer g.Close()
     call:=func(strict bool)(int,transparentHistoryResponse){return transparentHistoryHTTP(t,g,cfg,o,strict)}
     if status,_:=call(true);status!=200||p.history!=1{t.Fatal("cold seed",status,p.history)}
     if status,_:=call(true);status!=200||p.history!=1{t.Fatal("strict cache did not hit",status,p.history)}
@@ -69,7 +82,7 @@ func TestTransparentLegacyHistoryUsesVendorEvenWithCompleteCache(t *testing.T){
 
 func TestTransparentLegacyHistoryNeverFillsFromCachedPrefix(t *testing.T){
  cfg,p,now:=persistentFixture(t);p.respectCursor=true
- g:=NewMarketGateway(MarketGatewayOptions{Upstream:p,Config:cfg,Now:func()time.Time{return now}});defer g.Close()
+ g:=NewMarketGateway(MarketGatewayOptions{Upstream:&transparentHTTPUpstream{p},Config:cfg,Now:func()time.Time{return now}});defer g.Close()
  for _,span:=range [][2]int{{0,9},{15,24}}{
   o:=historyFixtureOpts(p,span[0],span[1],false)
   if status,_:=transparentHistoryHTTP(t,g,cfg,o,true);status!=200{t.Fatal(status)}
@@ -98,7 +111,7 @@ func TestTransparentLegacyAndCacheHistoryDoNotCoalesce(t *testing.T){
 
 func TestTransparentDisabledHistoryAndLatestFreshContract(t *testing.T){
  cfg,p,now:=persistentFixture(t);cfg.PersistenceEnabled=false;p.respectCursor=true
- g:=NewMarketGateway(MarketGatewayOptions{Upstream:p,Config:cfg,Now:func()time.Time{return now}});defer g.Close()
+ g:=NewMarketGateway(MarketGatewayOptions{Upstream:&transparentHTTPUpstream{p},Config:cfg,Now:func()time.Time{return now}});defer g.Close()
  o:=historyFixtureOpts(p,0,9,false)
  status,first:=transparentHistoryHTTP(t,g,cfg,o,false)
  if status!=200||p.history!=1{t.Fatal(status,p.history)}

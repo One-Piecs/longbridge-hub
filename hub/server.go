@@ -282,7 +282,11 @@ func (s *HubServer) routesHandler() http.Handler {
 			if q.Get("fresh") == "1" {
 				getCandles = s.gateway.GetFreshCandlesticks
 			}
+			metric:=&s.gateway.candleRequests.normalLatest
+			if q.Get("fresh")=="1"{metric=&s.gateway.candleRequests.freshLatest}
+			started:=time.Now()
 			res, err := getCandles(ctx, symbol, period, count, adjust, session, priority)
+			metric.record(count,len(res.Candles),res.Coalesced,err,time.Since(started))
 			if err != nil {
 				s.handleRouteError(w, err)
 				return
@@ -390,6 +394,9 @@ func (s *HubServer) routesHandler() http.Handler {
 				s.handleRouteError(w, err)
 				return
 			}
+			metric:=&s.gateway.candleRequests.legacyHistory
+			if strict{metric=&s.gateway.candleRequests.strictHistory}
+			started:=time.Now()
 			candles, coalesced, err := s.gateway.getHistoryCandlesticks(ctx, HistoryKlineOptions{
 				Symbol:   symbol,
 				Period:   period,
@@ -403,6 +410,7 @@ func (s *HubServer) routesHandler() http.Handler {
 				Count:    count,
 				Priority: priority,
 			}, strict)
+			metric.record(count,len(candles),coalesced,err,time.Since(started))
 			if err != nil {
 				s.handleRouteError(w, err)
 				return

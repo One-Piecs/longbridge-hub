@@ -65,6 +65,7 @@ type HistoryContractHealth struct {
 }
 
 type GatewayHealth struct {
+	CandleRequests CandleRequestHealth `json:"candleRequests"`
 	Persistence *PersistentCacheHealth `json:"persistence,omitempty"`
 	Status                  string                      `json:"status"`
 	AuthRequired            bool                        `json:"authRequired"`
@@ -143,6 +144,7 @@ type MarketGatewayOptions struct {
 // MarketGateway orchestrates caches, micro-batching, singleflight dedup,
 // priority rate limiting, 301607 quota isolation, and live subscription fallback.
 type MarketGateway struct {
+	candleRequests candleRequestCounters
 	persistent *persistentCache
 	Limiter       *PriorityRateLimiter
 	Subscriptions *SubscriptionHub
@@ -377,6 +379,7 @@ func (g *MarketGateway) GetHealth(ctx context.Context) (GatewayHealth, error) {
 	}
 
 	return GatewayHealth{
+		CandleRequests: g.candleRequests.snapshot(),
 		Persistence: g.persistent.health(),
 		Status:        status,
 		AuthRequired:  status == "auth_required",
