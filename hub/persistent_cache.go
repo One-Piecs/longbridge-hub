@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -38,6 +39,8 @@ type persistentCache struct {
 	hits, misses, failures, merges, gapFills atomic.Int64
 	auditWrites,auditRows,dirtyPending,dirtyOverflow atomic.Int64
 	unsafe atomic.Bool
+	dirtyVersion atomic.Uint64
+	closeOnce sync.Once
 	dirtyQ chan diskDirty
 	stopDirty chan struct{}
 	dirtyDone chan struct{}
@@ -65,7 +68,7 @@ func(p *persistentCache) health() *PersistentCacheHealth {
 }
 
 func(p *persistentCache) close() {
-	if p!=nil && p.store!=nil {
+	if p!=nil && p.store!=nil { p.closeOnce.Do(func(){
 		close(p.stopDirty)
 		<-p.dirtyDone
 		ctx,cancel:=context.WithTimeout(context.Background(),2*time.Second)
@@ -74,7 +77,7 @@ func(p *persistentCache) close() {
 		// start discards proof (not rows) before it can serve disk data.
 		if !p.unsafe.Load() && p.dirtyPending.Load()==0 { if err:=p.store.EndRun(ctx);err!=nil { p.failures.Add(1) } }
 		_=p.store.Close()
-	}
+	}) }
 }
 
 type cacheObservation struct {
@@ -82,6 +85,7 @@ type cacheObservation struct {
 	token int64
 	start time.Time
 	epoch int64
+	dirtyVersion uint64
 	wanted persistence.Range // nonzero for exact historical queries
 }
 
@@ -105,16 +109,19 @@ func(g *MarketGateway) persistentKey(ctx context.Context,symbol string,period Pe
 }
 
 func(g *MarketGateway) observe(ctx context.Context,k persistence.Series,epoch int64) *cacheObservation {
+	version:=g.persistent.dirtyVersion.Load()
+	if g.persistent.unsafe.Load() || g.persistent.dirtyPending.Load()!=0 {return nil}
 	io,cancel:=context.WithTimeout(ctx,persistentIOTimeout)
 	defer cancel()
 	n,err:=g.persistent.store.BeginObservation(io,k)
 	if err!=nil { g.persistent.failures.Add(1);return nil }
-	return &cacheObservation{key:k,token:n,start:g.now(),epoch:epoch}
+	if version!=g.persistent.dirtyVersion.Load() || g.persistent.dirtyPending.Load()!=0 {return nil}
+	return &cacheObservation{key:k,token:n,start:g.now(),epoch:epoch,dirtyVersion:version}
 }
 
 func(g *MarketGateway) sameCacheScope(ctx context.Context,o *cacheObservation) bool {
 	k,epoch,ok:=g.persistentKey(ctx,o.key.Symbol,PeriodKey(o.key.Period),AdjustMode(o.key.Adjust),SessionMode(o.key.Session))
-	return ok && k==o.key && epoch==o.epoch && !g.persistent.unsafe.Load() && g.persistent.dirtyPending.Load()==0
+	return ok && k==o.key && epoch==o.epoch && !g.persistent.unsafe.Load() && g.persistent.dirtyPending.Load()==0 && g.persistent.dirtyVersion.Load()==o.dirtyVersion
 }
 
 func proofTime(e string,now time.Time) (time.Time,bool) {
@@ -168,7 +175,7 @@ func(g *MarketGateway) saveDiskProof(ctx context.Context,o *cacheObservation,row
 	defer cancel()
 	proof:=persistence.Proof{Range:persistence.Range{From:rows[0].Time,To:rows[len(rows)-1].Time},Evidence:fmt.Sprintf("dense-v1:%d",verified.Unix())}
 	if err:=g.persistent.store.Commit(io,o.key,o.token,toDisk(rows),&proof);err!=nil { g.persistent.failures.Add(1);g.invalidateHistory(ctx,&cacheObservation{key:o.key,token:o.token,wanted:proof.Range});return false }
-	return true
+	return g.sameCacheScope(ctx,o)
 }
 
 func(g *MarketGateway) wireLatest(ctx context.Context,symbol string,period PeriodKey,count int,adjust AdjustMode,session SessionMode,priority Priority) ([]NormalizedCandlestick,error) {
@@ -281,8 +288,9 @@ func(g *MarketGateway) persistentHistoryRead(ctx context.Context,opts HistoryKli
 	if !ok { return nil,false }
 	k,epoch,ok:=g.persistentKey(ctx,opts.Symbol,opts.Period,opts.Adjust,opts.Session)
 	if !ok { return nil,false }
+	version:=g.persistent.dirtyVersion.Load()
 	plan,ok:=g.planHistory(ctx,k,r)
-	if ok && plan.missing==0 && g.sameCacheScope(ctx,&cacheObservation{key:k,epoch:epoch}) {
+	if ok && plan.missing==0 && g.sameCacheScope(ctx,&cacheObservation{key:k,epoch:epoch,dirtyVersion:version}) {
 		g.persistent.hits.Add(1);return plan.rows,true
 	}
 	g.persistent.misses.Add(1)

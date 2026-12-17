@@ -168,8 +168,8 @@ func (s *candleSubEntry) markAuditPending(k barRevisionKey)bool {
 func (h *SubscriptionHub) noteLateRepairedCandle(key string,event NormalizedPushCandlestick){
 	h.mu.Lock()
 	sub:=h.candleSubs[key]
+	if sub!=nil && h.persistentAudit!=nil { h.persistentAudit.persistent.enqueueDirty(event.Symbol,event.Period,event.Candlestick.Time) }
 	if sub==nil || !sub.markAuditPending(barRevisionKey{time:event.Candlestick.Time,session:event.Candlestick.Session}) {h.mu.Unlock();return}
-	if h.persistentAudit!=nil { h.persistentAudit.persistent.enqueueDirty(event.Symbol,event.Period,event.Candlestick.Time) }
 	frame:=map[string]any{
 		"type":"candle_reconcile_needed","symbol":event.Symbol,"period":event.Period,
 		"reason":"closed_bar_mismatch","from":event.Candlestick.Time,"to":event.Candlestick.Time,

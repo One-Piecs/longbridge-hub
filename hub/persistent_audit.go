@@ -2,7 +2,6 @@ package hub
 
 import (
 	"context"
-	"time"
 
 	"github.com/One-Piecs/longbridge-hub/v2/hub/persistence"
 )
@@ -14,6 +13,7 @@ type diskDirty struct { symbol string; period PeriodKey; at int64 }
 func(p *persistentCache) enqueueDirty(symbol string,period PeriodKey,at int64) {
 	if p==nil || p.store==nil || period!=Period1m {return}
 	p.dirtyPending.Add(1)
+	p.dirtyVersion.Add(1)
 	select {
 	case p.dirtyQ<-diskDirty{symbol,period,at}:
 	default:

@@ -81,3 +81,19 @@ func TestPersistentUncleanRunDropsProofNotRows(t *testing.T) {
 	v,err:=g.persistent.store.ReadRange(ctx,k,persistence.Range{From:p.rows[0].Time,To:p.rows[9].Time})
 	if err!=nil || v.Covered || len(v.Bars)!=10{t.Fatalf("unclean restart: %+v %v",v,err)}
 }
+
+func TestPersistentDirtyVersionFencesReadAfterDrain(t *testing.T) {
+	cfg,p,now:=persistentFixture(t)
+	g:=NewMarketGateway(MarketGatewayOptions{Upstream:p,Config:cfg,Now:func()time.Time{return now}})
+	defer g.Close()
+	ctx:=context.Background()
+	o:=g.beginPersistentAudit(ctx,"SOXL.US",Period1m,SessionAll,0)
+	if o==nil{t.Fatal("audit not admitted")}
+	g.persistent.enqueueDirty("SOXL.US",Period1m,p.rows[0].Time)
+	deadline:=time.Now().Add(2*time.Second)
+	for g.persistent.dirtyPending.Load()!=0 && time.Now().Before(deadline){time.Sleep(time.Millisecond)}
+	if g.persistent.dirtyPending.Load()!=0 || g.persistent.unsafe.Load(){t.Fatal("dirty worker failed")}
+	if g.sameCacheScope(ctx,o){t.Fatal("old in-memory observation survived drained invalidation")}
+	g.finishPersistentAudit(ctx,o,p.rows[:10])
+	if g.persistent.auditWrites.Load()!=0{t.Fatal("stale audit wrote after drain")}
+}
