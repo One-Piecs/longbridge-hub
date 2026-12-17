@@ -16,6 +16,7 @@ jobs:
       - run: python3 scripts/test-persistent-cache-probe.py
       - run: python3 scripts/test-persistent-cache-advanced-probe.py
       - run: python3 scripts/test-persistent-scope-probe.py
+      - run: python3 scripts/test-openbar-demand-probe.py
       - run: go vet ./...
       - run: go test -count=1 ./...
       - run: go test -race -count=1 ./hub ./hub/persistence
@@ -96,9 +97,9 @@ jobs:
           probe=longbridge-hub-ws-probe
           if [ "$GOOS" = windows ]; then probe="$probe.exe"; fi
           go build -trimpath -o "acceptance/$probe" ./cmd/persistent-ws-probe
-          cp scripts/persistent-cache-probe.py scripts/persistent-cache-advanced-probe.py scripts/persistent-scope-probe.py docs/persistence/REAL_ACCEPTANCE.md acceptance/
+          cp scripts/persistent-cache-probe.py scripts/persistent-cache-advanced-probe.py scripts/persistent-scope-probe.py scripts/openbar-demand-probe.py docs/persistence/REAL_ACCEPTANCE.md docs/persistence/OPENBAR_DEMAND_ACCEPTANCE.md acceptance/
           printf '%s\n' "$GITHUB_SHA" > acceptance/COMMIT
-          (cd acceptance && sha256sum "$binary" "$probe" persistent-cache-probe.py persistent-cache-advanced-probe.py persistent-scope-probe.py REAL_ACCEPTANCE.md COMMIT > SHA256SUMS)
+          (cd acceptance && sha256sum "$binary" "$probe" persistent-cache-probe.py persistent-cache-advanced-probe.py persistent-scope-probe.py openbar-demand-probe.py REAL_ACCEPTANCE.md OPENBAR_DEMAND_ACCEPTANCE.md COMMIT > SHA256SUMS)
           tar -czf "cache-acceptance-$GOOS-$GOARCH.tar.gz" -C acceptance .
       - uses: actions/upload-artifact@v4
         with:
