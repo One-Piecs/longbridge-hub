@@ -7,7 +7,7 @@ import (
 	"github.com/One-Piecs/longbridge-hub/v2/hub/persistence"
 )
 
-type diskDirty struct { symbol string; period PeriodKey; at int64; transport bool }
+type diskDirty struct { symbol string; period PeriodKey; at,to int64; transport bool }
 
 // Called under the live lock: no disk, network, wait, or per-tick goroutine.
 // Pending work disables disk reuse until durable invalidation completes.
@@ -16,7 +16,25 @@ func(p *persistentCache) enqueueDirty(symbol string,period PeriodKey,at int64) {
 	p.dirtyPending.Add(1)
 	p.ttlSlot(symbol,period).bump()
 	p.dirtyVersion.Add(1)
-	p.queueDirty(diskDirty{symbol:symbol,period:period,at:at})
+	p.queueDirty(diskDirty{symbol:symbol,period:period,at:at,to:at})
+}
+
+// Gap endpoints may be reversed (late out-of-window) or unknown. Include
+// boundary buckets; a malformed/unknown bound invalidates this whole series.
+func(p *persistentCache) enqueueCandleGap(symbol string,period PeriodKey,gap *CandleGap){
+	if p==nil||p.store==nil||!persistentNativePeriod(period)||MustDetectMarket(symbol)!=MarketUS{return}
+	var from,to int64
+	if gap!=nil&&gap.From>0&&gap.To>0{
+		from,to=min(gap.From,gap.To),max(gap.From,gap.To)
+		step:=persistentStep(period)
+		if step>0{from-=from%step;to-=to%step}
+		// Calendar buckets cannot be aligned by a fixed seconds grid.
+		if step<=0||from<=0{from,to=0,0}
+	}
+	p.dirtyPending.Add(1)
+	p.ttlSlot(symbol,period).bump()
+	p.dirtyVersion.Add(1)
+	p.queueDirty(diskDirty{symbol:symbol,period:period,at:from,to:to})
 }
 
 // Called only for an advancing transport notification, under h.mu. No
@@ -64,7 +82,7 @@ func(p *persistentCache) applyDirty(d diskDirty) {
 	if d.transport{
 		err=p.store.RevokeTransportProofs(ctx)
 		if err==nil{p.epochInvalidations.Add(1)}
-	}else{err=p.store.InvalidateSymbol(ctx,d.symbol,string(d.period),d.at)}
+	}else{err=p.store.InvalidateSymbolGap(ctx,d.symbol,string(d.period),d.at,d.to)}
 	if err!=nil {
 		p.failures.Add(1)
 		p.unsafe.Store(true)

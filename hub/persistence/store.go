@@ -447,13 +447,25 @@ func (s *Store) LatestEnvelope(ctx context.Context,k Series)(Range,bool,error) {
 // InvalidateSymbol fences all scopes and session views of a known symbol.
 // Used only by the asynchronous dirty worker, never by realtime callbacks.
 func (s *Store) InvalidateSymbol(ctx context.Context,symbol,period string,at int64) error {
-	if symbol=="" || period=="" || at<=0 {return ErrInvalid}
+	if at<=0{return ErrInvalid}
+	return s.InvalidateSymbolGap(ctx,symbol,period,at,at)
+}
+
+// InvalidateSymbolGap conservatively includes both boundary buckets.
+// A zero pair means the affected interval is unknown, not an empty gap.
+func (s *Store) InvalidateSymbolGap(ctx context.Context,symbol,period string,from,to int64) error {
+	if symbol==""||period==""||from<0||to<from||(from==0&&to!=0){return ErrInvalid}
 	tx,err:=s.db.BeginTx(ctx,nil)
 	if err!=nil{return err}
 	defer tx.Rollback()
 	if _,err=tx.ExecContext(ctx,"UPDATE series_state SET generation=generation+1 WHERE symbol=? AND period=?",symbol,period);err!=nil{return err}
 	if _,err=tx.ExecContext(ctx,"DELETE FROM candle_pages WHERE symbol=? AND period=?",symbol,period);err!=nil{return err}
-	if _,err=tx.ExecContext(ctx,"DELETE FROM candle_coverage WHERE symbol=? AND period=? AND start_time<=? AND end_time>=?",symbol,period,at,at);err!=nil{return err}
+	if from==0{
+		_,err=tx.ExecContext(ctx,"DELETE FROM candle_coverage WHERE symbol=? AND period=?",symbol,period)
+	}else{
+		_,err=tx.ExecContext(ctx,"DELETE FROM candle_coverage WHERE symbol=? AND period=? AND start_time<=? AND end_time>=?",symbol,period,to,from)
+	}
+	if err!=nil{return err}
 	return tx.Commit()
 }
 

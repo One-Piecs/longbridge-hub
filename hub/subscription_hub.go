@@ -1712,6 +1712,11 @@ func (h *SubscriptionHub) handleCandlestickPush(event NormalizedPushCandlestick)
 	}
 	h.mu.Lock()
 	if event.Candlestick.Ambiguous && event.Gap != nil {
+		// Native epoch invalidation is handled once by the transport callback,
+		// not once per symbol (which could overflow the bounded queue).
+		if h.persistentAudit!=nil&&event.Gap.Reason!="epoch"{
+			h.persistentAudit.persistent.enqueueCandleGap(event.Symbol,event.Period,event.Gap)
+		}
 		// A gap-bearing ambiguous event is an invalidation: the series crossed an
 		// interval it cannot verify, so every subscriber must resync.
 		targets := h.markCandleUncertainLocked(key)
@@ -1735,6 +1740,10 @@ func (h *SubscriptionHub) handleCandlestickPush(event NormalizedPushCandlestick)
 			return
 		case candleMergeConflict:
 			h.candleMergeConflicts++
+			if h.persistentAudit!=nil{
+				at:=event.Candlestick.Time
+				h.persistentAudit.persistent.enqueueCandleGap(event.Symbol,event.Period,&CandleGap{From:at,To:at})
+			}
 			targets := h.markCandleUncertainLocked(key)
 			h.mu.Unlock()
 			h.notifyCandleUncertain(targets, event.Symbol, nil, "CANDLE_AMBIGUOUS", "Two states claim the same candlestick revision; historical reconciliation required")

@@ -534,6 +534,7 @@ func (g *MarketGateway) getCandlesticks(ctx context.Context, symbol string, peri
 			return KlineResult{Candles: liveBars, Source: "stream"}, nil
 		}
 	}
+	scope:=g.requestScope(ctx,symbol,period,adjust,session)
 	cacheKey,slot,version,ttlOK:=g.candleTTLKey(ctx,baseKey,symbol,period,adjust,session)
 	if !fresh {
 		if ttlOK {
@@ -551,7 +552,7 @@ func (g *MarketGateway) getCandlesticks(ctx context.Context, symbol string, peri
 		result,coalesced,err=g.freshCandles.fetch(ctx,symbol,period,count,adjust,session,priority)
 		bars=result.rows
 		if err==nil{g.compareFreshPage(ctx,result)}
-	} else if slot!=nil&&!ttlOK{
+	} else if slot!=nil&&(!ttlOK||!scope.share()){
 		// Unknown permission scope must not join an older scoped request
 		// or share unscoped results across an account transition.
 		bars,err=g.persistentLatest(ctx,symbol,period,count,adjust,session,priority)
@@ -563,6 +564,7 @@ func (g *MarketGateway) getCandlesticks(ctx context.Context, symbol string, peri
 	if err != nil {
 		return KlineResult{}, err
 	}
+	if !scope.current(g,ctx,symbol,period,adjust,session){return KlineResult{},changedCandleScope()}
 
 	sorted := sortCandlesCopy(bars)
 	if fresh&&slot!=nil{
@@ -613,7 +615,9 @@ func (g *MarketGateway) GetHistoryCandlesticks(ctx context.Context, opts History
 		key = fmt.Sprintf("hist:offset:%s:%s:%s:%s:%t:%s:%d", opts.Symbol, opts.Period, opts.Adjust, opts.Session, opts.Forward, opts.Datetime, count)
 	}
 
-	bars, coalesced, err := g.sfCandles.DoPriority(ctx, key, priority, func(c context.Context) ([]NormalizedCandlestick, error) {
+	scope:=g.requestScope(ctx,opts.Symbol,opts.Period,opts.Adjust,opts.Session)
+	work:=func(c context.Context) ([]NormalizedCandlestick, error) {
+		if !scope.current(g,c,opts.Symbol,opts.Period,opts.Adjust,opts.Session){return nil,changedCandleScope()}
 		obs := g.persistentHistoryBegin(c, opts)
 		if rows, ok, err := g.fillPersistentHistory(c, obs, opts, priority); ok || err != nil { return rows, err }
 		// A rejected partial fetch may have invalidated coverage. Reserve a new fence before the full fallback.
@@ -626,6 +630,7 @@ func (g *MarketGateway) GetHistoryCandlesticks(ctx context.Context, opts History
 			}
 			return g.upstream.HistoryCandlesticksByOffset(inner, opts.Symbol, opts.Period, opts.Adjust, opts.Forward, opts.Datetime, count, opts.Session)
 		})
+		if !scope.current(g,c,opts.Symbol,opts.Period,opts.Adjust,opts.Session){return nil,changedCandleScope()}
 		g.rejectVendorPage(c,opts.Symbol,opts.Period,opts.Adjust,opts.Session,rejectedCut,err)
 		if err == nil {
 			if obs!=nil && exactHistoryRows(sortCandlesCopy(rows),obs.wanted,SessionMode(obs.key.Session)){g.persistentHistoryCommit(c,obs,rows)}else if pageObs!=nil{g.persistentPageCommit(c,pageObs,opts,rows)}else{
@@ -634,7 +639,11 @@ func (g *MarketGateway) GetHistoryCandlesticks(ctx context.Context, opts History
 			}
 		}
 		return rows, err
-	})
+	}
+	var bars []NormalizedCandlestick
+	var coalesced bool
+	var err error
+	if scope.share(){bars,coalesced,err=g.sfCandles.DoPriority(ctx,scope.key(key),priority,work)}else{bars,err=work(ctx)}
 	if err != nil {
 		if hubErr, ok := errors.AsType[*HubError](err); ok && hubErr.IsLimitZeroQuotaExceeded() {
 			g.histMu.Lock()
@@ -644,6 +653,7 @@ func (g *MarketGateway) GetHistoryCandlesticks(ctx context.Context, opts History
 		return nil, false, err
 	}
 
+	if !scope.current(g,ctx,opts.Symbol,opts.Period,opts.Adjust,opts.Session){return nil,false,changedCandleScope()}
 	return sortCandlesCopy(bars), coalesced, nil
 }
 

@@ -122,16 +122,16 @@ type cacheObservation struct {
 }
 
 func(g *MarketGateway) persistentKey(ctx context.Context,symbol string,period PeriodKey,adjust AdjustMode,session SessionMode) (persistence.Series,int64,bool) {
-	return g.persistentKeyWithMeta(ctx,symbol,period,adjust,session,false)
+	return g.persistentKeyWithMeta(ctx,symbol,period,adjust,session,false,true)
 }
 
 func(g *MarketGateway) cachedPersistentKey(ctx context.Context,symbol string,period PeriodKey,adjust AdjustMode,session SessionMode) (persistence.Series,int64,bool) {
-	return g.persistentKeyWithMeta(ctx,symbol,period,adjust,session,true)
+	return g.persistentKeyWithMeta(ctx,symbol,period,adjust,session,true,true)
 }
 
-func(g *MarketGateway) persistentKeyWithMeta(ctx context.Context,symbol string,period PeriodKey,adjust AdjustMode,session SessionMode,cachedOnly bool) (persistence.Series,int64,bool) {
+func(g *MarketGateway) persistentKeyWithMeta(ctx context.Context,symbol string,period PeriodKey,adjust AdjustMode,session SessionMode,cachedOnly,requireIntegrity bool) (persistence.Series,int64,bool) {
 	p:=g.persistent
-	if p==nil || p.store==nil || p.unsafe.Load() || p.dirtyPending.Load()!=0 || !persistentNativePeriod(period) || adjust!=AdjustNone || MustDetectMarket(symbol)!=MarketUS { return persistence.Series{},0,false }
+	if p==nil || p.store==nil || (requireIntegrity&&(p.unsafe.Load()||p.dirtyPending.Load()!=0)) || !persistentNativePeriod(period) || adjust!=AdjustNone || MustDetectMarket(symbol)!=MarketUS { return persistence.Series{},0,false }
 	// Native hot reads never issue QueryUserQuoteProfile. On a cold
 	// observation keep the existing bounded upstream Meta refresh path.
 	var meta UpstreamMeta
