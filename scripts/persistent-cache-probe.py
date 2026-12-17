@@ -170,6 +170,10 @@ def run(args, probe, baseline, evidence):
                 entry["history_status"] = "PASS"
             else:
                 entry["history_status"] = "MISS"
+        if args.history_only:
+            print(key, entry["history_status"], "history_ms=" + str(elapsed), flush=True)
+            time.sleep(0.4)
+            continue
         # Normal must precede fresh, which fills the original L1 cache.
         # Fresh comparison excludes forming bars and tolerates shifting window
         # edges, but reports differing closed values as failures.
@@ -201,6 +205,15 @@ def run(args, probe, baseline, evidence):
     evidence["final_health"] = probe.health()
 
 
+def evidence_verdict(evidence):
+    keys = ("history_status",) if evidence.get("scope") == "history-only" else ("history_status", "latest_status")
+    flags = [e.get(k, "INCONCLUSIVE") for e in evidence["cases"] for k in keys]
+    complete = [e.get("case") for e in evidence["cases"]] == ["/".join(x) for x in CASES]
+    return ("FAIL" if evidence.get("error") or "FAIL" in flags else
+            "PASS" if complete and len(flags) == len(CASES) * len(keys)
+            and all(x == "PASS" for x in flags) else "INCONCLUSIVE")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--phase", choices=("cold", "warm"), required=True)
@@ -209,6 +222,8 @@ def main():
     parser.add_argument("--count", type=int, default=200)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--history-only", action="store_true",
+                        help="separate historical persistence test; never queries latest candles")
     parser.add_argument("--confirm-dedicated", action="store_true")
     args = parser.parse_args()
     if not args.confirm_dedicated or not 1024 <= args.port <= 65535 or args.port == 44130:
@@ -231,13 +246,17 @@ def main():
         old = json.loads(args.baseline.read_text(encoding="utf-8"))
         if old.get("phase") != "cold" or old.get("anchor") != args.anchor or old.get("count") != args.count or old.get("port") != args.port:
             parser.error("baseline parameters differ")
+        scope = "history-only" if args.history_only else "history-and-latest"
+        if old.get("scope", "history-and-latest") != scope:
+            parser.error("baseline scope differs")
         baseline = {e["case"]: e for e in old.get("cases", [])}
-        if set(baseline) != {"/".join(x) for x in CASES} or old.get("error"):
-            parser.error("incomplete baseline")
+        if set(baseline) != {"/".join(x) for x in CASES} or old.get("error") or evidence_verdict(old) != "PASS":
+            parser.error("incomplete or non-passing baseline")
     token = os.environ.get("LB_HUB_API_TOKEN")
     if token is None:
         token = getpass.getpass("Dedicated Hub API token (empty if unprotected): ")
     evidence = {"schema": 1, "phase": args.phase, "port": args.port, "anchor": args.anchor,
+                "scope": "history-only" if args.history_only else "history-and-latest",
                 "count": args.count, "utc": dt.datetime.now(dt.timezone.utc).isoformat(), "cases": []}
     probe = Probe(args.port, token)
     try:
@@ -247,14 +266,12 @@ def main():
         evidence["error"] = str(e) if isinstance(e, RuntimeError) else type(e).__name__
     finally:
         evidence["market_requests"] = probe.market_requests
-        flags = [e.get(k, "INCONCLUSIVE") for e in evidence["cases"]
-                 for k in ("history_status", "latest_status")]
-        evidence["verdict"] = ("FAIL" if evidence.get("error") or "FAIL" in flags else
-                               "PASS" if len(flags) == 16 and all(x == "PASS" for x in flags) else "INCONCLUSIVE")
+        evidence["verdict"] = evidence_verdict(evidence)
         with args.output.open("x", encoding="utf-8") as f:
             json.dump(evidence, f, indent=2, allow_nan=False)
             f.write("\n")
-    print("verdict:", evidence["verdict"], "market requests:", probe.market_requests)
+    print("scope:", evidence["scope"], "verdict:", evidence["verdict"],
+          "market requests:", probe.market_requests)
     return {"PASS": 0, "INCONCLUSIVE": 2, "FAIL": 1}[evidence["verdict"]]
 
 
