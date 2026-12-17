@@ -65,6 +65,7 @@ type HistoryContractHealth struct {
 }
 
 type GatewayHealth struct {
+	Persistence *PersistentCacheHealth `json:"persistence,omitempty"`
 	Status                  string                      `json:"status"`
 	AuthRequired            bool                        `json:"authRequired"`
 	UptimeSec               int64                       `json:"uptimeSec"`
@@ -142,6 +143,7 @@ type MarketGatewayOptions struct {
 // MarketGateway orchestrates caches, micro-batching, singleflight dedup,
 // priority rate limiting, 301607 quota isolation, and live subscription fallback.
 type MarketGateway struct {
+	persistent *persistentCache
 	Limiter       *PriorityRateLimiter
 	Subscriptions *SubscriptionHub
 
@@ -262,6 +264,7 @@ func NewMarketGateway(opts MarketGatewayOptions) *MarketGateway {
 		KeyOf:        func(item NormalizedStaticInfo) string { return item.Symbol },
 		FetchBatch:   opts.Upstream.StaticInfo,
 	})
+	g.persistent = newPersistentCache(cfg)
 	return g
 }
 
@@ -367,6 +370,7 @@ func (g *MarketGateway) GetHealth(ctx context.Context) (GatewayHealth, error) {
 	}
 
 	return GatewayHealth{
+		Persistence: g.persistent.health(),
 		Status:        status,
 		AuthRequired:  status == "auth_required",
 		UptimeSec:     int64(now.Sub(g.startedAt).Seconds()),
@@ -536,9 +540,7 @@ func (g *MarketGateway) getCandlesticks(ctx context.Context, symbol string, peri
 		bars=result.rows
 	} else {
 		bars,coalesced,err=g.sfCandles.DoPriority(ctx, cacheKey, priority, func(c context.Context) ([]NormalizedCandlestick, error) {
-			return ScheduleTyped(g.Limiter, c, priority, "candlesticks", func(inner context.Context) ([]NormalizedCandlestick, error) {
-				return g.upstream.Candlesticks(inner, symbol, period, count, adjust, session)
-			})
+			return g.persistentLatest(c, symbol, period, count, adjust, session, priority)
 		})
 	}
 	if err != nil {
@@ -555,6 +557,7 @@ func (g *MarketGateway) getCandlesticks(ctx context.Context, symbol string, peri
 }
 
 func (g *MarketGateway) GetHistoryCandlesticks(ctx context.Context, opts HistoryKlineOptions) ([]NormalizedCandlestick, bool, error) {
+	if rows, ok := g.persistentHistoryRead(ctx, opts); ok { return rows, false, nil }
 	now := g.now()
 	g.histMu.Lock()
 	unsupported := g.historyUnsupportedUntil.After(now)
@@ -585,12 +588,15 @@ func (g *MarketGateway) GetHistoryCandlesticks(ctx context.Context, opts History
 	}
 
 	bars, coalesced, err := g.sfCandles.DoPriority(ctx, key, priority, func(c context.Context) ([]NormalizedCandlestick, error) {
-		return ScheduleTyped(g.Limiter, c, priority, "history_candlesticks", func(inner context.Context) ([]NormalizedCandlestick, error) {
+		obs := g.persistentHistoryBegin(c, opts)
+		rows, err := ScheduleTyped(g.Limiter, c, priority, "history_candlesticks", func(inner context.Context) ([]NormalizedCandlestick, error) {
 			if opts.Mode == "date" {
 				return g.upstream.HistoryCandlesticksByDate(inner, opts.Symbol, opts.Period, opts.Adjust, opts.Start, opts.End, opts.Session)
 			}
 			return g.upstream.HistoryCandlesticksByOffset(inner, opts.Symbol, opts.Period, opts.Adjust, opts.Forward, opts.Datetime, count, opts.Session)
 		})
+		if err == nil { g.persistentHistoryCommit(c, obs, rows) }
+		return rows, err
 	})
 	if err != nil {
 		if hubErr, ok := errors.AsType[*HubError](err); ok && hubErr.IsLimitZeroQuotaExceeded() {
@@ -806,6 +812,7 @@ func (g *MarketGateway) Close() {
 	g.klineCache.Clear()
 	g.newsCache.Clear()
 	g.stockDetailCache.Clear()
+	g.persistent.close()
 }
 
 func sortCandlesCopy(rows []NormalizedCandlestick) []NormalizedCandlestick {

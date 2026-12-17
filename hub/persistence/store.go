@@ -51,6 +51,7 @@ type Proof struct {
 type Snapshot struct {
 	Bars []Bar
 	Covered bool
+	Evidence string
 }
 
 type Store struct { db *sql.DB }
@@ -237,8 +238,9 @@ func (s *Store) ReadRange(ctx context.Context,k Series,r Range) (Snapshot,error)
 	if err!=nil { return Snapshot{},err }
 	defer tx.Rollback()
 	var out Snapshot
-	err=tx.QueryRowContext(ctx,"SELECT EXISTS(SELECT 1 FROM candle_coverage WHERE "+where+" AND start_time<=? AND end_time>=?)",append(k.args(),r.From,r.To)...).Scan(&out.Covered)
-	if err!=nil { return Snapshot{},err }
+	err=tx.QueryRowContext(ctx,"SELECT evidence FROM candle_coverage WHERE "+where+" AND start_time<=? AND end_time>=? ORDER BY start_time DESC,end_time ASC LIMIT 1",append(k.args(),r.From,r.To)...).Scan(&out.Evidence)
+	if err!=nil && !errors.Is(err,sql.ErrNoRows) { return Snapshot{},err }
+	out.Covered=err==nil
 	rows,err:=tx.QueryContext(ctx,"SELECT bar_time,trade_session,open,high,low,close,volume,turnover,revision FROM candle_bars WHERE "+where+" AND bar_time BETWEEN ? AND ? ORDER BY bar_time,trade_session",append(k.args(),r.From,r.To)...)
 	if err!=nil { return Snapshot{},err }
 	defer rows.Close()
@@ -250,4 +252,14 @@ func (s *Store) ReadRange(ctx context.Context,k Series,r Range) (Snapshot,error)
 	if err=rows.Err();err!=nil { return Snapshot{},err }
 	if err=rows.Close();err!=nil { return Snapshot{},err }
 	return out,tx.Commit()
+}
+
+// LatestRange locates the newest proven interval. Callers must ReadRange
+// again (including its evidence) before using any rows.
+func (s *Store) LatestRange(ctx context.Context,k Series) (Range,bool,error) {
+	if !k.valid() { return Range{},false,ErrInvalid }
+	var r Range
+	err:=s.db.QueryRowContext(ctx,"SELECT start_time,end_time FROM candle_coverage WHERE "+where+" ORDER BY end_time DESC,start_time ASC LIMIT 1",k.args()...).Scan(&r.From,&r.To)
+	if errors.Is(err,sql.ErrNoRows) { return Range{},false,nil }
+	return r,err==nil,err
 }

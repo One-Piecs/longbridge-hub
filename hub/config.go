@@ -16,6 +16,8 @@ import (
 
 // HubConfig holds runtime configuration loaded from environment variables.
 type HubConfig struct {
+	PersistenceEnabled bool
+	PersistencePath string
 	Hosts              []string
 	Port               int
 	APIToken           string
@@ -287,7 +289,17 @@ func LoadConfig(lookupEnv func(string) string) (HubConfig, error) {
 		return HubConfig{}, err
 	}
 
+	persistEnabled := false
+	switch strings.ToLower(strings.TrimSpace(lookupEnv("LB_HUB_PERSISTENCE_ENABLED"))) {
+	case "", "0", "false":
+	case "1", "true": persistEnabled = true
+	default: return HubConfig{}, fmt.Errorf("invalid LB_HUB_PERSISTENCE_ENABLED")
+	}
+	persistPath := strings.TrimSpace(lookupEnv("LB_HUB_PERSISTENCE_PATH"))
+	if persistPath == "" { persistPath = filepath.Join(filepath.Dir(oauthConfigPath), "data", "market.db") }
 	return HubConfig{
+		PersistenceEnabled: persistEnabled,
+		PersistencePath: persistPath,
 		Hosts:                 parseHosts(lookupEnv("LB_HUB_HOSTS")),
 		Port:                  port,
 		APIToken:              strings.TrimSpace(lookupEnv("LB_HUB_API_TOKEN")),

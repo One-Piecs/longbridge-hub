@@ -1,0 +1,284 @@
+package hub
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/One-Piecs/longbridge-hub/v2/hub/persistence"
+)
+
+// M2 pilot deliberately restricts proof to dense raw US 1m vendor rows.
+// No inferred no-trade buckets, session projection, aggregation or fresh reads.
+const persistentTail = 20
+const persistentProofAge = 24*time.Hour
+const persistentIOTimeout = 100*time.Millisecond
+
+type PersistentCacheHealth struct {
+	Ready bool `json:"ready"`
+	Hits int64 `json:"hits"`
+	Misses int64 `json:"misses"`
+	Errors int64 `json:"errors"`
+	TailMerges int64 `json:"tailMerges"`
+}
+
+type persistentCache struct {
+	store *persistence.Store
+	hits, misses, failures, merges atomic.Int64
+}
+
+func newPersistentCache(cfg HubConfig) *persistentCache {
+	if !cfg.PersistenceEnabled { return nil }
+	p:=&persistentCache{}
+	ctx,cancel:=context.WithTimeout(context.Background(),2*time.Second)
+	defer cancel()
+	s,err:=persistence.Open(ctx,cfg.PersistencePath)
+	if err!=nil { p.failures.Add(1);return p }
+	p.store=s
+	return p
+}
+
+func(p *persistentCache) health() *PersistentCacheHealth {
+	if p==nil { return nil }
+	return &PersistentCacheHealth{p.store!=nil,p.hits.Load(),p.misses.Load(),p.failures.Load(),p.merges.Load()}
+}
+
+func(p *persistentCache) close() {
+	if p!=nil && p.store!=nil { _=p.store.Close() }
+}
+
+type cacheObservation struct {
+	key persistence.Series
+	token int64
+	start time.Time
+	epoch int64
+	wanted persistence.Range // nonzero for exact historical queries
+}
+
+func(g *MarketGateway) persistentKey(ctx context.Context,symbol string,period PeriodKey,adjust AdjustMode,session SessionMode) (persistence.Series,int64,bool) {
+	p:=g.persistent
+	if p==nil || p.store==nil || period!=Period1m || adjust!=AdjustNone || MustDetectMarket(symbol)!=MarketUS { return persistence.Series{},0,false }
+	// Meta is the existing account/entitlement snapshot, not a new history
+	// request. Disconnected or unidentified accounts cannot read disk data.
+	meta,err:=g.upstream.Meta(ctx)
+	if err!=nil || !meta.Ready || meta.Status!="connected" || meta.MemberID==nil || *meta.MemberID<=0 || meta.QuoteLevel=="" { return persistence.Series{},0,false }
+	// Expired packages must not silently reuse a prior permission scope.
+	for _,pkg:=range meta.Packages {
+		if pkg.EndAt=="" { continue }
+		end,e:=time.Parse(time.RFC3339Nano,pkg.EndAt)
+		if e!=nil || !end.After(g.now()) { return persistence.Series{},0,false }
+	}
+	raw,err:=json.Marshal([]any{"longbridge-ws/raw-us-1m/v1",g.config.Region,*meta.MemberID,meta.QuoteLevel,meta.Packages})
+	if err!=nil { return persistence.Series{},0,false }
+	key:=persistence.Series{Namespace:fmt.Sprintf("%x",sha256.Sum256(raw)),Symbol:symbol,Period:string(period),Adjust:string(adjust),Session:string(session)}
+	return key,meta.Epoch,true
+}
+
+func(g *MarketGateway) observe(ctx context.Context,k persistence.Series,epoch int64) *cacheObservation {
+	io,cancel:=context.WithTimeout(ctx,persistentIOTimeout)
+	defer cancel()
+	n,err:=g.persistent.store.BeginObservation(io,k)
+	if err!=nil { g.persistent.failures.Add(1);return nil }
+	return &cacheObservation{key:k,token:n,start:g.now(),epoch:epoch}
+}
+
+func(g *MarketGateway) sameCacheScope(ctx context.Context,o *cacheObservation) bool {
+	k,epoch,ok:=g.persistentKey(ctx,o.key.Symbol,PeriodKey(o.key.Period),AdjustMode(o.key.Adjust),SessionMode(o.key.Session))
+	return ok && k==o.key && epoch==o.epoch
+}
+
+func proofTime(e string,now time.Time) (time.Time,bool) {
+	n,err:=strconv.ParseInt(strings.TrimPrefix(e,"dense-v1:"),10,64)
+	t:=time.Unix(n,0)
+	return t,err==nil && strings.HasPrefix(e,"dense-v1:") && !t.After(now) && now.Sub(t)<=persistentProofAge
+}
+
+func eligibleDiskRow(b NormalizedCandlestick,session SessionMode) bool {
+	return !b.Ambiguous && b.Revision==0 && b.Quality=="" && b.ObservedAt=="" &&
+		b.Timestamp==unixToISOUTC(b.Time) && b.Time%60==0 && validAuditCandle(b) &&
+		candleSessionMatches(session,b.Session)
+}
+
+func denseDiskRows(rows []NormalizedCandlestick,session SessionMode) bool {
+	if len(rows)==0 { return false }
+	for i,b:=range rows {
+		if !eligibleDiskRow(b,session) || (i>0 && (b.Time!=rows[i-1].Time+60 || b.Session!=rows[i-1].Session)) { return false }
+	}
+	return true
+}
+
+func toDisk(rows []NormalizedCandlestick) []persistence.Bar {
+	out:=make([]persistence.Bar,0,len(rows))
+	for _,b:=range rows { out=append(out,persistence.Bar{Time:b.Time,Session:string(b.Session),Open:b.Open,High:b.High,Low:b.Low,Close:b.Close,Volume:b.Volume,Turnover:b.Turnover}) }
+	return out
+}
+
+func fromDisk(rows []persistence.Bar) []NormalizedCandlestick {
+	out:=make([]NormalizedCandlestick,0,len(rows))
+	for _,b:=range rows { out=append(out,NormalizedCandlestick{Time:b.Time,Timestamp:unixToISOUTC(b.Time),Session:TradeSessionName(b.Session),Open:b.Open,High:b.High,Low:b.Low,Close:b.Close,Volume:b.Volume,Turnover:b.Turnover}) }
+	return out
+}
+
+func(g *MarketGateway) readDisk(ctx context.Context,k persistence.Series,r persistence.Range) ([]NormalizedCandlestick,time.Time,bool) {
+	io,cancel:=context.WithTimeout(ctx,persistentIOTimeout)
+	defer cancel()
+	v,err:=g.persistent.store.ReadRange(io,k,r)
+	if err!=nil { g.persistent.failures.Add(1);return nil,time.Time{},false }
+	age,valid:=proofTime(v.Evidence,g.now())
+	rows:=fromDisk(v.Bars)
+	if !v.Covered || !valid || !denseDiskRows(rows,SessionMode(k.Session)) || rows[0].Time!=r.From || rows[len(rows)-1].Time!=r.To { return nil,time.Time{},false }
+	return rows,age,true
+}
+
+// saveDense does not invent empty bars, and never renews the age of a
+// previously cached prefix merely because its recent overlap was checked.
+func(g *MarketGateway) saveDense(ctx context.Context,o *cacheObservation,rows []NormalizedCandlestick,verified time.Time) bool {
+	if o==nil || !g.sameCacheScope(ctx,o) || !denseDiskRows(rows,SessionMode(o.key.Session)) { return false }
+	if rows[len(rows)-1].Time>o.start.Unix()-75 { return false }
+	io,cancel:=context.WithTimeout(ctx,persistentIOTimeout)
+	defer cancel()
+	proof:=persistence.Proof{Range:persistence.Range{From:rows[0].Time,To:rows[len(rows)-1].Time},Evidence:fmt.Sprintf("dense-v1:%d",verified.Unix())}
+	if err:=g.persistent.store.Commit(io,o.key,o.token,toDisk(rows),&proof);err!=nil { g.persistent.failures.Add(1);return false }
+	return true
+}
+
+func(g *MarketGateway) wireLatest(ctx context.Context,symbol string,period PeriodKey,count int,adjust AdjustMode,session SessionMode,priority Priority) ([]NormalizedCandlestick,error) {
+	return ScheduleTyped(g.Limiter,ctx,priority,"candlesticks",func(inner context.Context)([]NormalizedCandlestick,error){
+		return g.upstream.Candlesticks(inner,symbol,period,count,adjust,session)
+	})
+}
+
+func(g *MarketGateway) persistentLatest(ctx context.Context,symbol string,period PeriodKey,count int,adjust AdjustMode,session SessionMode,priority Priority) ([]NormalizedCandlestick,error) {
+	full:=func()([]NormalizedCandlestick,error){return g.wireLatest(ctx,symbol,period,count,adjust,session,priority)}
+	k,epoch,ok:=g.persistentKey(ctx,symbol,period,adjust,session)
+	if !ok || count<=0 || count>1000 { return full() }
+	o:=g.observe(ctx,k,epoch)
+	if o==nil { return full() }
+	if count>persistentTail {
+		if merged,ok:=g.tryPersistentTail(ctx,o,count,priority);ok { return merged,nil }
+	}
+	g.persistent.misses.Add(1)
+	// A failed tail attempt may have consumed its observation. Always fence
+	// the fallback full fetch independently.
+	o=g.observe(ctx,k,epoch)
+	rows,err:=full()
+	if err==nil && o!=nil {
+		closed:=closedDiskSuffix(sortCandlesCopy(rows),o.start,session)
+		g.saveDense(ctx,o,closed,o.start)
+	}
+	return rows,err
+}
+
+func closedDiskSuffix(rows []NormalizedCandlestick,at time.Time,session SessionMode) []NormalizedCandlestick {
+	end:=len(rows)
+	for end>0 && rows[end-1].Time>at.Unix()-75 { end-- }
+	start:=end
+	for start>0 {
+		b:=rows[start-1]
+		if !eligibleDiskRow(b,session) || (start<end && (rows[start].Time!=b.Time+60 || rows[start].Session!=b.Session)) { break }
+		start--
+	}
+	return rows[start:end]
+}
+
+func(g *MarketGateway) tryPersistentTail(ctx context.Context,o *cacheObservation,count int,priority Priority) ([]NormalizedCandlestick,bool) {
+	io,cancel:=context.WithTimeout(ctx,persistentIOTimeout)
+	r,ok,err:=g.persistent.store.LatestRange(io,o.key)
+	cancel()
+	if err!=nil { g.persistent.failures.Add(1);return nil,false }
+	if !ok || r.To<o.start.Unix()-persistentTail*60 || r.To-r.From<int64(count-persistentTail)*60 { return nil,false }
+	r.From=max(r.From,r.To-int64(count-1)*60)
+	old,age,ok:=g.readDisk(ctx,o.key,r)
+	if !ok { return nil,false }
+	k:=o.key
+	tail,err:=g.wireLatest(ctx,k.Symbol,PeriodKey(k.Period),persistentTail,AdjustMode(k.Adjust),SessionMode(k.Session),priority)
+	if err!=nil || len(tail)!=persistentTail { return nil,false }
+	tail=sortCandlesCopy(tail)
+	merged,ok:=mergeDenseTail(old,tail,count,SessionMode(k.Session))
+	if !ok { return nil,false }
+	closed:=closedDiskSuffix(merged,o.start,SessionMode(k.Session))
+	if !g.saveDense(ctx,o,closed,age) { return nil,false }
+	g.persistent.hits.Add(1)
+	g.persistent.merges.Add(1)
+	return merged,true
+}
+
+func mergeDenseTail(old,tail []NormalizedCandlestick,count int,session SessionMode) ([]NormalizedCandlestick,bool) {
+	if !denseDiskRows(old,session) || !denseDiskRows(tail,session) || tail[len(tail)-1].Time<old[len(old)-1].Time { return nil,false }
+	i:=len(old)-1
+	for i>=0 && old[i].Time>=tail[0].Time { i-- }
+	if i<0 || i==len(old)-1 { return nil,false }
+	// Require exact overlapping closed observations, including turnover.
+	for j:=i+1;j<len(old);j++ {
+		n:=j-i-1
+		if n>=len(tail) || !sameDiskBar(old[j],tail[n]) { return nil,false }
+	}
+	merged:=append(append([]NormalizedCandlestick{},old[:i+1]...),tail...)
+	if len(merged)<count || !denseDiskRows(merged,session) { return nil,false }
+	return merged[len(merged)-count:],true
+}
+
+func sameDiskBar(a,b NormalizedCandlestick) bool {
+	if a.Time!=b.Time || a.Session!=b.Session || a.Open!=b.Open || a.High!=b.High || a.Low!=b.Low || a.Close!=b.Close || a.Volume!=b.Volume { return false }
+	if a.Turnover==nil || b.Turnover==nil { return a.Turnover==nil && b.Turnover==nil }
+	return *a.Turnover==*b.Turnover
+}
+
+// Only exact inclusive US market-local offset queries can be proven by
+// dense minute coverage. Date mode, sparse pages and unknown cursor semantics
+// retain the original vendor behavior.
+func(g *MarketGateway) historyDiskRange(opts HistoryKlineOptions) (persistence.Range,bool) {
+	if opts.Mode!="offset" || opts.Period!=Period1m || opts.Adjust!=AdjustNone || MustDetectMarket(opts.Symbol)!=MarketUS { return persistence.Range{},false }
+	c:=g.HistoryCursorContract(opts.Datetime)
+	if !c.Verified() || c.Timezone!=HistoryCursorTimezoneMarketLocal || c.Boundary!=HistoryCursorBoundaryInclusive || c.SecondsDropped { return persistence.Range{},false }
+	// The accepted HTTP format may contain a space or T and optional :00.
+	v:=strings.ReplaceAll(opts.Datetime,"T"," ")
+	if len(v)==19 && strings.HasSuffix(v,":00") { v=v[:16] }
+	t,err:=time.ParseInLocation("2006-01-02 15:04",v,tzNewYork)
+	if err!=nil || t.In(tzNewYork).Format("2006-01-02 15:04")!=v { return persistence.Range{},false }
+	// Reject ambiguous DST-fold local minutes.
+	if t.Add(time.Hour).In(tzNewYork).Format("2006-01-02 15:04")==v || t.Add(-time.Hour).In(tzNewYork).Format("2006-01-02 15:04")==v { return persistence.Range{},false }
+	n:=opts.Count
+	if n<=0 { n=200 }
+	if n>1000 { return persistence.Range{},false }
+	a,b:=t.Unix(),t.Unix()
+	if opts.Forward { b+=int64(n-1)*60 } else { a-=int64(n-1)*60 }
+	return persistence.Range{From:a,To:b},a>0 && b<=g.now().Unix()-75
+}
+
+func(g *MarketGateway) persistentHistoryRead(ctx context.Context,opts HistoryKlineOptions) ([]NormalizedCandlestick,bool) {
+	if g.persistent==nil || g.persistent.store==nil { return nil,false }
+	r,ok:=g.historyDiskRange(opts)
+	if !ok { return nil,false }
+	k,epoch,ok:=g.persistentKey(ctx,opts.Symbol,opts.Period,opts.Adjust,opts.Session)
+	if !ok { return nil,false }
+	rows,_,ok:=g.readDisk(ctx,k,r)
+	if ok && g.sameCacheScope(ctx,&cacheObservation{key:k,epoch:epoch}) {
+		g.persistent.hits.Add(1);return rows,true
+	}
+	g.persistent.misses.Add(1)
+	return nil,false
+}
+
+func(g *MarketGateway) persistentHistoryBegin(ctx context.Context,opts HistoryKlineOptions) *cacheObservation {
+	if g.persistent==nil || g.persistent.store==nil { return nil }
+	r,ok:=g.historyDiskRange(opts)
+	if !ok { return nil }
+	k,epoch,ok:=g.persistentKey(ctx,opts.Symbol,opts.Period,opts.Adjust,opts.Session)
+	if !ok { return nil }
+	o:=g.observe(ctx,k,epoch)
+	if o!=nil { o.wanted=r }
+	return o
+}
+
+func(g *MarketGateway) persistentHistoryCommit(ctx context.Context,o *cacheObservation,rows []NormalizedCandlestick) {
+	if o==nil { return }
+	rows=sortCandlesCopy(rows)
+	if len(rows)==0 || rows[0].Time!=o.wanted.From || rows[len(rows)-1].Time!=o.wanted.To { return }
+	g.saveDense(ctx,o,rows,o.start)
+}
