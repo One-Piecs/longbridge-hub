@@ -108,6 +108,7 @@ type cacheObservation struct {
 	start time.Time
 	epoch int64
 	dirtyVersion uint64
+	auditSiblingGeneration *int64 // nonnil only for a pre-fetch two-view audit cut
 	wanted persistence.Range // nonzero for exact historical queries
 }
 
@@ -180,14 +181,24 @@ func persistentEntitlementKeys(packages []UpstreamPackageInfo,now time.Time)([]s
 }
 
 func(g *MarketGateway) observe(ctx context.Context,k persistence.Series,epoch int64) *cacheObservation {
+	return g.observeWithAudit(ctx,k,epoch,false)
+}
+
+func(g *MarketGateway) observeWithAudit(ctx context.Context,k persistence.Series,epoch int64,audit bool) *cacheObservation {
 	version:=g.persistent.dirtyVersion.Load()
 	if g.persistent.unsafe.Load() || g.persistent.dirtyPending.Load()!=0 {return nil}
 	io,cancel:=context.WithTimeout(ctx,persistentIOTimeout)
 	defer cancel()
-	n,err:=g.persistent.store.BeginObservation(io,k)
+	var n,sibling int64
+	var err error
+	var siblingCut *int64
+	if audit {
+		n,sibling,err=g.persistent.store.BeginAuditObservation(io,k)
+		siblingCut=&sibling
+	}else{n,err=g.persistent.store.BeginObservation(io,k)}
 	if err!=nil { g.persistent.failures.Add(1);return nil }
 	if version!=g.persistent.dirtyVersion.Load() || g.persistent.dirtyPending.Load()!=0 {return nil}
-	return &cacheObservation{key:k,token:n,start:g.now(),epoch:epoch,dirtyVersion:version}
+	return &cacheObservation{key:k,token:n,start:g.now(),epoch:epoch,dirtyVersion:version,auditSiblingGeneration:siblingCut}
 }
 
 func(g *MarketGateway) sameCacheScope(ctx context.Context,o *cacheObservation) bool {
@@ -254,7 +265,11 @@ func(g *MarketGateway) saveDiskProof(ctx context.Context,o *cacheObservation,row
 	io,cancel:=context.WithTimeout(ctx,persistentIOTimeout)
 	defer cancel()
 	proof:=persistence.Proof{Range:persistence.Range{From:rows[0].Time,To:rows[len(rows)-1].Time},Evidence:fmt.Sprintf("dense-v1:%d",verified.Unix())}
-	if err:=g.persistent.store.Commit(io,o.key,o.token,toDisk(rows),&proof);err!=nil { g.persistent.failures.Add(1);g.invalidateHistory(ctx,&cacheObservation{key:o.key,token:o.token,wanted:proof.Range});return false }
+	var err error
+	if o.auditSiblingGeneration!=nil {
+		err=g.persistent.store.CommitAudit(io,o.key,o.token,*o.auditSiblingGeneration,toDisk(rows),&proof)
+	}else{err=g.persistent.store.Commit(io,o.key,o.token,toDisk(rows),&proof)}
+	if err!=nil { g.persistent.failures.Add(1);g.invalidateHistory(ctx,&cacheObservation{key:o.key,token:o.token,wanted:proof.Range,auditSiblingGeneration:o.auditSiblingGeneration});return false }
 	return g.sameCacheScope(ctx,o)
 }
 

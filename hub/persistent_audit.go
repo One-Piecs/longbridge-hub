@@ -69,7 +69,7 @@ func(g *MarketGateway) beginPersistentAudit(ctx context.Context,symbol string,pe
 	k,e,ok:=g.persistentKey(ctx,symbol,period,AdjustNone,session)
 	if !ok{p.auditSkippedScope.Add(1);return nil}
 	if e!=epoch{p.auditSkippedEpoch.Add(1);return nil}
-	o:=g.observe(ctx,k,e)
+	o:=g.observeWithAudit(ctx,k,e,true)
 	if o==nil{p.auditSkippedScope.Add(1)}
 	return o
 }

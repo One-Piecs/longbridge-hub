@@ -45,10 +45,17 @@ func(s *Store) CommitPage(ctx context.Context,k Series,token int64,request strin
 		if err!=nil || !equalPageValue(old,b){changed=true}
 		if err=upsert(ctx,tx,k,b);err!=nil{return err}
 	}
-	if changed{
+	// A page can omit an existing identity even when all returned rows
+	// are byte-identical. Do not preserve incompatible dense coverage.
+	r:=Range{bars[0].Time,bars[len(bars)-1].Time}
+	var retained int
+	if err=tx.QueryRowContext(ctx,"SELECT count(*) FROM candle_bars WHERE "+where+" AND bar_time BETWEEN ? AND ?",append(k.args(),r.From,r.To)...).Scan(&retained);err!=nil{return err}
+	if changed||retained!=len(bars){
 		if err=dropPages(ctx,tx,k);err!=nil{return err}
-		if err=invalidate(ctx,tx,k,Range{bars[0].Time,bars[len(bars)-1].Time});err!=nil{return err}
 	}
+	// The page path does not certify dense cadence, even if the stored
+	// values agree. Revoke overlapping dense proof, retain disjoint proof.
+	if err=invalidate(ctx,tx,k,r);err!=nil{return err}
 	// Bound manifests per series. Rows are shared, not duplicated.
 	if _,err=tx.ExecContext(ctx,"INSERT INTO candle_pages ("+key+",request_key,verified_at,identities) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET verified_at=excluded.verified_at,identities=excluded.identities",append(k.args(),request,verified,string(raw))...);err!=nil{return err}
 	if _,err=tx.ExecContext(ctx,"DELETE FROM candle_pages WHERE "+where+" AND request_key NOT IN (SELECT request_key FROM candle_pages WHERE "+where+" ORDER BY verified_at DESC,request_key LIMIT 32)",append(k.args(),k.args()...)...);err!=nil{return err}

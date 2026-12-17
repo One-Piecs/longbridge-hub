@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -139,4 +140,41 @@ func TestPersistentAuditInitialEpochStillRejectsSparsePage(t *testing.T){
 	if o==nil{t.Fatal("initial audit not admitted")}
 	g.finishPersistentAudit(ctx,o,[]NormalizedCandlestick{p.rows[0],p.rows[2]})
 	if g.persistent.auditWrites.Load()!=0||g.persistent.auditSkippedPage.Load()!=1{t.Fatal("sparse page accepted or not reported")}
+}
+
+
+func TestPersistentAuditRevisionForcesOtherViewHistoryMiss(t *testing.T){
+	cfg,p,now:=persistentFixture(t)
+	p.respectCursor=true
+	g:=NewMarketGateway(MarketGatewayOptions{Upstream:p,Config:cfg,Now:func()time.Time{return now}})
+	defer g.Close()
+	ctx:=context.Background()
+	all:=historyFixtureOpts(p,0,9,false)
+	rth:=all;rth.Session=SessionIntraday
+	for _,opts:=range []HistoryKlineOptions{all,rth}{
+		if _,_,err:=g.GetHistoryCandlesticks(ctx,opts);err!=nil{t.Fatal(err)}
+	}
+	if p.history!=2{t.Fatal("seed")}
+	o:=g.beginPersistentAudit(ctx,"SOXL.US",Period1m,SessionAll,0)
+	if o==nil{t.Fatal("audit cut")}
+	p.rows[4].Close=12
+	g.finishPersistentAudit(ctx,o,p.rows[:10])
+	if g.persistent.auditWrites.Load()!=1{t.Fatal("audit write")}
+	got,_,err:=g.GetHistoryCandlesticks(ctx,rth)
+	if err!=nil||len(got)!=10||got[4].Close!=12||p.history!=3{t.Fatalf("sibling stale history: calls=%d err=%v",p.history,err)}
+	if _,_,err=g.GetHistoryCandlesticks(ctx,rth);err!=nil||p.history!=3{t.Fatal("new proof not reusable",err)}
+}
+func TestPersistentHistoryRejectsOffPhaseNativeProof(t *testing.T){
+	cfg,p,now:=persistentFixture(t)
+	g:=NewMarketGateway(MarketGatewayOptions{Upstream:p,Config:cfg,Now:func()time.Time{return now}})
+	defer g.Close()
+	ctx:=context.Background()
+	k,_,ok:=g.persistentKey(ctx,"SOXL.US",Period5m,AdjustNone,SessionAll)
+	if !ok{t.Fatal("scope")}
+	rows:=[]NormalizedCandlestick{p.rows[5],p.rows[10]}
+	r:=persistence.Range{From:rows[0].Time,To:rows[1].Time}
+	n,err:=g.persistent.store.BeginObservation(ctx,k);if err!=nil{t.Fatal(err)}
+	if err=g.persistent.store.Commit(ctx,k,n,toDisk(rows),&persistence.Proof{Range:persistence.Range{From:r.From-60,To:r.To+240},Evidence:"dense-v1:"+fmt.Sprint(now.Unix())});err!=nil{t.Fatal(err)}
+	plan,ok:=g.planHistory(ctx,k,r)
+	if !ok||plan.missing!=2{t.Fatalf("off-phase proof accepted: %+v",plan)}
 }

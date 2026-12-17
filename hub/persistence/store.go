@@ -190,6 +190,17 @@ func advance(ctx context.Context,q queryRower,k Series) (int64,error) {
 // Commit accepts only closed, validated vendor rows. It never infers absence
 // or completeness. A verified range is an atomic caller-proven assertion.
 func (s *Store) Commit(ctx context.Context,k Series,token int64,bars []Bar,proof *Proof) error {
+	return s.commit(ctx,k,token,bars,proof,nil)
+}
+
+// CommitAudit validates the sibling observation cut and revokes contradictory
+// sibling proofs atomically with the source proof. It never copies rows.
+func (s *Store) CommitAudit(ctx context.Context,k Series,token,siblingGeneration int64,bars []Bar,proof *Proof) error {
+	if k.Adjust!="none"||siblingGeneration<0||proof==nil||len(bars)==0{return ErrInvalid}
+	return s.commit(ctx,k,token,bars,proof,&siblingGeneration)
+}
+
+func (s *Store) commit(ctx context.Context,k Series,token int64,bars []Bar,proof *Proof,siblingGeneration *int64) error {
 	if !k.valid() || token<=0 || (proof!=nil && (!proof.Range.valid() || strings.TrimSpace(proof.Evidence)=="")) { return ErrInvalid }
 	type identity struct { t int64; session string }
 	seen:=make(map[identity]bool,len(bars))
@@ -206,6 +217,9 @@ func (s *Store) Commit(ctx context.Context,k Series,token int64,bars []Bar,proof
 	if errors.Is(err,sql.ErrNoRows) { return ErrStale }
 	if err!=nil { return err }
 	if current!=token { return ErrStale }
+	if siblingGeneration!=nil {
+		if err=checkAuditSibling(ctx,tx,k,*siblingGeneration);err!=nil{return err}
+	}
 	// Consume the token in the same transaction; it cannot be replayed.
 	if _,err=advance(ctx,tx,k); err!=nil { return err }
 	if err=dropPages(ctx,tx,k);err!=nil{return err}
@@ -222,6 +236,9 @@ func (s *Store) Commit(ctx context.Context,k Series,token int64,bars []Bar,proof
 		if count!=len(bars) { return ErrCoverage }
 		if err=replaceProofRange(ctx,tx,k,r);err!=nil { return err }
 		if _,err=tx.ExecContext(ctx,"INSERT INTO candle_coverage ("+key+",start_time,end_time,evidence) VALUES (?,?,?,?,?,?,?,?)",append(k.args(),r.From,r.To,proof.Evidence)...);err!=nil { return err }
+	}
+	if siblingGeneration!=nil && *siblingGeneration>0 {
+		if err=reconcileAuditSibling(ctx,tx,k,proof.Range,bars);err!=nil{return err}
 	}
 	return tx.Commit()
 }
@@ -351,6 +368,15 @@ func (s *Store) ReadFragments(ctx context.Context,k Series,r Range) (Fragments,e
 // InvalidateObservation removes proof only if this observation still owns the
 // series fence. A delayed failed response cannot invalidate a newer commit.
 func (s *Store) InvalidateObservation(ctx context.Context,k Series,token int64,r Range) error {
+	return s.invalidateObservation(ctx,k,token,r,nil)
+}
+
+func (s *Store) InvalidateAuditObservation(ctx context.Context,k Series,token,siblingGeneration int64,r Range) error {
+	if k.Adjust!="none"||siblingGeneration<0{return ErrInvalid}
+	return s.invalidateObservation(ctx,k,token,r,&siblingGeneration)
+}
+
+func (s *Store) invalidateObservation(ctx context.Context,k Series,token int64,r Range,siblingGeneration *int64) error {
 	if !k.valid() || !r.valid() || token<=0 { return ErrInvalid }
 	tx,err:=s.db.BeginTx(ctx,nil)
 	if err!=nil { return err }
@@ -363,6 +389,13 @@ func (s *Store) InvalidateObservation(ctx context.Context,k Series,token int64,r
 	if _,err=advance(ctx,tx,k);err!=nil { return err }
 	if err=dropPages(ctx,tx,k);err!=nil{return err}
 	if err=invalidate(ctx,tx,k,r);err!=nil { return err }
+	// A sparse/invalid audit page proves no completeness. Revoke matching
+	// sibling coverage only if that view has not acquired a newer cut.
+	if siblingGeneration!=nil&&*siblingGeneration>0 {
+		err=checkAuditSibling(ctx,tx,k,*siblingGeneration)
+		if err==nil {err=revokeAuditSibling(ctx,tx,auditSibling(k),r)}
+		if err!=nil&&!errors.Is(err,ErrStale){return err}
+	}
 	return tx.Commit()
 }
 

@@ -40,7 +40,7 @@ func(g *MarketGateway) planHistory(ctx context.Context,k persistence.Series,r pe
 	now:=g.now()
 	for _,proof:=range v.Proofs {
 		age,ok:=proofTime(proof.Evidence,now)
-		if !ok {continue}
+		if !ok || (proof.Range.From-r.From)%step!=0 || (proof.Range.To-proof.Range.From)%step!=0 {continue}
 		lo,hi:=max(r.From,proof.Range.From),min(r.To,proof.Range.To)
 		if lo>hi {continue}
 		first:=int((lo-r.From+step-1)/step)
@@ -68,7 +68,11 @@ func(g *MarketGateway) invalidateHistory(ctx context.Context,o *cacheObservation
 	if o==nil { return }
 	io,cancel:=context.WithTimeout(ctx,persistentIOTimeout)
 	defer cancel()
-	if err:=g.persistent.store.InvalidateObservation(io,o.key,o.token,o.wanted);err!=nil && !errors.Is(err,persistence.ErrStale) { g.persistent.failures.Add(1);g.persistent.unsafe.Store(true) }
+	var err error
+	if o.auditSiblingGeneration!=nil{
+		err=g.persistent.store.InvalidateAuditObservation(io,o.key,o.token,*o.auditSiblingGeneration,o.wanted)
+	}else{err=g.persistent.store.InvalidateObservation(io,o.key,o.token,o.wanted)}
+	if err!=nil && !errors.Is(err,persistence.ErrStale) { g.persistent.failures.Add(1);g.persistent.unsafe.Store(true) }
 }
 
 // fillPersistentHistory is inside the existing history singleflight, after the
