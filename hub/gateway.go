@@ -213,6 +213,7 @@ func NewMarketGateway(opts MarketGatewayOptions) *MarketGateway {
 	var auditCache *MarketGateway
 	if persistent != nil && persistent.store != nil {
 		auditCache = &MarketGateway{persistent:persistent,upstream:opts.Upstream,config:cfg,now:nowFn}
+		freshCandles.persistence = auditCache
 	}
 	subs := NewSubscriptionHub(SubscriptionHubOptions{
 		Upstream:         opts.Upstream,
@@ -527,13 +528,16 @@ func (g *MarketGateway) GetFreshCandlesticks(ctx context.Context, symbol string,
 }
 
 func (g *MarketGateway) getCandlesticks(ctx context.Context, symbol string, period PeriodKey, count int, adjust AdjustMode, session SessionMode, priority Priority, fresh bool) (KlineResult, error) {
-	cacheKey := fmt.Sprintf("%s:%s:%d:%s:%s", symbol, period, count, adjust, session)
+	baseKey := fmt.Sprintf("%s:%s:%d:%s:%s", symbol, period, count, adjust, session)
+	cacheKey,slot,version,ttlOK:=g.candleTTLKey(baseKey,symbol,period,adjust)
 	if !fresh {
 		if liveBars, ok := g.Subscriptions.GetLiveCandlesticks(symbol, period, count, adjust, session); ok {
 			return KlineResult{Candles: liveBars, Source: "stream"}, nil
 		}
-		if cached, ok := g.klineCache.Get(cacheKey); ok {
-			return KlineResult{Candles: cached, Source: "cache"}, nil
+		if ttlOK {
+			if cached,ok:=g.klineCache.Get(cacheKey);ok && (slot==nil||slot.load()==version){
+				return KlineResult{Candles:cached,Source:"cache"},nil
+			}
 		}
 	}
 
@@ -554,7 +558,15 @@ func (g *MarketGateway) getCandlesticks(ctx context.Context, symbol string, peri
 	}
 
 	sorted := sortCandlesCopy(bars)
-	g.klineCache.Set(cacheKey, sorted, klineTTL(period))
+	if fresh&&slot!=nil{
+		// Do not publish a shared snapshot under a new version if another
+		// integrity event occurred after this caller started.
+		if slot.load()==version{slot.bump()}
+		// The response remains fresh; the next ordinary read independently
+		// validates its cache. Never republish an old in-flight response.
+	}else if ttlOK && (slot==nil||slot.load()==version){
+		g.klineCache.Set(cacheKey,sorted,klineTTL(period))
+	}
 	return KlineResult{
 		Candles:   sorted,
 		Source:    "upstream",
@@ -600,12 +612,14 @@ func (g *MarketGateway) GetHistoryCandlesticks(ctx context.Context, opts History
 		// A rejected partial fetch may have invalidated coverage. Reserve a new fence before the full fallback.
 		if obs != nil { obs = g.persistentHistoryBegin(c, opts) }
 		pageObs:=g.persistentPageBegin(c,opts,obs)
+		rejectedCut:=g.captureRejectedPage(c,opts.Symbol,opts.Period,opts.Adjust,opts.Session)
 		rows, err := ScheduleTyped(g.Limiter, c, priority, "history_candlesticks", func(inner context.Context) ([]NormalizedCandlestick, error) {
 			if opts.Mode == "date" {
 				return g.upstream.HistoryCandlesticksByDate(inner, opts.Symbol, opts.Period, opts.Adjust, opts.Start, opts.End, opts.Session)
 			}
 			return g.upstream.HistoryCandlesticksByOffset(inner, opts.Symbol, opts.Period, opts.Adjust, opts.Forward, opts.Datetime, count, opts.Session)
 		})
+		g.rejectVendorPage(c,opts.Symbol,opts.Period,opts.Adjust,opts.Session,rejectedCut,err)
 		if err == nil {
 			if obs!=nil && exactHistoryRows(sortCandlesCopy(rows),obs.wanted,SessionMode(obs.key.Session)){g.persistentHistoryCommit(c,obs,rows)}else if pageObs!=nil{g.persistentPageCommit(c,pageObs,opts,rows)}else{g.persistentHistoryCommit(c,obs,rows)}
 		}

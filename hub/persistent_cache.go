@@ -37,6 +37,7 @@ type PersistentCacheHealth struct {
 	AuditSkippedPage int64 `json:"auditSkippedPage"`
 	AuditSkippedCut int64 `json:"auditSkippedCut"`
 	AuditSkippedCommit int64 `json:"auditSkippedCommit"`
+	RejectedViews int64 `json:"rejectedViews"`
 	DirtyPending int64 `json:"dirtyPending"`
 	DirtyOverflow int64 `json:"dirtyOverflow"`
 	Unsafe bool `json:"unsafe"`
@@ -54,6 +55,10 @@ type persistentCache struct {
 	auditWrites,auditRows,dirtyPending,dirtyOverflow atomic.Int64
 	auditSkippedEpoch,auditSkippedScope,auditSkippedPage,auditSkippedCut,auditSkippedCommit atomic.Int64
 	unsafe atomic.Bool
+	// Bounded TTL generation slots, indexed by symbol/period. Collisions
+	// can only force harmless cache misses, never cross-series reuse.
+	ttlVersions [256]atomic.Uint64
+	rejectedViews atomic.Int64
 	dirtyVersion atomic.Uint64
 	closeOnce sync.Once
 	retention time.Duration
@@ -86,7 +91,7 @@ func newPersistentCache(cfg HubConfig) *persistentCache {
 
 func(p *persistentCache) health() *PersistentCacheHealth {
 	if p==nil { return nil }
-	return &PersistentCacheHealth{Ready:p.store!=nil && !p.unsafe.Load(),Hits:p.hits.Load(),Misses:p.misses.Load(),Errors:p.failures.Load(),TailMerges:p.merges.Load(),GapFills:p.gapFills.Load(),PageHits:p.pageHits.Load(),PageWrites:p.pageWrites.Load(),AuditWrites:p.auditWrites.Load(),AuditRows:p.auditRows.Load(),AuditSkippedEpoch:p.auditSkippedEpoch.Load(),AuditSkippedScope:p.auditSkippedScope.Load(),AuditSkippedPage:p.auditSkippedPage.Load(),AuditSkippedCut:p.auditSkippedCut.Load(),AuditSkippedCommit:p.auditSkippedCommit.Load(),DirtyPending:p.dirtyPending.Load(),DirtyOverflow:p.dirtyOverflow.Load(),Unsafe:p.unsafe.Load(),AllocatedBytes:p.allocatedBytes.Load(),UsedBytes:p.usedBytes.Load(),WALBytes:p.walBytes.Load(),EvictedRows:p.evictedRows.Load(),MaintenanceErrors:p.maintenanceErrors.Load()}
+	return &PersistentCacheHealth{Ready:p.store!=nil && !p.unsafe.Load(),Hits:p.hits.Load(),Misses:p.misses.Load(),Errors:p.failures.Load(),TailMerges:p.merges.Load(),GapFills:p.gapFills.Load(),PageHits:p.pageHits.Load(),PageWrites:p.pageWrites.Load(),AuditWrites:p.auditWrites.Load(),AuditRows:p.auditRows.Load(),AuditSkippedEpoch:p.auditSkippedEpoch.Load(),AuditSkippedScope:p.auditSkippedScope.Load(),AuditSkippedPage:p.auditSkippedPage.Load(),AuditSkippedCut:p.auditSkippedCut.Load(),AuditSkippedCommit:p.auditSkippedCommit.Load(),RejectedViews:p.rejectedViews.Load(),DirtyPending:p.dirtyPending.Load(),DirtyOverflow:p.dirtyOverflow.Load(),Unsafe:p.unsafe.Load(),AllocatedBytes:p.allocatedBytes.Load(),UsedBytes:p.usedBytes.Load(),WALBytes:p.walBytes.Load(),EvictedRows:p.evictedRows.Load(),MaintenanceErrors:p.maintenanceErrors.Load()}
 }
 
 func(p *persistentCache) close() {
@@ -274,9 +279,12 @@ func(g *MarketGateway) saveDiskProof(ctx context.Context,o *cacheObservation,row
 }
 
 func(g *MarketGateway) wireLatest(ctx context.Context,symbol string,period PeriodKey,count int,adjust AdjustMode,session SessionMode,priority Priority) ([]NormalizedCandlestick,error) {
-	return ScheduleTyped(g.Limiter,ctx,priority,"candlesticks",func(inner context.Context)([]NormalizedCandlestick,error){
+	cut:=g.captureRejectedPage(ctx,symbol,period,adjust,session)
+	rows,err:=ScheduleTyped(g.Limiter,ctx,priority,"candlesticks",func(inner context.Context)([]NormalizedCandlestick,error){
 		return g.upstream.Candlesticks(inner,symbol,period,count,adjust,session)
 	})
+	g.rejectVendorPage(ctx,symbol,period,adjust,session,cut,err)
+	return rows,err
 }
 
 func(g *MarketGateway) persistentLatest(ctx context.Context,symbol string,period PeriodKey,count int,adjust AdjustMode,session SessionMode,priority Priority) ([]NormalizedCandlestick,error) {
@@ -288,7 +296,7 @@ func(g *MarketGateway) persistentLatest(ctx context.Context,symbol string,period
 	o:=g.observe(ctx,k,epoch)
 	if o==nil { return full() }
 	if count>persistentTail {
-		if merged,ok:=g.tryPersistentTail(ctx,o,count,priority);ok { return merged,nil }
+		if merged,ok,err:=g.tryPersistentTail(ctx,o,count,priority);ok||err!=nil { return merged,err }
 	}
 	g.persistent.misses.Add(1)
 	// A failed tail attempt may have consumed its observation. Always fence
@@ -327,20 +335,21 @@ func nativeClosedSuffix(rows []NormalizedCandlestick,at time.Time,session Sessio
 	return rows[start:end]
 }
 
-func(g *MarketGateway) tryPersistentTail(ctx context.Context,o *cacheObservation,count int,priority Priority) ([]NormalizedCandlestick,bool) {
+func(g *MarketGateway) tryPersistentTail(ctx context.Context,o *cacheObservation,count int,priority Priority) ([]NormalizedCandlestick,bool,error) {
 	step:=persistentStep(PeriodKey(o.key.Period))
-	if step<=0{return nil,false}
+	if step<=0{return nil,false,nil}
 	io,cancel:=context.WithTimeout(ctx,persistentIOTimeout)
 	r,ok,err:=g.persistent.store.LatestEnvelope(io,o.key)
 	cancel()
-	if err!=nil { g.persistent.failures.Add(1);return nil,false }
-	if !ok || r.To<o.start.Unix()-persistentTail*step || r.To-r.From<int64(count-persistentTail)*step { return nil,false }
+	if err!=nil { g.persistent.failures.Add(1);return nil,false,nil }
+	if !ok || r.To<o.start.Unix()-persistentTail*step || r.To-r.From<int64(count-persistentTail)*step { return nil,false,nil }
 	r.From=max(r.From,r.To-int64(count-1)*step)
 	old,age,ok:=g.readDisk(ctx,o.key,r)
-	if !ok { return nil,false }
+	if !ok { return nil,false,nil }
 	k:=o.key
 	tail,err:=g.wireLatest(ctx,k.Symbol,PeriodKey(k.Period),persistentTail,AdjustMode(k.Adjust),SessionMode(k.Session),priority)
-	if err!=nil || len(tail)!=persistentTail { return nil,false }
+	if err!=nil {return nil,false,err}
+	if len(tail)!=persistentTail {return nil,false,nil}
 	tail=sortCandlesCopy(tail)
 	merged,ok:=mergeNativeTail(old,tail,count,SessionMode(k.Session),step)
 	if !ok {
@@ -348,13 +357,13 @@ func(g *MarketGateway) tryPersistentTail(ctx context.Context,o *cacheObservation
 		// before the original full fetch is attempted.
 		o.wanted=r
 		g.invalidateHistory(ctx,o)
-		return nil,false
+		return nil,false,nil
 	}
 	closed:=nativeClosedSuffix(merged,o.start,SessionMode(k.Session),step)
-	if !g.saveDense(ctx,o,closed,age) { return nil,false }
+	if !g.saveDense(ctx,o,closed,age) { return nil,false,nil }
 	g.persistent.hits.Add(1)
 	g.persistent.merges.Add(1)
-	return merged,true
+	return merged,true,nil
 }
 
 func mergeDenseTail(old,tail []NormalizedCandlestick,count int,session SessionMode) ([]NormalizedCandlestick,bool) {
@@ -439,5 +448,6 @@ func(g *MarketGateway) persistentHistoryCommit(ctx context.Context,o *cacheObser
 		g.invalidateHistory(ctx,o)
 		return
 	}
+	g.persistent.ttlSlot(o.key.Symbol,PeriodKey(o.key.Period)).bump()
 	g.saveDiskProof(ctx,o,rows,o.start)
 }

@@ -14,6 +14,7 @@ type diskDirty struct { symbol string; period PeriodKey; at int64 }
 func(p *persistentCache) enqueueDirty(symbol string,period PeriodKey,at int64) {
 	if p==nil || p.store==nil || !persistentNativePeriod(period) {return}
 	p.dirtyPending.Add(1)
+	p.ttlSlot(symbol,period).bump()
 	p.dirtyVersion.Add(1)
 	select {
 	case p.dirtyQ<-diskDirty{symbol,period,at}:
@@ -95,6 +96,7 @@ func(g *MarketGateway) finishPersistentAudit(ctx context.Context,o *cacheObserva
 		g.invalidateHistory(ctx,o)
 		return
 	}
+	g.persistent.ttlSlot(o.key.Symbol,PeriodKey(o.key.Period)).bump()
 	if g.saveDiskProof(ctx,o,closed,o.start) {
 		g.persistent.auditWrites.Add(1)
 		g.persistent.auditRows.Add(int64(len(closed)))

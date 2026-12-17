@@ -20,6 +20,7 @@ type freshCandleCoordinator struct{
 	upstream UpstreamQuoteClient
 	limiter *PriorityRateLimiter
 	sf *Singleflight[freshCandleResult]
+	persistence *MarketGateway // optional, shared wire leader only
 }
 
 func newFreshCandleCoordinator(upstream UpstreamQuoteClient,limiter *PriorityRateLimiter)*freshCandleCoordinator{
@@ -33,11 +34,15 @@ func(c *freshCandleCoordinator)fetch(ctx context.Context,symbol string,period Pe
 	}
 	key:=fmt.Sprintf("%s:%s:%d:%s:%s",symbol,period,wireCount,adjust,session)
 	result,shared,err:=c.sf.DoPriority(ctx,key,priority,func(sharedCtx context.Context)(freshCandleResult,error){
-		return ScheduleTyped(c.limiter,sharedCtx,priority,"candlesticks",func(inner context.Context)(freshCandleResult,error){
+		var cut *rejectedPageObservation
+		if c.persistence!=nil{cut=c.persistence.captureRejectedPage(sharedCtx,symbol,period,adjust,session)}
+		result,err:=ScheduleTyped(c.limiter,sharedCtx,priority,"candlesticks",func(inner context.Context)(freshCandleResult,error){
 			started:=time.Now()
 			rows,err:=c.upstream.Candlesticks(inner,symbol,period,wireCount,adjust,session)
 			return freshCandleResult{rows:sortCandlesCopy(rows),started:started},err
 		})
+		if c.persistence!=nil{c.persistence.rejectVendorPage(sharedCtx,symbol,period,adjust,session,cut,err)}
+		return result,err
 	})
 	if err!=nil{return freshCandleResult{},shared,err}
 	if count>0&&len(result.rows)>count{result.rows=result.rows[len(result.rows)-count:]}

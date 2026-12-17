@@ -66,6 +66,7 @@ func(g *MarketGateway) planHistory(ctx context.Context,k persistence.Series,r pe
 
 func(g *MarketGateway) invalidateHistory(ctx context.Context,o *cacheObservation) {
 	if o==nil { return }
+	g.persistent.ttlSlot(o.key.Symbol,PeriodKey(o.key.Period)).bump()
 	io,cancel:=context.WithTimeout(ctx,persistentIOTimeout)
 	defer cancel()
 	var err error
@@ -99,9 +100,11 @@ func(g *MarketGateway) fillPersistentHistory(ctx context.Context,o *cacheObserva
 	if opts.Forward { anchor=r.From }
 	sub.Datetime=time.Unix(anchor,0).In(tzNewYork).Format("2006-01-02 15:04")
 	if check,valid:=g.historyDiskRange(sub);!valid || check!=r { return nil,false,nil }
+	rejectedCut:=g.captureRejectedPage(ctx,sub.Symbol,sub.Period,sub.Adjust,sub.Session)
 	rows,err:=ScheduleTyped(g.Limiter,ctx,priority,"history_candlesticks",func(inner context.Context)([]NormalizedCandlestick,error){
 		return g.upstream.HistoryCandlesticksByOffset(inner,sub.Symbol,sub.Period,sub.Adjust,sub.Forward,sub.Datetime,sub.Count,sub.Session)
 	})
+	g.rejectVendorPage(ctx,sub.Symbol,sub.Period,sub.Adjust,sub.Session,rejectedCut,err)
 	if err!=nil { return nil,false,err }
 	rows=sortCandlesCopy(rows)
 	if !exactHistoryRows(rows,r,SessionMode(o.key.Session)) { g.invalidateHistory(ctx,o);return nil,false,nil }

@@ -67,3 +67,36 @@ func reconcileAuditSibling(ctx context.Context,tx *sql.Tx,source Series,r Range,
  _,err=advance(ctx,tx,k)
  return err
 }
+
+
+// RejectionCut snapshots existing generations without creating a series or
+// fencing a valid audit. Zero means that view did not exist at the cut.
+type RejectionCut struct{ Source, Sibling int64 }
+
+func(s *Store) CaptureRejectionCut(ctx context.Context,k Series)(RejectionCut,error){
+ if !k.valid()||k.Adjust!="none"{return RejectionCut{},ErrInvalid}
+ tx,err:=s.db.BeginTx(ctx,nil);if err!=nil{return RejectionCut{},err};defer tx.Rollback()
+ source,err:=auditGeneration(ctx,tx,k);if err!=nil{return RejectionCut{},err}
+ sibling,err:=auditGeneration(ctx,tx,auditSibling(k));if err!=nil{return RejectionCut{},err}
+ return RejectionCut{source,sibling},tx.Commit()
+}
+
+// RevokeRejectedPage is deliberately series-wide: a malformed vendor page
+// may have no trustworthy bounds. Each view is fenced independently. A newer
+// observation must not lose its proofs because of an older failed request.
+func(s *Store) RevokeRejectedPage(ctx context.Context,k Series,cut RejectionCut)(int,error){
+ if !k.valid()||k.Adjust!="none"||cut.Source<0||cut.Sibling<0{return 0,ErrInvalid}
+ tx,err:=s.db.BeginTx(ctx,nil);if err!=nil{return 0,err};defer tx.Rollback()
+ revoked:=0
+ for _,v:=range []struct{key Series; generation int64}{{k,cut.Source},{auditSibling(k),cut.Sibling}}{
+  if v.generation==0{continue}
+  current,err:=auditGeneration(ctx,tx,v.key);if err!=nil{return 0,err}
+  if current!=v.generation{continue}
+  if _,err=advance(ctx,tx,v.key);err!=nil{return 0,err}
+  if err=dropPages(ctx,tx,v.key);err!=nil{return 0,err}
+  if _,err=tx.ExecContext(ctx,"DELETE FROM candle_coverage WHERE "+where,v.key.args()...);err!=nil{return 0,err}
+  revoked++
+ }
+ if err=tx.Commit();err!=nil{return 0,err}
+ return revoked,nil
+}

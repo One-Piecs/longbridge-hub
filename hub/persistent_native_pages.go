@@ -83,6 +83,7 @@ func(g *MarketGateway) persistentPageCommit(ctx context.Context,o *cacheObservat
 	request,anchor,n,ok:=g.nativePageRequest(opts)
 	if !ok{return}
 	rows=sortCandlesCopy(rows)
+	g.persistent.ttlSlot(o.key.Symbol,PeriodKey(o.key.Period)).bump()
 	io,cancel:=context.WithTimeout(ctx,persistentIOTimeout)
 	defer cancel()
 	if !nativePageRows(rows,opts,anchor,n,o.start){
