@@ -38,6 +38,8 @@ func TestObservedWindowNormalLatestRestartAcrossSessions(t *testing.T){
     got,err=g.GetCandlesticks(t.Context(),"SOXL.US",period,200,AdjustNone,session,PriorityHigh)
     if err!=nil||!reflect.DeepEqual(got.Candles,all[3:])||len(p.counts)!=2||p.counts[1]>=200||g.persistent.windowMerges.Load()!=1{t.Fatalf("window merge counts=%v health=%+v err=%v",p.counts,g.persistent.health(),err)}
     if g.persistent.windowReusedRows.Load()!=int64(200-p.counts[1]){t.Fatal("reused-row accounting")}
+    waitFreshWindow(t,g)
+    if g.persistent.windowRenewals.Load()!=1{t.Fatalf("window not advanced: %+v",g.persistent.health())}
     // A fresh call still gets the whole requested page from the supplier.
     got,err=g.GetFreshCandlesticks(t.Context(),"SOXL.US",period,200,AdjustNone,session,PriorityHigh)
     if err!=nil||!reflect.DeepEqual(got.Candles,all[3:])||len(p.counts)!=3||p.counts[2]!=200{t.Fatal("fresh used merged window",err,p.counts)}

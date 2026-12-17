@@ -52,7 +52,7 @@ func(g *MarketGateway) tryObservedWindow(ctx context.Context,o *cacheObservation
  if period!=Period1m&&period!=Period5m{return nil,false,false,nil}
  p:=g.persistent
  io,cancel:=context.WithTimeout(ctx,persistentIOTimeout)
- old,ok,readErr:=p.store.ReadPage(io,o.key,persistence.LatestObservedWindow,o.start.Add(-persistentProofAge).Unix(),o.start.Unix())
+ old,verified,ok,readErr:=p.store.ReadPageWithAge(io,o.key,persistence.LatestObservedWindow,o.start.Add(-persistentProofAge).Unix(),o.start.Unix())
  cancel()
  if readErr!=nil{p.failures.Add(1);return nil,false,false,nil}
  if !ok||len(old)<2||!g.sameCacheScope(ctx,o){return nil,false,false,nil}
@@ -90,8 +90,9 @@ func(g *MarketGateway) tryObservedWindow(ctx context.Context,o *cacheObservation
   p.windowFallbacks.Add(1)
   return nil,false,true,nil
  }
- // This is a read-only merge: do not renew the old proof age or persist
- // a derived manifest as if it were a new full vendor observation.
+ // Advance only the record window, never its age or a dense proof.
+ // The optional worker revalidates the original manifest and generation.
+ g.queueMergedWindow(ctx,o,merged,tail,verified)
  p.hits.Add(1);p.merges.Add(1);p.windowMerges.Add(1);p.windowReusedRows.Add(int64(reused))
  return merged,true,true,nil
 }

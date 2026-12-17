@@ -45,6 +45,7 @@ type PersistentCacheHealth struct {
 	WindowReusedRows int64 `json:"windowReusedRows"`
 	WindowTailRows int64 `json:"windowTailRows"`
 	WindowFallbacks int64 `json:"windowFallbacks"`
+	WindowRenewals int64 `json:"windowRenewals"`
 	AuditSkippedEpoch int64 `json:"auditSkippedEpoch"`
 	AuditSkippedScope int64 `json:"auditSkippedScope"`
 	AuditSkippedPage int64 `json:"auditSkippedPage"`
@@ -70,7 +71,7 @@ type persistentCache struct {
 	auditWrites,auditRows,dirtyPending,dirtyOverflow atomic.Int64
 	freshWrites,freshRows,freshWriteSkipped atomic.Int64
 	freshWritePending,freshWriteDropped,freshWriteErrors,freshWriteTimeouts,freshWindowWrites atomic.Int64
-	windowMerges,windowReusedRows,windowTailRows,windowFallbacks atomic.Int64
+	windowMerges,windowReusedRows,windowTailRows,windowFallbacks,windowRenewals atomic.Int64
 	auditSkippedEpoch,auditSkippedScope,auditSkippedPage,auditSkippedCut,auditSkippedCommit atomic.Int64
 	unsafe atomic.Bool
 	// Bounded TTL generation slots, indexed by symbol/period. Collisions
@@ -111,7 +112,7 @@ func newPersistentCache(cfg HubConfig) *persistentCache {
 
 func(p *persistentCache) health() *PersistentCacheHealth {
 	if p==nil { return nil }
-	return &PersistentCacheHealth{Ready:p.store!=nil && !p.unsafe.Load(),Hits:p.hits.Load(),Misses:p.misses.Load(),Errors:p.failures.Load(),TailMerges:p.merges.Load(),GapFills:p.gapFills.Load(),PageHits:p.pageHits.Load(),PageWrites:p.pageWrites.Load(),AuditWrites:p.auditWrites.Load(),AuditRows:p.auditRows.Load(),FreshWrites:p.freshWrites.Load(),FreshRows:p.freshRows.Load(),FreshWriteSkipped:p.freshWriteSkipped.Load(),FreshWritePending:p.freshWritePending.Load(),FreshWriteDropped:p.freshWriteDropped.Load(),FreshWriteErrors:p.freshWriteErrors.Load(),FreshWriteTimeouts:p.freshWriteTimeouts.Load(),FreshWindowWrites:p.freshWindowWrites.Load(),WindowMerges:p.windowMerges.Load(),WindowReusedRows:p.windowReusedRows.Load(),WindowTailRows:p.windowTailRows.Load(),WindowFallbacks:p.windowFallbacks.Load(),AuditSkippedEpoch:p.auditSkippedEpoch.Load(),AuditSkippedScope:p.auditSkippedScope.Load(),AuditSkippedPage:p.auditSkippedPage.Load(),AuditSkippedCut:p.auditSkippedCut.Load(),AuditSkippedCommit:p.auditSkippedCommit.Load(),RejectedViews:p.rejectedViews.Load(),DivergentViews:p.divergentViews.Load(),EpochInvalidations:p.epochInvalidations.Load(),DirtyPending:p.dirtyPending.Load(),DirtyOverflow:p.dirtyOverflow.Load(),Unsafe:p.unsafe.Load(),AllocatedBytes:p.allocatedBytes.Load(),UsedBytes:p.usedBytes.Load(),WALBytes:p.walBytes.Load(),EvictedRows:p.evictedRows.Load(),MaintenanceErrors:p.maintenanceErrors.Load()}
+	return &PersistentCacheHealth{Ready:p.store!=nil && !p.unsafe.Load(),Hits:p.hits.Load(),Misses:p.misses.Load(),Errors:p.failures.Load(),TailMerges:p.merges.Load(),GapFills:p.gapFills.Load(),PageHits:p.pageHits.Load(),PageWrites:p.pageWrites.Load(),AuditWrites:p.auditWrites.Load(),AuditRows:p.auditRows.Load(),FreshWrites:p.freshWrites.Load(),FreshRows:p.freshRows.Load(),FreshWriteSkipped:p.freshWriteSkipped.Load(),FreshWritePending:p.freshWritePending.Load(),FreshWriteDropped:p.freshWriteDropped.Load(),FreshWriteErrors:p.freshWriteErrors.Load(),FreshWriteTimeouts:p.freshWriteTimeouts.Load(),FreshWindowWrites:p.freshWindowWrites.Load(),WindowMerges:p.windowMerges.Load(),WindowReusedRows:p.windowReusedRows.Load(),WindowTailRows:p.windowTailRows.Load(),WindowFallbacks:p.windowFallbacks.Load(),WindowRenewals:p.windowRenewals.Load(),AuditSkippedEpoch:p.auditSkippedEpoch.Load(),AuditSkippedScope:p.auditSkippedScope.Load(),AuditSkippedPage:p.auditSkippedPage.Load(),AuditSkippedCut:p.auditSkippedCut.Load(),AuditSkippedCommit:p.auditSkippedCommit.Load(),RejectedViews:p.rejectedViews.Load(),DivergentViews:p.divergentViews.Load(),EpochInvalidations:p.epochInvalidations.Load(),DirtyPending:p.dirtyPending.Load(),DirtyOverflow:p.dirtyOverflow.Load(),Unsafe:p.unsafe.Load(),AllocatedBytes:p.allocatedBytes.Load(),UsedBytes:p.usedBytes.Load(),WALBytes:p.walBytes.Load(),EvictedRows:p.evictedRows.Load(),MaintenanceErrors:p.maintenanceErrors.Load()}
 }
 
 func(p *persistentCache) close() {

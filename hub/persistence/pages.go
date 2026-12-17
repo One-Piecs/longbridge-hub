@@ -82,36 +82,49 @@ func equalPageValue(a,b Bar)bool{
 }
 
 func(s *Store) ReadPage(ctx context.Context,k Series,request string,notBefore,now int64)([]Bar,bool,error){
-	if !k.valid() || request=="" {return nil,false,ErrInvalid}
-	tx,err:=s.db.BeginTx(ctx,nil)
-	if err!=nil{return nil,false,err}
-	defer tx.Rollback()
+ rows,_,ok,err:=s.ReadPageWithAge(ctx,k,request,notBefore,now)
+ return rows,ok,err
+}
+
+// ReadPageWithAge keeps the evidence timestamp in the same SQLite snapshot
+// as the verified identities and values. Never sample age separately.
+func(s *Store) ReadPageWithAge(ctx context.Context,k Series,request string,notBefore,now int64)([]Bar,int64,bool,error){
+ if !k.valid()||request==""{return nil,0,false,ErrInvalid}
+ tx,err:=s.db.BeginTx(ctx,nil);if err!=nil{return nil,0,false,err};defer tx.Rollback()
+ rows,verified,ok,err:=readPageTx(ctx,tx,k,request,notBefore,now)
+ if err!=nil||!ok{return nil,0,false,err}
+ if err=tx.Commit();err!=nil{return nil,0,false,err}
+ return rows,verified,true,nil
+}
+
+func readPageTx(ctx context.Context,tx *sql.Tx,k Series,request string,notBefore,now int64)([]Bar,int64,bool,error){
+ var err error
 	var verified int64
 	var raw string
 	err=tx.QueryRowContext(ctx,"SELECT verified_at,identities FROM candle_pages WHERE "+where+" AND request_key=?",append(k.args(),request)...).Scan(&verified,&raw)
-	if errors.Is(err,sql.ErrNoRows){return nil,false,nil}
-	if err!=nil{return nil,false,err}
-	if verified<notBefore || verified>now{return nil,false,nil}
+	if errors.Is(err,sql.ErrNoRows){return nil,0,false,nil}
+	if err!=nil{return nil,0,false,err}
+	if verified<notBefore || verified>now{return nil,0,false,nil}
 	var ids []pageIdentity
-	if err=json.Unmarshal([]byte(raw),&ids);err!=nil{return nil,false,err}
-	if len(ids)==0 || len(ids)>1000{return nil,false,ErrInvalid}
+	if err=json.Unmarshal([]byte(raw),&ids);err!=nil{return nil,0,false,err}
+	if len(ids)==0 || len(ids)>1000{return nil,0,false,ErrInvalid}
 	// Read the complete bounded time envelope once. A new identity within
 	// the envelope invalidates replay instead of being silently ignored.
 	rows,err:=tx.QueryContext(ctx,"SELECT bar_time,trade_session,open,high,low,close,volume,turnover,revision FROM candle_bars WHERE "+where+" AND bar_time BETWEEN ? AND ? ORDER BY bar_time,trade_session",append(k.args(),ids[0].Time,ids[len(ids)-1].Time)...)
-	if err!=nil{return nil,false,err}
+	if err!=nil{return nil,0,false,err}
 	defer rows.Close()
 	out:=make([]Bar,0,len(ids))
 	for rows.Next(){
 		var b Bar
-		if err=rows.Scan(&b.Time,&b.Session,&b.Open,&b.High,&b.Low,&b.Close,&b.Volume,&b.Turnover,&b.Revision);err!=nil{return nil,false,err}
+		if err=rows.Scan(&b.Time,&b.Session,&b.Open,&b.High,&b.Low,&b.Close,&b.Volume,&b.Turnover,&b.Revision);err!=nil{return nil,0,false,err}
 		i:=len(out)
-		if i>=len(ids) || ids[i]!=(pageIdentity{b.Time,b.Session}) || !b.valid(k){return nil,false,nil}
+		if i>=len(ids) || ids[i]!=(pageIdentity{b.Time,b.Session}) || !b.valid(k){return nil,0,false,nil}
 		out=append(out,b)
 	}
-	if err=rows.Err();err!=nil{return nil,false,err}
-	if len(out)!=len(ids){return nil,false,nil}
-	if err=rows.Close();err!=nil{return nil,false,err}
-	return out,true,tx.Commit()
+	if err=rows.Err();err!=nil{return nil,0,false,err}
+	if len(out)!=len(ids){return nil,0,false,nil}
+	if err=rows.Close();err!=nil{return nil,0,false,err}
+ return out,verified,true,nil
 }
 
 // RejectPage fences only the observation that returned an incompatible page.
