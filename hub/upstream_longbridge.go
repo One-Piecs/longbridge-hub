@@ -2555,15 +2555,32 @@ func checkedVendorCandlesticks(raw []*quotev1.Candlestick,session SessionMode,pe
 	rows:=normalizeCandlesticks(raw)
 	if len(rows)!=len(raw){return nil,NewHubError(502,"INVALID_VENDOR_CANDLES","Null candle in vendor page")}
 	seen:=make(map[barRevisionKey]struct{},len(rows))
-	for _,b:=range rows{
+	for i,b:=range rows{
 		if !validAuditCandle(b)||(isMinutePeriod(period)&&session!=SessionAll&&b.Session!=TradeSessionIntraday){
-			return nil,NewHubError(502,"INVALID_VENDOR_CANDLES","Invalid OHLCV or trading session in vendor page")
+			return nil,NewHubError(502,"INVALID_VENDOR_CANDLES",vendorCandleRejection(i,b,session,period,int32(raw[i].GetTradeSession())))
 		}
 		key:=barRevisionKey{time:b.Time,session:b.Session}
 		if _,ok:=seen[key];ok{return nil,NewHubError(502,"INVALID_VENDOR_CANDLES","Duplicate candle identity in vendor page")}
 		seen[key]=struct{}{}
 	}
 	return rows,nil
+}
+
+// Describe only rejected fields and row identity; never expose credentials,
+// raw payloads or actual prices. The acceptance predicate above is unchanged.
+func vendorCandleRejection(i int,b NormalizedCandlestick,session SessionMode,period PeriodKey,rawSession int32)string{
+	reasons:=make([]string,0,8)
+	if b.Time<=0{reasons=append(reasons,"invalid_timestamp")}
+	if b.Volume<0{reasons=append(reasons,"negative_volume")}
+	if !knownTradeSession(b.Session){reasons=append(reasons,"unknown_session")}
+	if isMinutePeriod(period)&&session!=SessionAll&&b.Session!=TradeSessionIntraday{reasons=append(reasons,"session_mismatch")}
+	for _,v:=range []struct{name string;value float64}{{"open",b.Open},{"high",b.High},{"low",b.Low},{"close",b.Close}}{
+		if v.value<=0 || math.IsNaN(v.value) || math.IsInf(v.value,0){reasons=append(reasons,"invalid_"+v.name)}
+	}
+	if b.Low>min(b.Open,b.Close){reasons=append(reasons,"low_above_body")}
+	if b.High<max(b.Open,b.Close){reasons=append(reasons,"high_below_body")}
+	if len(reasons)==0{reasons=append(reasons,"unclassified")}
+	return fmt.Sprintf("Invalid OHLCV or trading session in vendor page; row=%d time=%d session=%s rawSession=%d period=%s requestedSession=%s zeroVolume=%t allZeroOHLC=%t reasons=%s",i,b.Time,b.Session,rawSession,period,session,b.Volume==0,b.Open==0&&b.High==0&&b.Low==0&&b.Close==0,strings.Join(reasons,","))
 }
 
 func normalizeCandlesticks(rows []*quotev1.Candlestick) []NormalizedCandlestick {
