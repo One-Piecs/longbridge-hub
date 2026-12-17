@@ -130,7 +130,9 @@ func TestFreshThousandBurstAndErrorIsolation(t *testing.T){
    waitFreshWindow(t,g)
    h:=g.candleDiagnostics.snapshot()
    switch kind{
-   case "full":if !reflect.DeepEqual(p.counts,[]int{1000})||h.FreshWiderReused!=2{t.Fatal(p.counts,h)}
+   case "full":
+    if !reflect.DeepEqual(p.counts,[]int{1000})||h.FreshWiderReused!=2{t.Fatal(p.counts,h)}
+    if g.persistent.freshWrites.Load()!=1||g.persistent.freshRows.Load()!=999||g.persistent.unsafe.Load(){t.Fatalf("large fresh write not committed: %+v",g.persistent.health())}
    case "invalid":if !reflect.DeepEqual(p.counts,[]int{1000,20})||h.FreshWiderFallbacks!=1{t.Fatal(p.counts,h)}
    case "quota":if !reflect.DeepEqual(p.counts,[]int{1000})||h.FreshWiderFallbacks!=0{t.Fatal(p.counts,h)}
    }

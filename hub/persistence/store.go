@@ -274,15 +274,35 @@ func upsert(ctx context.Context,tx *sql.Tx,k Series,b Bar) error {
 // SQLite 999-variable limit. All chunks share the caller's transaction.
 func upsertBatch(ctx context.Context,tx *sql.Tx,k Series,bars []Bar)error{
 	const batch=64
+	if len(bars)==0{return nil}
+	// Only two statement shapes are possible (full chunk and final
+	// remainder). Prepare once per transaction, not once per chunk.
+	// Keep the original parameter bound and atomic conflict semantics.
+	var stmt *sql.Stmt
+	defer func(){if stmt!=nil{_ = stmt.Close()}}()
+	width:=0
+	args:=make([]any,0,13*min(batch,len(bars)))
+	seriesArgs:=k.args()
 	for from:=0;from<len(bars);from+=batch{
+		if err:=ctx.Err();err!=nil{return err}
 		chunk:=bars[from:min(from+batch,len(bars))]
-		args:=make([]any,0,13*len(chunk))
+		if width!=len(chunk){
+			if stmt!=nil{
+				if err:=stmt.Close();err!=nil{return err}
+				stmt=nil
+			}
+			q:=upsertPrefix+strings.Repeat(upsertRow+",",len(chunk)-1)+upsertRow+upsertConflict
+			var err error
+			stmt,err=tx.PrepareContext(ctx,q)
+			if err!=nil{return err}
+			width=len(chunk)
+		}
+		args=args[:0]
 		for _,b:=range chunk{
-			args=append(args,k.args()...)
+			args=append(args,seriesArgs...)
 			args=append(args,b.Time,b.Session,b.Open,b.High,b.Low,b.Close,b.Volume,b.Turnover)
 		}
-		q:=upsertPrefix+strings.Repeat(upsertRow+",",len(chunk)-1)+upsertRow+upsertConflict
-		if _,err:=tx.ExecContext(ctx,q,args...);err!=nil{return err}
+		if _,err:=stmt.ExecContext(ctx,args...);err!=nil{return err}
 	}
 	return nil
 }

@@ -20,6 +20,184 @@ jobs:
       - run: go vet ./...
       - run: go test -count=1 ./...
       - run: go test -race -count=1 ./hub ./hub/persistence
+      - name: Repeat thousand-row Fresh burst and persistence batch under race
+        run: |
+          go test -race -count=5 ./hub -run '^TestFreshThousandBurstAndErrorIsolation
+        run: go test -race -count=5 ./hub -run '^TestNativeLatestRestartTailAndFresh$'
+  cross-build:
+    if: github.ref == 'refs/heads/feat/persistent-market-cache' || github.ref == 'refs/heads/feat/transparent-cache-compat'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: darwin
+            goarch: arm64
+          - goos: windows
+            goarch: amd64
+          - goos: linux
+            goarch: amd64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go build ./...
+        env:
+          CGO_ENABLED: '0'
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+      - run: go test -c -o persistence.test ./hub/persistence
+        env:
+          CGO_ENABLED: '0'
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+  persistence-perf:
+    if: github.ref == 'refs/heads/feat/persistent-market-cache' || github.ref == 'refs/heads/feat/transparent-cache-compat'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      LB_HUB_RUN_PERF: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: SQLite read latency gates
+        run: go test -count=1 -v ./hub/persistence -run '^TestPersistenceReadLatencyGate$'
+      - name: HTTP and 480-symbol push latency gates
+        run: go test -count=1 -v ./hub -run '^TestPersistent(HTTPReadLatencyGate|480PushLatencyGate)$'
+  acceptance-package:
+    if: github.ref == 'refs/heads/feat/persistent-market-cache' || github.ref == 'refs/heads/feat/transparent-cache-compat'
+    needs: [test, cross-build, persistence-perf]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: darwin
+            goarch: arm64
+          - goos: windows
+            goarch: amd64
+          - goos: linux
+            goarch: amd64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build dedicated acceptance binary
+        env:
+          CGO_ENABLED: '0'
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          mkdir -p acceptance
+          binary=longbridge-hub-cache
+          if [ "$GOOS" = windows ]; then binary="$binary.exe"; fi
+          go build -trimpath -ldflags="-s -w -X main.version=cache-acceptance -X main.commit=$GITHUB_SHA -X main.buildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)" -o "acceptance/$binary" ./cmd/longbridge-hub
+          probe=longbridge-hub-ws-probe
+          if [ "$GOOS" = windows ]; then probe="$probe.exe"; fi
+          go build -trimpath -o "acceptance/$probe" ./cmd/persistent-ws-probe
+          cp scripts/persistent-cache-probe.py scripts/persistent-cache-advanced-probe.py scripts/persistent-scope-probe.py scripts/openbar-demand-probe.py docs/persistence/REAL_ACCEPTANCE.md docs/persistence/OPENBAR_DEMAND_ACCEPTANCE.md acceptance/
+          printf '%s\n' "$GITHUB_SHA" > acceptance/COMMIT
+          (cd acceptance && sha256sum "$binary" "$probe" persistent-cache-probe.py persistent-cache-advanced-probe.py persistent-scope-probe.py openbar-demand-probe.py REAL_ACCEPTANCE.md OPENBAR_DEMAND_ACCEPTANCE.md COMMIT > SHA256SUMS)
+          tar -czf "cache-acceptance-$GOOS-$GOARCH.tar.gz" -C acceptance .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cache-acceptance-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: cache-acceptance-*.tar.gz
+          retention-days: 14
+          if-no-files-found: error
+
+          go test -race -count=3 ./hub/persistence -run '^TestFreshWindowBatch999RevisionsAndRollback
+        run: go test -race -count=5 ./hub -run '^TestNativeLatestRestartTailAndFresh$'
+  cross-build:
+    if: github.ref == 'refs/heads/feat/persistent-market-cache' || github.ref == 'refs/heads/feat/transparent-cache-compat'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: darwin
+            goarch: arm64
+          - goos: windows
+            goarch: amd64
+          - goos: linux
+            goarch: amd64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go build ./...
+        env:
+          CGO_ENABLED: '0'
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+      - run: go test -c -o persistence.test ./hub/persistence
+        env:
+          CGO_ENABLED: '0'
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+  persistence-perf:
+    if: github.ref == 'refs/heads/feat/persistent-market-cache' || github.ref == 'refs/heads/feat/transparent-cache-compat'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      LB_HUB_RUN_PERF: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: SQLite read latency gates
+        run: go test -count=1 -v ./hub/persistence -run '^TestPersistenceReadLatencyGate$'
+      - name: HTTP and 480-symbol push latency gates
+        run: go test -count=1 -v ./hub -run '^TestPersistent(HTTPReadLatencyGate|480PushLatencyGate)$'
+  acceptance-package:
+    if: github.ref == 'refs/heads/feat/persistent-market-cache' || github.ref == 'refs/heads/feat/transparent-cache-compat'
+    needs: [test, cross-build, persistence-perf]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: darwin
+            goarch: arm64
+          - goos: windows
+            goarch: amd64
+          - goos: linux
+            goarch: amd64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build dedicated acceptance binary
+        env:
+          CGO_ENABLED: '0'
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          mkdir -p acceptance
+          binary=longbridge-hub-cache
+          if [ "$GOOS" = windows ]; then binary="$binary.exe"; fi
+          go build -trimpath -ldflags="-s -w -X main.version=cache-acceptance -X main.commit=$GITHUB_SHA -X main.buildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)" -o "acceptance/$binary" ./cmd/longbridge-hub
+          probe=longbridge-hub-ws-probe
+          if [ "$GOOS" = windows ]; then probe="$probe.exe"; fi
+          go build -trimpath -o "acceptance/$probe" ./cmd/persistent-ws-probe
+          cp scripts/persistent-cache-probe.py scripts/persistent-cache-advanced-probe.py scripts/persistent-scope-probe.py scripts/openbar-demand-probe.py docs/persistence/REAL_ACCEPTANCE.md docs/persistence/OPENBAR_DEMAND_ACCEPTANCE.md acceptance/
+          printf '%s\n' "$GITHUB_SHA" > acceptance/COMMIT
+          (cd acceptance && sha256sum "$binary" "$probe" persistent-cache-probe.py persistent-cache-advanced-probe.py persistent-scope-probe.py openbar-demand-probe.py REAL_ACCEPTANCE.md OPENBAR_DEMAND_ACCEPTANCE.md COMMIT > SHA256SUMS)
+          tar -czf "cache-acceptance-$GOOS-$GOARCH.tar.gz" -C acceptance .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cache-acceptance-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: cache-acceptance-*.tar.gz
+          retention-days: 14
+          if-no-files-found: error
+
       - name: Repeat native restart regression under race
         run: go test -race -count=5 ./hub -run '^TestNativeLatestRestartTailAndFresh$'
   cross-build:
