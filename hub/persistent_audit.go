@@ -63,13 +63,21 @@ func(p *persistentCache) runDirty() {
 	ticker:=time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for {
+		// A dirty event blocks reuse immediately; service invalidation before
+		// optional accumulation whenever work is already queued.
+		select{case d:=<-p.dirtyQ:p.applyDirty(d);continue;default:}
 		select {
 		case d:=<-p.dirtyQ: p.applyDirty(d)
+		case w:=<-p.freshQ: w.apply()
 		case <-ticker.C:
 			if p.dirtyPending.Load()==0 && !p.unsafe.Load(){p.maintain(time.Now())}
 		case <-p.stopDirty:
 			for {
-				select {case d:=<-p.dirtyQ:p.applyDirty(d);default:return}
+				select {case d:=<-p.dirtyQ:p.applyDirty(d);default:
+					// Optional accumulation can be abandoned on shutdown;
+					// never abandon required invalidations.
+					for{select{case <-p.freshQ:p.freshWritePending.Add(-1);p.freshWriteDropped.Add(1);default:return}}
+				}
 			}
 		}
 	}

@@ -39,10 +39,19 @@ func(c *freshCandleCoordinator)fetch(ctx context.Context,symbol string,period Pe
 	work:=func(sharedCtx context.Context)(freshCandleResult,error){
 		if !scope.current(c.persistence,sharedCtx,symbol,period,adjust,session){return freshCandleResult{},changedCandleScope()}
 		var cut *rejectedPageObservation
-		var dirtyVersion uint64
+		var accumulation *cacheObservation
 		if c.persistence!=nil{
-			if c.persistence.persistent!=nil{dirtyVersion=c.persistence.persistent.dirtyVersion.Load()}
 			cut=c.persistence.captureRejectedPage(sharedCtx,symbol,period,adjust,session)
+			// A positive source fence is required even for a previously empty
+			// series. A gap must be able to invalidate an in-flight write.
+			if cut!=nil&&wireCount>=200&&(period==Period1m||period==Period5m){
+				accumulation=c.persistence.observe(sharedCtx,cut.key,cut.epoch)
+				if accumulation!=nil{
+					cut.cut.Source=accumulation.token
+					cut.cut.Sibling=*accumulation.auditSiblingGeneration
+					cut.started=accumulation.start
+				}
+			}
 		}
 		result,err:=ScheduleTyped(c.limiter,sharedCtx,priority,"candlesticks",func(inner context.Context)(freshCandleResult,error){
 			started:=time.Now()
@@ -53,10 +62,12 @@ func(c *freshCandleCoordinator)fetch(ctx context.Context,symbol string,period Pe
 		if c.persistence!=nil{c.persistence.rejectVendorPage(sharedCtx,symbol,period,adjust,session,cut,err)}
 		result.cut=cut
 		result.wireRows=result.rows
-		// Only the shared wire leader can accumulate a large actual snapshot.
-		// Small audit/shared pulls keep their existing compare/repair contract.
-		if err==nil&&c.persistence!=nil&&wireCount>=200&&c.persistence.persistFreshDense(sharedCtx,result,dirtyVersion){
-			result.cut=nil // committed and compared atomically; no replay by waiters
+		// Preserve synchronous conflict revocation, but keep optional history
+		// accumulation off the Fresh response's disk-write critical path.
+		if err==nil&&accumulation!=nil{
+			c.persistence.compareFreshPage(sharedCtx,result)
+			c.persistence.queueFreshWindow(sharedCtx,accumulation,result.wireRows,wireCount)
+			result.cut=nil // comparison belongs to the wire leader only
 		}
 		return result,err
 	}
