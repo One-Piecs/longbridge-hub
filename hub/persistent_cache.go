@@ -148,8 +148,20 @@ func(g *MarketGateway) cachedPersistentKey(ctx context.Context,symbol string,per
 }
 
 func(g *MarketGateway) persistentKeyWithMeta(ctx context.Context,symbol string,period PeriodKey,adjust AdjustMode,session SessionMode,cachedOnly,requireIntegrity bool) (persistence.Series,int64,bool) {
+	k,epoch,ok,_:=g.persistentKeyReason(ctx,symbol,period,adjust,session,cachedOnly,requireIntegrity)
+	return k,epoch,ok
+}
+
+// Classification is returned only to the normal latest leader, not counted
+// by incidental scope/TTL/audit probes. Preserve the original short circuits.
+func(g *MarketGateway) persistentKeyReason(ctx context.Context,symbol string,period PeriodKey,adjust AdjustMode,session SessionMode,cachedOnly,requireIntegrity bool)(persistence.Series,int64,bool,latestBypass){
 	p:=g.persistent
-	if p==nil || p.store==nil || (requireIntegrity&&(p.unsafe.Load()||p.dirtyPending.Load()!=0)) || !persistentNativePeriod(period) || adjust!=AdjustNone || MustDetectMarket(symbol)!=MarketUS { return persistence.Series{},0,false }
+	if p==nil{return persistence.Series{},0,false,bypassDisabled}
+	if p.store==nil{return persistence.Series{},0,false,bypassStore}
+	if requireIntegrity&&(p.unsafe.Load()||p.dirtyPending.Load()!=0){return persistence.Series{},0,false,bypassIntegrity}
+	if !persistentNativePeriod(period){return persistence.Series{},0,false,bypassPeriod}
+	if adjust!=AdjustNone{return persistence.Series{},0,false,bypassAdjust}
+	if MustDetectMarket(symbol)!=MarketUS{return persistence.Series{},0,false,bypassMarket}
 	// Native hot reads never issue QueryUserQuoteProfile. On a cold
 	// observation keep the existing bounded upstream Meta refresh path.
 	var meta UpstreamMeta
@@ -158,23 +170,23 @@ func(g *MarketGateway) persistentKeyWithMeta(ctx context.Context,symbol string,p
 		var valid bool
 		meta,valid=source.CachedPersistentMeta()
 		if !valid{
-			if cachedOnly{return persistence.Series{},0,false}
+			if cachedOnly{return persistence.Series{},0,false,bypassMeta}
 			meta,err=g.upstream.Meta(ctx)
 		}
 	}else{meta,err=g.upstream.Meta(ctx)}
-	if err!=nil || !meta.Ready || meta.Status!="connected" || meta.MemberID==nil || *meta.MemberID<=0 || meta.QuoteLevel=="" { return persistence.Series{},0,false }
-	if meta.RecoveryState!=""&&meta.RecoveryState!=RecoveryStateConnected&&meta.RecoveryState!=RecoveryStateReady{return persistence.Series{},0,false}
-	if source,ok:=g.upstream.(interface{UpstreamEpoch()int64});ok&&source.UpstreamEpoch()!=meta.Epoch{return persistence.Series{},0,false}
+	if err!=nil || !meta.Ready || meta.Status!="connected" || meta.MemberID==nil || *meta.MemberID<=0 || meta.QuoteLevel=="" { return persistence.Series{},0,false,bypassMeta }
+	if meta.RecoveryState!=""&&meta.RecoveryState!=RecoveryStateConnected&&meta.RecoveryState!=RecoveryStateReady{return persistence.Series{},0,false,bypassRecovery}
+	if source,ok:=g.upstream.(interface{UpstreamEpoch()int64});ok&&source.UpstreamEpoch()!=meta.Epoch{return persistence.Series{},0,false,bypassEpoch}
 	keys,ok:=persistentEntitlementKeys(meta.Packages,g.now())
-	if !ok{return persistence.Series{},0,false}
+	if !ok{return persistence.Series{},0,false,bypassEntitlement}
 	// Version the permission identity separately from the feed semantics.
 	// Old metadata-derived namespaces remain isolated; never alias/migrate them.
 	semantic:="longbridge-ws/raw-us-1m/v1"
 	if period!=Period1m {semantic="longbridge-ws/raw-us-native/v1"}
 	raw,err:=json.Marshal([]any{"entitlement-keyset/v3",semantic,g.config.Region,*meta.MemberID,canonicalPersistentQuoteLevel(meta.QuoteLevel),keys})
-	if err!=nil { return persistence.Series{},0,false }
+	if err!=nil { return persistence.Series{},0,false,bypassMeta }
 	key:=persistence.Series{Namespace:fmt.Sprintf("%x",sha256.Sum256(raw)),Symbol:symbol,Period:string(period),Adjust:string(adjust),Session:string(session)}
-	return key,meta.Epoch,true
+	return key,meta.Epoch,true,bypassNone
 }
 
 // canonicalPersistentQuoteLevel sorts only the observed OpenAPI record grammar.
@@ -326,7 +338,7 @@ func(g *MarketGateway) saveDiskProof(ctx context.Context,o *cacheObservation,row
 
 func(g *MarketGateway) wireLatest(ctx context.Context,symbol string,period PeriodKey,count int,adjust AdjustMode,session SessionMode,priority Priority) ([]NormalizedCandlestick,error) {
 	cut:=g.captureRejectedPage(ctx,symbol,period,adjust,session)
-	rows,err:=ScheduleTyped(g.Limiter,ctx,priority,"candlesticks",func(inner context.Context)([]NormalizedCandlestick,error){
+	rows,err:=diagnoseCandleTask(&g.candleDiagnostics.normalTask,g.Limiter,ctx,priority,"candlesticks",func(inner context.Context)([]NormalizedCandlestick,error){
 		return g.upstream.Candlesticks(inner,symbol,period,count,adjust,session)
 	})
 	g.rejectVendorPage(ctx,symbol,period,adjust,session,cut,err)
@@ -335,27 +347,39 @@ func(g *MarketGateway) wireLatest(ctx context.Context,symbol string,period Perio
 
 func(g *MarketGateway) persistentLatest(ctx context.Context,symbol string,period PeriodKey,count int,adjust AdjustMode,session SessionMode,priority Priority) ([]NormalizedCandlestick,error) {
 	full:=func()([]NormalizedCandlestick,error){return g.wireLatest(ctx,symbol,period,count,adjust,session,priority)}
+	diag:=&g.candleDiagnostics
+	bypass:=func(reason latestBypass)([]NormalizedCandlestick,error){diag.bypass[reason].Add(1);return full()}
 	step:=persistentStep(period)
-	if step<=0{return full()}
-	k,epoch,ok:=g.persistentKey(ctx,symbol,period,adjust,session)
-	if !ok || count<=0 || count>1000 { return full() }
+	if step<=0{return bypass(bypassPeriod)}
+	k,epoch,ok,reason:=g.persistentKeyReason(ctx,symbol,period,adjust,session,false,true)
+	if !ok{return bypass(reason)}
+	if count<=0||count>1000{return bypass(bypassCount)}
+	started:=time.Now()
 	o:=g.observe(ctx,k,epoch)
-	if o==nil { return full() }
+	diag.reservation.record(time.Since(started))
+	if o==nil{return bypass(bypassReservation)}
+	diag.admitted.Add(1)
 	if count>persistentTail {
 		merged,hit,attempted,err:=g.tryObservedWindow(ctx,o,count,priority)
-		if hit||err!=nil{return merged,err}
+		if hit{diag.windowMerge.Add(1);return merged,err}
+		if err!=nil{return merged,err}
 		// At most one speculative vendor tail. A failed window attempt
 		// must not make another dense-tail call before the full fallback.
 		if !attempted{
-			if merged,ok,err:=g.tryPersistentTail(ctx,o,count,priority);ok||err!=nil { return merged,err }
+			if merged,ok,err:=g.tryPersistentTail(ctx,o,count,priority);ok||err!=nil {if ok&&err==nil{diag.denseMerge.Add(1)};return merged,err }
 		}
 	}
 	g.persistent.misses.Add(1)
+	diag.admittedFull.Add(1)
 	// A failed tail attempt may have consumed its observation. Always fence
 	// the fallback full fetch independently.
+	started=time.Now()
 	o=g.observe(ctx,k,epoch)
+	diag.reservation.record(time.Since(started))
 	rows,err:=full()
 	if err==nil && o!=nil {
+		started:=time.Now()
+		defer func(){diag.fullAdmission.record(time.Since(started))}()
 		sorted:=sortCandlesCopy(rows)
 		closed:=nativeClosedSuffix(sorted,o.start,session,step)
 		// If the raw page is sparse, ambiguous or changes session, do not

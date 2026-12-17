@@ -53,7 +53,9 @@ func(c *freshCandleCoordinator)fetch(ctx context.Context,symbol string,period Pe
 				}
 			}
 		}
-		result,err:=ScheduleTyped(c.limiter,sharedCtx,priority,"candlesticks",func(inner context.Context)(freshCandleResult,error){
+		var diagnostic *candleTaskCounter
+		if c.persistence!=nil{diagnostic=&c.persistence.candleDiagnostics.freshTask}
+		result,err:=diagnoseCandleTask(diagnostic,c.limiter,sharedCtx,priority,"candlesticks",func(inner context.Context)(freshCandleResult,error){
 			started:=time.Now()
 			rows,err:=c.upstream.Candlesticks(inner,symbol,period,wireCount,adjust,session)
 			return freshCandleResult{rows:sortCandlesCopy(rows),started:started},err

@@ -13,6 +13,11 @@ class ProbeTest(unittest.TestCase):
         return {"status":"ok","uptimeSec":10,"upstream":{"ready":True,"status":"connected","epoch":1,"memberId":1234,"secret":"never"},
                 "rateLimiter":dict({k:0 for k in m.WIRE},inFlight=0,backoffUntil=0),
                 "subscriptions":{"connectedClients":1},
+                "candleDiagnostics":dict({k:0 for k in m.DIAG},
+                    l2Bypass={k:0 for k in m.BYPASS},
+                    reservation={"calls":0,"totalUs":0},fullAdmission={"calls":0,"totalUs":0},
+                    **{k:{"scheduled":0,"completed":0,"errors":0,"returnedRows":0,
+                         "queue":{"calls":0,"totalUs":0},"execution":{"calls":0,"totalUs":0}} for k in m.TASKS}),
                 "candleRequests":{k:{v:0 for v in m.REQUEST} for k in m.CLASSES},
                 "persistence":dict({k:0 for k in m.CACHE},ready=True,unsafe=False,dirtyPending=0,freshWritePending=0)}
 

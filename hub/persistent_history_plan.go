@@ -101,7 +101,7 @@ func(g *MarketGateway) fillPersistentHistory(ctx context.Context,o *cacheObserva
 	sub.Datetime=time.Unix(anchor,0).In(tzNewYork).Format("2006-01-02 15:04")
 	if check,valid:=g.historyDiskRange(sub);!valid || check!=r { return nil,false,nil }
 	rejectedCut:=g.captureRejectedPage(ctx,sub.Symbol,sub.Period,sub.Adjust,sub.Session)
-	rows,err:=ScheduleTyped(g.Limiter,ctx,priority,"history_candlesticks",func(inner context.Context)([]NormalizedCandlestick,error){
+	rows,err:=diagnoseCandleTask(&g.candleDiagnostics.historyGapTask,g.Limiter,ctx,priority,"history_candlesticks",func(inner context.Context)([]NormalizedCandlestick,error){
 		return g.upstream.HistoryCandlesticksByOffset(inner,sub.Symbol,sub.Period,sub.Adjust,sub.Forward,sub.Datetime,sub.Count,sub.Session)
 	})
 	g.rejectVendorPage(ctx,sub.Symbol,sub.Period,sub.Adjust,sub.Session,rejectedCut,err)

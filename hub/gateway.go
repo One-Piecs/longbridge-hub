@@ -65,6 +65,7 @@ type HistoryContractHealth struct {
 }
 
 type GatewayHealth struct {
+	CandleDiagnostics CandleDiagnosticHealth `json:"candleDiagnostics"`
 	CandleRequests CandleRequestHealth `json:"candleRequests"`
 	Persistence *PersistentCacheHealth `json:"persistence,omitempty"`
 	Status                  string                      `json:"status"`
@@ -144,6 +145,7 @@ type MarketGatewayOptions struct {
 // MarketGateway orchestrates caches, micro-batching, singleflight dedup,
 // priority rate limiting, 301607 quota isolation, and live subscription fallback.
 type MarketGateway struct {
+	candleDiagnostics candleDiagnosticCounters
 	candleRequests candleRequestCounters
 	persistent *persistentCache
 	Limiter       *PriorityRateLimiter
@@ -380,6 +382,7 @@ func (g *MarketGateway) GetHealth(ctx context.Context) (GatewayHealth, error) {
 
 	return GatewayHealth{
 		CandleRequests: g.candleRequests.snapshot(),
+		CandleDiagnostics:g.candleDiagnostics.snapshot(),
 		Persistence: g.persistent.health(),
 		Status:        status,
 		AuthRequired:  status == "auth_required",
@@ -534,6 +537,7 @@ func (g *MarketGateway) getCandlesticks(ctx context.Context, symbol string, peri
 	baseKey := fmt.Sprintf("%s:%s:%d:%s:%s", symbol, period, count, adjust, session)
 	if !fresh {
 		if liveBars, ok := g.Subscriptions.GetLiveCandlesticks(symbol, period, count, adjust, session); ok {
+			g.candleDiagnostics.live.Add(1)
 			return KlineResult{Candles: liveBars, Source: "stream"}, nil
 		}
 	}
@@ -542,6 +546,7 @@ func (g *MarketGateway) getCandlesticks(ctx context.Context, symbol string, peri
 	if !fresh {
 		if ttlOK {
 			if cached,ok:=g.klineCache.Get(cacheKey);ok && (slot==nil||g.sameCandleTTLKey(ctx,cacheKey,baseKey,symbol,period,adjust,session)){
+				g.candleDiagnostics.ttl.Add(1)
 				return KlineResult{Candles:cached,Source:"cache"},nil
 			}
 		}
@@ -551,15 +556,18 @@ func (g *MarketGateway) getCandlesticks(ctx context.Context, symbol string, peri
 	var coalesced bool
 	var err error
 	if fresh {
+		g.candleDiagnostics.freshDispatch.Add(1)
 		var result freshCandleResult
 		result,coalesced,err=g.freshCandles.fetch(ctx,symbol,period,count,adjust,session,priority)
 		bars=result.rows
 		if err==nil{g.compareFreshPage(ctx,result)}
 	} else if slot!=nil&&(!ttlOK||!scope.share()){
+		g.candleDiagnostics.normalDispatch.Add(1)
 		// Unknown permission scope must not join an older scoped request
 		// or share unscoped results across an account transition.
 		bars,err=g.persistentLatest(ctx,symbol,period,count,adjust,session,priority)
 	} else {
+		g.candleDiagnostics.normalDispatch.Add(1)
 		bars,coalesced,err=g.sfCandles.DoPriority(ctx, cacheKey, priority, func(c context.Context) ([]NormalizedCandlestick, error) {
 			return g.persistentLatest(c, symbol, period, count, adjust, session, priority)
 		})
@@ -596,8 +604,8 @@ func (g *MarketGateway) GetHistoryCandlesticks(ctx context.Context, opts History
 func (g *MarketGateway) getHistoryCandlesticks(ctx context.Context, opts HistoryKlineOptions, allowPersistentRead bool) ([]NormalizedCandlestick, bool, error) {
 	cacheReads := allowPersistentRead || g.persistent == nil || g.persistent.store == nil
 	if cacheReads {
-		if rows, ok := g.persistentHistoryRead(ctx, opts); ok { return rows, false, nil }
-		if rows,ok:=g.persistentPageRead(ctx,opts);ok{return rows,false,nil}
+		if rows, ok := g.persistentHistoryRead(ctx, opts); ok {g.candleDiagnostics.historyDense.Add(1);return rows, false, nil }
+		if rows,ok:=g.persistentPageRead(ctx,opts);ok{g.candleDiagnostics.historyPage.Add(1);return rows,false,nil}
 	}
 	now := g.now()
 	g.histMu.Lock()
@@ -629,7 +637,7 @@ func (g *MarketGateway) getHistoryCandlesticks(ctx context.Context, opts History
 	}
 
 	// Do not join a cache-eligible task: it may return a local or merged page.
-	if !cacheReads { key += ":vendor-only" }
+	if !cacheReads { key += ":vendor-only";g.candleDiagnostics.legacyDirect.Add(1) }
 	scope:=g.requestScope(ctx,opts.Symbol,opts.Period,opts.Adjust,opts.Session)
 	work:=func(c context.Context) ([]NormalizedCandlestick, error) {
 		if !scope.current(g,c,opts.Symbol,opts.Period,opts.Adjust,opts.Session){return nil,changedCandleScope()}
@@ -641,7 +649,7 @@ func (g *MarketGateway) getHistoryCandlesticks(ctx context.Context, opts History
 		}
 		pageObs:=g.persistentPageBegin(c,opts,obs)
 		rejectedCut:=g.captureRejectedPage(c,opts.Symbol,opts.Period,opts.Adjust,opts.Session)
-		rows, err := ScheduleTyped(g.Limiter, c, priority, "history_candlesticks", func(inner context.Context) ([]NormalizedCandlestick, error) {
+		rows, err := diagnoseCandleTask(&g.candleDiagnostics.historyTask,g.Limiter, c, priority, "history_candlesticks", func(inner context.Context) ([]NormalizedCandlestick, error) {
 			if opts.Mode == "date" {
 				return g.upstream.HistoryCandlesticksByDate(inner, opts.Symbol, opts.Period, opts.Adjust, opts.Start, opts.End, opts.Session)
 			}

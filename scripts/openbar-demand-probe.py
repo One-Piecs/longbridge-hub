@@ -12,7 +12,8 @@ import urllib.request
 
 CLASSES=("normalLatest","freshLatest","legacyHistory","strictHistory")
 REQUEST=("requests","requestedRows","returnedRows","errors","coalesced",
-         "countLE20","count21To200","count201To999","count1000","durationUsTotal")
+         "countLE20","count21To200","count201To999","count1000","durationUsTotal",
+         "errorCanceled","errorDeadline","errorScope","errorInvalidVendor","errorQuota","errorQueue","errorOther")
 WIRE=("wireTokensConsumed","historyWireTokensUsed","controlWireTokensUsed","totalRateLimited")
 CACHE=("hits","misses","tailMerges","gapFills","pageHits","pageWrites","auditWrites",
        "freshWrites","freshRows","freshWriteSkipped","freshWriteDropped","freshWriteErrors",
@@ -27,6 +28,27 @@ def integer(obj,key,optional=False):
     if type(v) is not int or v<0:
         raise ValueError("invalid or missing metric: "+key)
     return v
+
+DIAG=("live","ttl","freshDispatch","normalDispatch","l2Admitted","l2AdmittedFull",
+      "windowMerge","denseMerge","historyDense","historyPage","legacyDirect")
+BYPASS=("disabled","store","integrity","period","adjust","market","meta","recovery","epoch","entitlement","count","reservation")
+TASKS=("normalTask","freshTask","historyTask","historyGapTask")
+def diagnostic(data):
+    d=data["candleDiagnostics"]
+    out={k:integer(d,k) for k in DIAG}
+    for k in BYPASS:
+        out["bypass."+k]=integer(d["l2Bypass"],k)
+    for k in TASKS:
+        t=d[k]
+        for m in ("scheduled","completed","errors","returnedRows"):
+            out[k+"."+m]=integer(t,m)
+        for phase in ("queue","execution"):
+            for m in ("calls","totalUs"):
+                out[k+"."+phase+"."+m]=integer(t[phase],m)
+    for k in ("reservation","fullAdmission"):
+        for m in ("calls","totalUs"):
+            out[k+"."+m]=integer(d[k],m)
+    return out
 
 def project(data,enabled):
     up=data["upstream"]
@@ -44,6 +66,7 @@ def project(data,enabled):
         "uptime":integer(data,"uptimeSec"),"epoch":integer(up,"epoch",True),
         "requests":{k:{m:integer(req[k],m) for m in REQUEST} for k in CLASSES},
         "wire":{m:integer(limiter,m) for m in WIRE},
+        "diagnostics":diagnostic(data),
         "cache":{m:integer(p,m) for m in CACHE} if enabled else {},
         "subscriptions":{m:integer(sub,m,True) for m in SUB},
         "clients":integer(sub,"connectedClients"),
@@ -62,7 +85,7 @@ def differences(a,b):
         if any(v<0 for v in out.values()):
             raise ValueError("counter reset")
         return out
-    out={k:subtract(a[k],b[k]) for k in ("wire","cache","subscriptions")}
+    out={k:subtract(a[k],b[k]) for k in ("wire","cache","subscriptions","diagnostics")}
     out["requests"]={k:subtract(a["requests"][k],b["requests"][k]) for k in CLASSES}
     for v in out["requests"].values():
         if sum(v[m] for m in ("countLE20","count21To200","count201To999","count1000"))!=v["requests"]:
@@ -87,6 +110,8 @@ def read_health(opener,url,token,enabled):
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--confirm-dedicated",action="store_true")
+    ap.add_argument("--confirm-single-app",action="store_true",
+                    help="operator confirms only one OpenBar process; multiple WS connections may belong to it")
     ap.add_argument("--port",type=int,default=44131)
     ap.add_argument("--cache",choices=("on","off"),required=True)
     ap.add_argument("--stage",choices=STAGES,required=True)
@@ -106,7 +131,7 @@ def main():
     url="http://127.0.0.1:"+str(args.port)+"/health"
     result={"schema":"openbar-demand/v1","cache":args.cache,"stage":args.stage,
             "seconds":args.seconds,"started":dt.datetime.now(dt.timezone.utc).isoformat(),
-            "status":"INCONCLUSIVE","samples":[]}
+            "status":"INCONCLUSIVE","singleAppOperatorConfirmed":args.confirm_single_app,"samples":[]}
     try:
         before=read_health(opener,url,token,args.cache=="on")
         if before["clients"]>1:
@@ -126,7 +151,7 @@ def main():
             differences(a,b)
         result["delta"]=differences(samples[0],samples[-1])
         reasons=[]
-        if max(s["clients"] for s in samples)>1: reasons.append("multiple clients")
+        if max(s["clients"] for s in samples)>1 and not args.confirm_single_app: reasons.append("multiple connections; application count unverified")
         if any(s["historyGuard"] or s["backoff"] for s in samples): reasons.append("quota/backoff")
         if any(s["epoch"]!=samples[0]["epoch"] for s in samples): reasons.append("epoch change")
         if samples[-1]["dirtyPending"] or samples[-1]["freshWritePending"]: reasons.append("pending persistence")
