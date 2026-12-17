@@ -1,7 +1,7 @@
 name: Recovery contract
 on:
   push:
-    branches: [fix/openbar-market-reliability, refactor/market-boundary, feat/persistent-market-cache]
+    branches: [fix/openbar-market-reliability, refactor/market-boundary, feat/persistent-market-cache, feat/transparent-cache-compat]
   pull_request:
 permissions:
   contents: read
@@ -22,7 +22,7 @@ jobs:
       - name: Repeat native restart regression under race
         run: go test -race -count=5 ./hub -run '^TestNativeLatestRestartTailAndFresh$'
   cross-build:
-    if: github.ref == 'refs/heads/feat/persistent-market-cache'
+    if: github.ref == 'refs/heads/feat/persistent-market-cache' || github.ref == 'refs/heads/feat/transparent-cache-compat'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -50,7 +50,7 @@ jobs:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
   persistence-perf:
-    if: github.ref == 'refs/heads/feat/persistent-market-cache'
+    if: github.ref == 'refs/heads/feat/persistent-market-cache' || github.ref == 'refs/heads/feat/transparent-cache-compat'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -65,7 +65,7 @@ jobs:
       - name: HTTP and 480-symbol push latency gates
         run: go test -count=1 -v ./hub -run '^TestPersistent(HTTPReadLatencyGate|480PushLatencyGate)$'
   acceptance-package:
-    if: github.ref == 'refs/heads/feat/persistent-market-cache'
+    if: github.ref == 'refs/heads/feat/persistent-market-cache' || github.ref == 'refs/heads/feat/transparent-cache-compat'
     needs: [test, cross-build, persistence-perf]
     runs-on: ubuntu-latest
     strategy:

@@ -390,7 +390,7 @@ func (s *HubServer) routesHandler() http.Handler {
 				s.handleRouteError(w, err)
 				return
 			}
-			candles, coalesced, err := s.gateway.GetHistoryCandlesticks(ctx, HistoryKlineOptions{
+			candles, coalesced, err := s.gateway.getHistoryCandlesticks(ctx, HistoryKlineOptions{
 				Symbol:   symbol,
 				Period:   period,
 				Adjust:   adjust,
@@ -402,7 +402,7 @@ func (s *HubServer) routesHandler() http.Handler {
 				Datetime: datetime,
 				Count:    count,
 				Priority: priority,
-			})
+			}, strict)
 			if err != nil {
 				s.handleRouteError(w, err)
 				return

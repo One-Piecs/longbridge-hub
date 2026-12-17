@@ -53,7 +53,7 @@ func TestPersistentHTTPReadLatencyGate(t *testing.T){
 	r:=persistence.Range{From:p.rows[0].Time,To:p.rows[len(p.rows)-1].Time}
 	if err=g.persistent.store.Commit(ctx,k,token,toDisk(p.rows),&persistence.Proof{Range:r,Evidence:fmt.Sprintf("dense-v1:%d",now.Unix())});err!=nil{t.Fatal(err)}
 	handler:=NewHubServer(g,cfg).routesHandler()
-	params:=url.Values{"symbol":{"SOXL.US"},"period":{"1m"},"adjust":{"none"},"session":{"all"},"mode":{"offset"},"count":{"1000"},"datetime":{time.Unix(r.To,0).In(tzNewYork).Format("2006-01-02T15:04:00")}}
+	params:=url.Values{"symbol":{"SOXL.US"},"period":{"1m"},"adjust":{"none"},"session":{"all"},"mode":{"offset"},"contract":{"strict-v1"},"count":{"1000"},"datetime":{time.Unix(r.To,0).In(tzNewYork).Format("2006-01-02T15:04:00")}}
 	path:="/v1/kline/history?"+params.Encode()
 	var samples []time.Duration
 	var baseline []byte

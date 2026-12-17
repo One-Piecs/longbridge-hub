@@ -584,8 +584,18 @@ func (g *MarketGateway) getCandlesticks(ctx context.Context, symbol string, peri
 }
 
 func (g *MarketGateway) GetHistoryCandlesticks(ctx context.Context, opts HistoryKlineOptions) ([]NormalizedCandlestick, bool, error) {
-	if rows, ok := g.persistentHistoryRead(ctx, opts); ok { return rows, false, nil }
-	if rows,ok:=g.persistentPageRead(ctx,opts);ok{return rows,false,nil}
+	return g.getHistoryCandlesticks(ctx, opts, true)
+}
+
+// Legacy HTTP history may be an anchored recovery continuation. The client
+// does not identify it separately from scrollback. Preserve direct vendor
+// reads for that route, but continue observing valid pages for persistence.
+func (g *MarketGateway) getHistoryCandlesticks(ctx context.Context, opts HistoryKlineOptions, allowPersistentRead bool) ([]NormalizedCandlestick, bool, error) {
+	cacheReads := allowPersistentRead || g.persistent == nil || g.persistent.store == nil
+	if cacheReads {
+		if rows, ok := g.persistentHistoryRead(ctx, opts); ok { return rows, false, nil }
+		if rows,ok:=g.persistentPageRead(ctx,opts);ok{return rows,false,nil}
+	}
 	now := g.now()
 	g.histMu.Lock()
 	unsupported := g.historyUnsupportedUntil.After(now)
@@ -615,13 +625,17 @@ func (g *MarketGateway) GetHistoryCandlesticks(ctx context.Context, opts History
 		key = fmt.Sprintf("hist:offset:%s:%s:%s:%s:%t:%s:%d", opts.Symbol, opts.Period, opts.Adjust, opts.Session, opts.Forward, opts.Datetime, count)
 	}
 
+	// Do not join a cache-eligible task: it may return a local or merged page.
+	if !cacheReads { key += ":vendor-only" }
 	scope:=g.requestScope(ctx,opts.Symbol,opts.Period,opts.Adjust,opts.Session)
 	work:=func(c context.Context) ([]NormalizedCandlestick, error) {
 		if !scope.current(g,c,opts.Symbol,opts.Period,opts.Adjust,opts.Session){return nil,changedCandleScope()}
 		obs := g.persistentHistoryBegin(c, opts)
-		if rows, ok, err := g.fillPersistentHistory(c, obs, opts, priority); ok || err != nil { return rows, err }
-		// A rejected partial fetch may have invalidated coverage. Reserve a new fence before the full fallback.
-		if obs != nil { obs = g.persistentHistoryBegin(c, opts) }
+		if cacheReads {
+			if rows, ok, err := g.fillPersistentHistory(c, obs, opts, priority); ok || err != nil { return rows, err }
+			// A rejected partial fetch may have invalidated coverage. Reserve a new fence before the full fallback.
+			if obs != nil { obs = g.persistentHistoryBegin(c, opts) }
+		}
 		pageObs:=g.persistentPageBegin(c,opts,obs)
 		rejectedCut:=g.captureRejectedPage(c,opts.Symbol,opts.Period,opts.Adjust,opts.Session)
 		rows, err := ScheduleTyped(g.Limiter, c, priority, "history_candlesticks", func(inner context.Context) ([]NormalizedCandlestick, error) {
