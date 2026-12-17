@@ -41,6 +41,10 @@ type PersistentCacheHealth struct {
 	FreshWriteErrors int64 `json:"freshWriteErrors"`
 	FreshWriteTimeouts int64 `json:"freshWriteTimeouts"`
 	FreshWindowWrites int64 `json:"freshWindowWrites"`
+	WindowMerges int64 `json:"windowMerges"`
+	WindowReusedRows int64 `json:"windowReusedRows"`
+	WindowTailRows int64 `json:"windowTailRows"`
+	WindowFallbacks int64 `json:"windowFallbacks"`
 	AuditSkippedEpoch int64 `json:"auditSkippedEpoch"`
 	AuditSkippedScope int64 `json:"auditSkippedScope"`
 	AuditSkippedPage int64 `json:"auditSkippedPage"`
@@ -66,6 +70,7 @@ type persistentCache struct {
 	auditWrites,auditRows,dirtyPending,dirtyOverflow atomic.Int64
 	freshWrites,freshRows,freshWriteSkipped atomic.Int64
 	freshWritePending,freshWriteDropped,freshWriteErrors,freshWriteTimeouts,freshWindowWrites atomic.Int64
+	windowMerges,windowReusedRows,windowTailRows,windowFallbacks atomic.Int64
 	auditSkippedEpoch,auditSkippedScope,auditSkippedPage,auditSkippedCut,auditSkippedCommit atomic.Int64
 	unsafe atomic.Bool
 	// Bounded TTL generation slots, indexed by symbol/period. Collisions
@@ -106,7 +111,7 @@ func newPersistentCache(cfg HubConfig) *persistentCache {
 
 func(p *persistentCache) health() *PersistentCacheHealth {
 	if p==nil { return nil }
-	return &PersistentCacheHealth{Ready:p.store!=nil && !p.unsafe.Load(),Hits:p.hits.Load(),Misses:p.misses.Load(),Errors:p.failures.Load(),TailMerges:p.merges.Load(),GapFills:p.gapFills.Load(),PageHits:p.pageHits.Load(),PageWrites:p.pageWrites.Load(),AuditWrites:p.auditWrites.Load(),AuditRows:p.auditRows.Load(),FreshWrites:p.freshWrites.Load(),FreshRows:p.freshRows.Load(),FreshWriteSkipped:p.freshWriteSkipped.Load(),FreshWritePending:p.freshWritePending.Load(),FreshWriteDropped:p.freshWriteDropped.Load(),FreshWriteErrors:p.freshWriteErrors.Load(),FreshWriteTimeouts:p.freshWriteTimeouts.Load(),FreshWindowWrites:p.freshWindowWrites.Load(),AuditSkippedEpoch:p.auditSkippedEpoch.Load(),AuditSkippedScope:p.auditSkippedScope.Load(),AuditSkippedPage:p.auditSkippedPage.Load(),AuditSkippedCut:p.auditSkippedCut.Load(),AuditSkippedCommit:p.auditSkippedCommit.Load(),RejectedViews:p.rejectedViews.Load(),DivergentViews:p.divergentViews.Load(),EpochInvalidations:p.epochInvalidations.Load(),DirtyPending:p.dirtyPending.Load(),DirtyOverflow:p.dirtyOverflow.Load(),Unsafe:p.unsafe.Load(),AllocatedBytes:p.allocatedBytes.Load(),UsedBytes:p.usedBytes.Load(),WALBytes:p.walBytes.Load(),EvictedRows:p.evictedRows.Load(),MaintenanceErrors:p.maintenanceErrors.Load()}
+	return &PersistentCacheHealth{Ready:p.store!=nil && !p.unsafe.Load(),Hits:p.hits.Load(),Misses:p.misses.Load(),Errors:p.failures.Load(),TailMerges:p.merges.Load(),GapFills:p.gapFills.Load(),PageHits:p.pageHits.Load(),PageWrites:p.pageWrites.Load(),AuditWrites:p.auditWrites.Load(),AuditRows:p.auditRows.Load(),FreshWrites:p.freshWrites.Load(),FreshRows:p.freshRows.Load(),FreshWriteSkipped:p.freshWriteSkipped.Load(),FreshWritePending:p.freshWritePending.Load(),FreshWriteDropped:p.freshWriteDropped.Load(),FreshWriteErrors:p.freshWriteErrors.Load(),FreshWriteTimeouts:p.freshWriteTimeouts.Load(),FreshWindowWrites:p.freshWindowWrites.Load(),WindowMerges:p.windowMerges.Load(),WindowReusedRows:p.windowReusedRows.Load(),WindowTailRows:p.windowTailRows.Load(),WindowFallbacks:p.windowFallbacks.Load(),AuditSkippedEpoch:p.auditSkippedEpoch.Load(),AuditSkippedScope:p.auditSkippedScope.Load(),AuditSkippedPage:p.auditSkippedPage.Load(),AuditSkippedCut:p.auditSkippedCut.Load(),AuditSkippedCommit:p.auditSkippedCommit.Load(),RejectedViews:p.rejectedViews.Load(),DivergentViews:p.divergentViews.Load(),EpochInvalidations:p.epochInvalidations.Load(),DirtyPending:p.dirtyPending.Load(),DirtyOverflow:p.dirtyOverflow.Load(),Unsafe:p.unsafe.Load(),AllocatedBytes:p.allocatedBytes.Load(),UsedBytes:p.usedBytes.Load(),WALBytes:p.walBytes.Load(),EvictedRows:p.evictedRows.Load(),MaintenanceErrors:p.maintenanceErrors.Load()}
 }
 
 func(p *persistentCache) close() {
@@ -336,7 +341,13 @@ func(g *MarketGateway) persistentLatest(ctx context.Context,symbol string,period
 	o:=g.observe(ctx,k,epoch)
 	if o==nil { return full() }
 	if count>persistentTail {
-		if merged,ok,err:=g.tryPersistentTail(ctx,o,count,priority);ok||err!=nil { return merged,err }
+		merged,hit,attempted,err:=g.tryObservedWindow(ctx,o,count,priority)
+		if hit||err!=nil{return merged,err}
+		// At most one speculative vendor tail. A failed window attempt
+		// must not make another dense-tail call before the full fallback.
+		if !attempted{
+			if merged,ok,err:=g.tryPersistentTail(ctx,o,count,priority);ok||err!=nil { return merged,err }
+		}
 	}
 	g.persistent.misses.Add(1)
 	// A failed tail attempt may have consumed its observation. Always fence

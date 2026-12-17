@@ -38,14 +38,19 @@ func TestFreshDenseAccumulatesWithoutServingDisk(t *testing.T){
  // must not acquire a new cut for that same response.
  snap,err=g.persistent.store.ReadRange(ctx,k,r)
  if err!=nil||snap.Covered||g.persistent.freshWrites.Load()!=1{t.Fatal("old proof survived revision",err)}
- // Revalidation may still find the retained old row contradictory. An
- // ordinary real vendor history fetch repairs it using its existing path.
+ // Another independent Fresh must rebuild the whole corrected window,
+ // not acquire a new fence for the earlier response. Do not depend on
+ // the optional synchronous 100ms historical cache-write succeeding
+ // under CI contention: that path may return valid data without caching.
+ request()
+ if len(p.counts)!=3||g.persistent.freshWrites.Load()!=2{t.Fatalf("fresh revalidation did not rebuild window: %+v",g.persistent.health())}
+ snap,err=g.persistent.store.ReadRange(ctx,k,r)
+ if err!=nil||!snap.Covered||len(snap.Bars)!=199||snap.Bars[99].Close!=12{t.Fatal("corrected dense proof missing",err)}
  p.respectCursor=true
  o:=historyFixtureOpts(p,1,199,false)
  rows,_,err:=g.GetHistoryCandlesticks(ctx,o)
- if err!=nil||p.history!=1||len(rows)!=199||rows[99].Close!=12{t.Fatal("revision not recovered",err,p.history)}
- if _,_,err=g.GetHistoryCandlesticks(ctx,o);err!=nil||p.history!=1{t.Fatal("repaired history not reusable",err,p.history)}
- if len(p.counts)!=2{t.Fatal("fresh reused disk",p.counts)}
+ if err!=nil||p.history!=0||len(rows)!=199||rows[99].Close!=12{t.Fatal("repaired history not reusable",err,p.history)}
+ if len(p.counts)!=3{t.Fatal("fresh reused disk",p.counts)}
 }
 
 func TestFreshWindowRejectsMalformedAndStaleCut(t *testing.T){
