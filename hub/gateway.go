@@ -241,7 +241,7 @@ func NewMarketGateway(opts MarketGatewayOptions) *MarketGateway {
 	}
 
 	g := &MarketGateway{
-		candleDiagnostics:candleDiagnosticCounters{freshTask:&freshCandles.diagnostic},
+		candleDiagnostics:candleDiagnosticCounters{freshTask:&freshCandles.diagnostic,freshCoordinator:freshCandles},
 		Limiter:       limiter,
 		Subscriptions: subs,
 		upstream:      opts.Upstream,
@@ -561,7 +561,7 @@ func (g *MarketGateway) getCandlesticks(ctx context.Context, symbol string, peri
 	if fresh {
 		g.candleDiagnostics.freshDispatch.Add(1)
 		var result freshCandleResult
-		result,coalesced,err=g.freshCandles.fetch(ctx,symbol,period,count,adjust,session,priority)
+		result,coalesced,err=g.freshCandles.fetchHTTP(ctx,symbol,period,count,adjust,session,priority)
 		bars=result.rows
 		if err==nil{g.compareFreshPage(ctx,result)}
 	} else if slot!=nil&&(!ttlOK||!scope.share()){

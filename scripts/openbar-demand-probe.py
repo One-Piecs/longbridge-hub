@@ -30,7 +30,7 @@ def integer(obj,key,optional=False):
         raise ValueError("invalid or missing metric: "+key)
     return v
 
-DIAG=("live","ttl","freshDispatch","normalDispatch","l2Admitted","l2AdmittedFull",
+DIAG=("live","ttl","freshDispatch","freshWiderJoined","freshWiderReused","freshWiderFallbacks","normalDispatch","l2Admitted","l2AdmittedFull",
       "windowMerge","denseMerge","historyDense","historyPage","legacyDirect")
 BYPASS=("disabled","store","integrity","period","adjust","market","meta","recovery","epoch","entitlement","count","reservation")
 TASKS=("normalTask","freshTask","historyTask","historyGapTask")

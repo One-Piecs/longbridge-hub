@@ -21,6 +21,9 @@ type singleflightCall[T any] struct {
 type sharedPriorityKey struct{}
 
 type sharedPriority struct {
+	// Only opt-in cross-key joins consult this flag. Exact-key sharing is
+	// unchanged. Seal immediately before the supplier callback starts.
+	crossJoinSealed atomic.Bool
 	mu        sync.Mutex
 	high      bool
 	next      uint64
@@ -99,6 +102,35 @@ func (s *Singleflight[T]) DoPriority(ctx context.Context, key string, priority P
 	}
 	call.waiters++
 	s.mu.Unlock()
+	return s.wait(ctx,key,priority,call,coalesced)
+}
+
+// tryJoinQueued only attaches to an existing, not-yet-sealed candidate.
+// Exact-key work takes precedence. No extra wait window or task is created.
+// Check and attach under the same registry lock used for cancellation;
+// the atomic seal load linearizes admission before supplier dispatch.
+func(s *Singleflight[T]) tryJoinQueued(ctx context.Context,exact string,candidates []string,priority Priority)(T,int,error){
+	var zero T
+	if err:=ctx.Err();err!=nil{return zero,-1,err}
+	s.mu.Lock()
+	if s.inflight[exact]!=nil{s.mu.Unlock();return zero,-1,nil}
+	for i,key:=range candidates{
+		call:=s.inflight[key]
+		if call==nil||call.priority.crossJoinSealed.Load(){continue}
+		call.waiters++
+		s.mu.Unlock()
+		val,_,err:=s.wait(ctx,key,priority,call,true)
+		return val,i,err
+	}
+	s.mu.Unlock()
+	return zero,-1,nil
+}
+
+func sealCrossJoin(ctx context.Context){
+	if p,ok:=ctx.Value(sharedPriorityKey{}).(*sharedPriority);ok{p.crossJoinSealed.Store(true)}
+}
+
+func(s *Singleflight[T]) wait(ctx context.Context,key string,priority Priority,call *singleflightCall[T],coalesced bool)(T,bool,error){
 	if coalesced && priority != PriorityLow {
 		call.priority.promote()
 	}

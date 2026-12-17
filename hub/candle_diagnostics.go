@@ -75,6 +75,9 @@ type CandleDiagnosticHealth struct{
  Live uint64 `json:"live"`
  TTL uint64 `json:"ttl"`
  FreshDispatch uint64 `json:"freshDispatch"`
+ FreshWiderJoined uint64 `json:"freshWiderJoined"`
+ FreshWiderReused uint64 `json:"freshWiderReused"`
+ FreshWiderFallbacks uint64 `json:"freshWiderFallbacks"`
  NormalDispatch uint64 `json:"normalDispatch"`
  L2Admitted uint64 `json:"l2Admitted"`
  L2AdmittedFull uint64 `json:"l2AdmittedFull"`
@@ -96,10 +99,13 @@ type candleDiagnosticCounters struct{
  bypass [bypassLimit]atomic.Uint64
  normalTask,historyTask,historyGapTask candleTaskCounter
  freshTask *candleTaskCounter
+ freshCoordinator *freshCandleCoordinator
  reservation,fullAdmission candleTimingCounter
 }
 func(c *candleDiagnosticCounters)snapshot()CandleDiagnosticHealth{
  reasons:=make(map[string]uint64,bypassLimit-1)
  for i:=latestBypass(1);i<bypassLimit;i++{reasons[bypassNames[i]]=c.bypass[i].Load()}
- return CandleDiagnosticHealth{Live:c.live.Load(),TTL:c.ttl.Load(),FreshDispatch:c.freshDispatch.Load(),NormalDispatch:c.normalDispatch.Load(),L2Admitted:c.admitted.Load(),L2AdmittedFull:c.admittedFull.Load(),L2Bypass:reasons,WindowMerge:c.windowMerge.Load(),DenseMerge:c.denseMerge.Load(),HistoryDense:c.historyDense.Load(),HistoryPage:c.historyPage.Load(),LegacyDirect:c.legacyDirect.Load(),NormalTask:c.normalTask.snapshot(),FreshTask:c.freshTask.snapshot(),HistoryTask:c.historyTask.snapshot(),HistoryGapTask:c.historyGapTask.snapshot(),Reservation:c.reservation.snapshot(),FullAdmission:c.fullAdmission.snapshot()}
+ var joined,reused,fallbacks uint64
+ if c.freshCoordinator!=nil{joined=c.freshCoordinator.widerJoined.Load();reused=c.freshCoordinator.widerReused.Load();fallbacks=c.freshCoordinator.widerFallbacks.Load()}
+ return CandleDiagnosticHealth{FreshWiderJoined:joined,FreshWiderReused:reused,FreshWiderFallbacks:fallbacks,Live:c.live.Load(),TTL:c.ttl.Load(),FreshDispatch:c.freshDispatch.Load(),NormalDispatch:c.normalDispatch.Load(),L2Admitted:c.admitted.Load(),L2AdmittedFull:c.admittedFull.Load(),L2Bypass:reasons,WindowMerge:c.windowMerge.Load(),DenseMerge:c.denseMerge.Load(),HistoryDense:c.historyDense.Load(),HistoryPage:c.historyPage.Load(),LegacyDirect:c.legacyDirect.Load(),NormalTask:c.normalTask.snapshot(),FreshTask:c.freshTask.snapshot(),HistoryTask:c.historyTask.snapshot(),HistoryGapTask:c.historyGapTask.snapshot(),Reservation:c.reservation.snapshot(),FullAdmission:c.fullAdmission.snapshot()}
 }

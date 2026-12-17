@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 )
 
@@ -24,6 +25,7 @@ type freshCandleCoordinator struct{
 	sf *Singleflight[freshCandleResult]
 	persistence *MarketGateway // optional, shared wire leader only
 	diagnostic candleTaskCounter
+	widerJoined,widerReused,widerFallbacks atomic.Uint64
 }
 
 func newFreshCandleCoordinator(upstream UpstreamQuoteClient,limiter *PriorityRateLimiter)*freshCandleCoordinator{
@@ -31,12 +33,23 @@ func newFreshCandleCoordinator(upstream UpstreamQuoteClient,limiter *PriorityRat
 }
 
 func(c *freshCandleCoordinator)fetch(ctx context.Context,symbol string,period PeriodKey,count int,adjust AdjustMode,session SessionMode,priority Priority)(freshCandleResult,bool,error){
+	return c.fetchWithWider(ctx,symbol,period,count,adjust,session,priority,false)
+}
+
+// Only HTTP Fresh can join a larger queued page. Internal closed-row
+// audits retain their exact-size request and their independent repair cut.
+func(c *freshCandleCoordinator) fetchHTTP(ctx context.Context,symbol string,period PeriodKey,count int,adjust AdjustMode,session SessionMode,priority Priority)(freshCandleResult,bool,error){
+	return c.fetchWithWider(ctx,symbol,period,count,adjust,session,priority,true)
+}
+
+func(c *freshCandleCoordinator) fetchWithWider(ctx context.Context,symbol string,period PeriodKey,count int,adjust AdjustMode,session SessionMode,priority Priority,allowWider bool)(freshCandleResult,bool,error){
 	wireCount:=count
 	if count>0&&count<=candleAuditPage&&adjust==AdjustNone&&session==SessionAll&&MustDetectMarket(symbol)==MarketUS&&isMinutePeriod(period){
 		wireCount=candleAuditPage
 	}
 	scope:=c.persistence.requestScope(ctx,symbol,period,adjust,session)
-	key:=scope.key(fmt.Sprintf("%s:%s:%d:%s:%s",symbol,period,wireCount,adjust,session))
+	keyFor:=func(n int)string{return scope.key(fmt.Sprintf("%s:%s:%d:%s:%s",symbol,period,n,adjust,session))}
+	key:=keyFor(wireCount)
 	work:=func(sharedCtx context.Context)(freshCandleResult,error){
 		if !scope.current(c.persistence,sharedCtx,symbol,period,adjust,session){return freshCandleResult{},changedCandleScope()}
 		var cut *rejectedPageObservation
@@ -55,6 +68,7 @@ func(c *freshCandleCoordinator)fetch(ctx context.Context,symbol string,period Pe
 			}
 		}
 		result,err:=diagnoseCandleTask(&c.diagnostic,c.limiter,sharedCtx,priority,"candlesticks",func(inner context.Context)(freshCandleResult,error){
+			sealCrossJoin(inner)
 			started:=time.Now()
 			rows,err:=c.upstream.Candlesticks(inner,symbol,period,wireCount,adjust,session)
 			return freshCandleResult{rows:sortCandlesCopy(rows),started:started},err
@@ -76,9 +90,43 @@ func(c *freshCandleCoordinator)fetch(ctx context.Context,symbol string,period Pe
 	var result freshCandleResult
 	var shared bool
 	var err error
+	// A small request may use the suffix of a full, real larger vendor
+	// page only if it joined before dispatch in the identical known scope.
+	// No completed result, reverse widening, synthetic rows or audit join.
+	if allowWider&&scope.known&&adjust==AdjustNone&&MustDetectMarket(symbol)==MarketUS&&(period==Period1m||period==Period5m)&&(session==SessionAll||session==SessionIntraday)&&wireCount>0&&(wireCount<=candleAuditPage||wireCount==200){
+		widths:=[]int{1000}
+		if wireCount<=candleAuditPage{widths=[]int{200,1000}}
+		keys:=make([]string,len(widths))
+		for i,n:=range widths{keys[i]=keyFor(n)}
+		joined,index,joinErr:=c.sf.tryJoinQueued(ctx,key,keys,priority)
+		if index>=0{
+			c.widerJoined.Add(1)
+			if ctx.Err()!=nil{return freshCandleResult{},true,ctx.Err()}
+			if !scope.current(c.persistence,ctx,symbol,period,adjust,session){return freshCandleResult{},true,changedCandleScope()}
+			if joinErr==nil&&validWiderFreshPage(joined.rows,widths[index],session){
+				c.widerReused.Add(1)
+				joined.rows=joined.rows[len(joined.rows)-count:]
+				return joined,true,nil
+			}
+			// A malformed/short wider page must not cause a small request
+			// to fail solely because the leader asked for more history.
+			// Other errors (including quota, timeout, scope) are not retried.
+			if joinErr!=nil&&!invalidVendorPage(joinErr){return freshCandleResult{},true,joinErr}
+			c.widerFallbacks.Add(1)
+		}else if joinErr!=nil{return freshCandleResult{},false,joinErr}
+	}
 	if scope.share(){result,shared,err=c.sf.DoPriority(ctx,key,priority,work)}else{result,err=work(ctx)}
 	if err!=nil{return freshCandleResult{},shared,err}
 	if !scope.current(c.persistence,ctx,symbol,period,adjust,session){return freshCandleResult{},shared,changedCandleScope()}
 	if count>0&&len(result.rows)>count{result.rows=result.rows[len(result.rows)-count:]}
 	return result,shared,nil
+}
+
+
+func validWiderFreshPage(rows []NormalizedCandlestick,n int,session SessionMode)bool{
+	if len(rows)!=n{return false}
+	for i,b:=range rows{
+		if !eligibleDiskRow(b,session)||(i>0&&b.Time<=rows[i-1].Time){return false}
+	}
+	return true
 }
