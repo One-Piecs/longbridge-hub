@@ -33,6 +33,9 @@ type PersistentCacheHealth struct {
 	PageWrites int64 `json:"pageWrites"`
 	AuditWrites int64 `json:"auditWrites"`
 	AuditRows int64 `json:"auditRows"`
+	FreshWrites int64 `json:"freshWrites"`
+	FreshRows int64 `json:"freshRows"`
+	FreshWriteSkipped int64 `json:"freshWriteSkipped"`
 	AuditSkippedEpoch int64 `json:"auditSkippedEpoch"`
 	AuditSkippedScope int64 `json:"auditSkippedScope"`
 	AuditSkippedPage int64 `json:"auditSkippedPage"`
@@ -56,6 +59,7 @@ type persistentCache struct {
 	hits, misses, failures, merges, gapFills atomic.Int64
 	pageHits,pageWrites atomic.Int64
 	auditWrites,auditRows,dirtyPending,dirtyOverflow atomic.Int64
+	freshWrites,freshRows,freshWriteSkipped atomic.Int64
 	auditSkippedEpoch,auditSkippedScope,auditSkippedPage,auditSkippedCut,auditSkippedCommit atomic.Int64
 	unsafe atomic.Bool
 	// Bounded TTL generation slots, indexed by symbol/period. Collisions
@@ -94,7 +98,7 @@ func newPersistentCache(cfg HubConfig) *persistentCache {
 
 func(p *persistentCache) health() *PersistentCacheHealth {
 	if p==nil { return nil }
-	return &PersistentCacheHealth{Ready:p.store!=nil && !p.unsafe.Load(),Hits:p.hits.Load(),Misses:p.misses.Load(),Errors:p.failures.Load(),TailMerges:p.merges.Load(),GapFills:p.gapFills.Load(),PageHits:p.pageHits.Load(),PageWrites:p.pageWrites.Load(),AuditWrites:p.auditWrites.Load(),AuditRows:p.auditRows.Load(),AuditSkippedEpoch:p.auditSkippedEpoch.Load(),AuditSkippedScope:p.auditSkippedScope.Load(),AuditSkippedPage:p.auditSkippedPage.Load(),AuditSkippedCut:p.auditSkippedCut.Load(),AuditSkippedCommit:p.auditSkippedCommit.Load(),RejectedViews:p.rejectedViews.Load(),DivergentViews:p.divergentViews.Load(),EpochInvalidations:p.epochInvalidations.Load(),DirtyPending:p.dirtyPending.Load(),DirtyOverflow:p.dirtyOverflow.Load(),Unsafe:p.unsafe.Load(),AllocatedBytes:p.allocatedBytes.Load(),UsedBytes:p.usedBytes.Load(),WALBytes:p.walBytes.Load(),EvictedRows:p.evictedRows.Load(),MaintenanceErrors:p.maintenanceErrors.Load()}
+	return &PersistentCacheHealth{Ready:p.store!=nil && !p.unsafe.Load(),Hits:p.hits.Load(),Misses:p.misses.Load(),Errors:p.failures.Load(),TailMerges:p.merges.Load(),GapFills:p.gapFills.Load(),PageHits:p.pageHits.Load(),PageWrites:p.pageWrites.Load(),AuditWrites:p.auditWrites.Load(),AuditRows:p.auditRows.Load(),FreshWrites:p.freshWrites.Load(),FreshRows:p.freshRows.Load(),FreshWriteSkipped:p.freshWriteSkipped.Load(),AuditSkippedEpoch:p.auditSkippedEpoch.Load(),AuditSkippedScope:p.auditSkippedScope.Load(),AuditSkippedPage:p.auditSkippedPage.Load(),AuditSkippedCut:p.auditSkippedCut.Load(),AuditSkippedCommit:p.auditSkippedCommit.Load(),RejectedViews:p.rejectedViews.Load(),DivergentViews:p.divergentViews.Load(),EpochInvalidations:p.epochInvalidations.Load(),DirtyPending:p.dirtyPending.Load(),DirtyOverflow:p.dirtyOverflow.Load(),Unsafe:p.unsafe.Load(),AllocatedBytes:p.allocatedBytes.Load(),UsedBytes:p.usedBytes.Load(),WALBytes:p.walBytes.Load(),EvictedRows:p.evictedRows.Load(),MaintenanceErrors:p.maintenanceErrors.Load()}
 }
 
 func(p *persistentCache) close() {

@@ -39,7 +39,11 @@ func(c *freshCandleCoordinator)fetch(ctx context.Context,symbol string,period Pe
 	work:=func(sharedCtx context.Context)(freshCandleResult,error){
 		if !scope.current(c.persistence,sharedCtx,symbol,period,adjust,session){return freshCandleResult{},changedCandleScope()}
 		var cut *rejectedPageObservation
-		if c.persistence!=nil{cut=c.persistence.captureRejectedPage(sharedCtx,symbol,period,adjust,session)}
+		var dirtyVersion uint64
+		if c.persistence!=nil{
+			if c.persistence.persistent!=nil{dirtyVersion=c.persistence.persistent.dirtyVersion.Load()}
+			cut=c.persistence.captureRejectedPage(sharedCtx,symbol,period,adjust,session)
+		}
 		result,err:=ScheduleTyped(c.limiter,sharedCtx,priority,"candlesticks",func(inner context.Context)(freshCandleResult,error){
 			started:=time.Now()
 			rows,err:=c.upstream.Candlesticks(inner,symbol,period,wireCount,adjust,session)
@@ -49,6 +53,11 @@ func(c *freshCandleCoordinator)fetch(ctx context.Context,symbol string,period Pe
 		if c.persistence!=nil{c.persistence.rejectVendorPage(sharedCtx,symbol,period,adjust,session,cut,err)}
 		result.cut=cut
 		result.wireRows=result.rows
+		// Only the shared wire leader can accumulate a large actual snapshot.
+		// Small audit/shared pulls keep their existing compare/repair contract.
+		if err==nil&&c.persistence!=nil&&wireCount>=200&&c.persistence.persistFreshDense(sharedCtx,result,dirtyVersion){
+			result.cut=nil // committed and compared atomically; no replay by waiters
+		}
 		return result,err
 	}
 	var result freshCandleResult

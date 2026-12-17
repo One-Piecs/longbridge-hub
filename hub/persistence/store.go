@@ -190,7 +190,7 @@ func advance(ctx context.Context,q queryRower,k Series) (int64,error) {
 // Commit accepts only closed, validated vendor rows. It never infers absence
 // or completeness. A verified range is an atomic caller-proven assertion.
 func (s *Store) Commit(ctx context.Context,k Series,token int64,bars []Bar,proof *Proof) error {
-	return s.commit(ctx,k,token,bars,proof,nil,nil)
+	return s.commit(ctx,k,token,bars,proof,nil,nil,false)
 }
 
 // CommitAudit validates the sibling observation cut and revokes contradictory
@@ -210,11 +210,24 @@ func (s *Store) CommitObserved(ctx context.Context,k Series,token,siblingGenerat
   old,ok:=byID[pageIdentity{b.Time,b.Session}]
   if !ok||!equalPageValue(old,b)||(i>0&&b.Time<=observed[i-1].Time){return ErrInvalid}
  }
- return s.commit(ctx,k,token,bars,proof,&siblingGeneration,observed)
+ return s.commit(ctx,k,token,bars,proof,&siblingGeneration,observed,false)
 }
 
-func (s *Store) commit(ctx context.Context,k Series,token int64,bars []Bar,proof *Proof,siblingGeneration *int64,observed []Bar) error {
-	if !k.valid() || token<=0 || (proof!=nil && (!proof.Range.valid() || strings.TrimSpace(proof.Evidence)=="")) { return ErrInvalid }
+// CommitFreshDense consumes a read-only pre-wire cut atomically. Unlike a
+// reservation it does not fence audits merely because a fresh call started.
+// A concurrent observation, dirty event or sibling change wins; the caller
+// must not obtain a new cut for the old response.
+func(s *Store) CommitFreshDense(ctx context.Context,k Series,cut RejectionCut,bars []Bar,proof Proof)error{
+ step:=densePeriodSeconds(k.Period)
+ if k.Adjust!="none"||cut.Source<0||cut.Sibling<0||step<=0||len(bars)==0||len(bars)>1000||proof.Range.From!=bars[0].Time||proof.Range.To!=bars[len(bars)-1].Time{return ErrInvalid}
+ for i,b:=range bars{
+  if b.Session!=bars[0].Session||(i>0&&b.Time-bars[i-1].Time!=step){return ErrInvalid}
+ }
+ return s.commit(ctx,k,cut.Source,bars,&proof,&cut.Sibling,bars,true)
+}
+
+func (s *Store) commit(ctx context.Context,k Series,token int64,bars []Bar,proof *Proof,siblingGeneration *int64,observed []Bar,readOnlyCut bool) error {
+	if !k.valid() || token<0 || (!readOnlyCut&&token==0) || (proof!=nil && (!proof.Range.valid() || strings.TrimSpace(proof.Evidence)=="")) { return ErrInvalid }
 	type identity struct { t int64; session string }
 	seen:=make(map[identity]bool,len(bars))
 	for _,b:=range bars {
@@ -225,17 +238,22 @@ func (s *Store) commit(ctx context.Context,k Series,token int64,bars []Bar,proof
 	tx,err:=s.db.BeginTx(ctx,nil)
 	if err!=nil { return err }
 	defer tx.Rollback()
-	var current int64
-	err=tx.QueryRowContext(ctx,"SELECT generation FROM series_state WHERE "+where,k.args()...).Scan(&current)
-	if errors.Is(err,sql.ErrNoRows) { return ErrStale }
-	if err!=nil { return err }
-	if current!=token { return ErrStale }
+	current,err:=auditGeneration(ctx,tx,k)
+	if err!=nil{return err}
+	if current!=token{return ErrStale}
 	if siblingGeneration!=nil {
 		if err=checkAuditSibling(ctx,tx,k,*siblingGeneration);err!=nil{return err}
 	}
 	// Consume the token in the same transaction; it cannot be replayed.
 	if _,err=advance(ctx,tx,k); err!=nil { return err }
-	if err=dropPages(ctx,tx,k);err!=nil{return err}
+	// A matching fresh observation must not discard unrelated exact pages.
+	// A revision or new interior identity still invalidates their manifests.
+	drop:=true
+	if readOnlyCut{
+		drop,err=observedConflict(ctx,tx,k,proof.Range,bars,false)
+		if err!=nil{return err}
+	}
+	if drop{if err=dropPages(ctx,tx,k);err!=nil{return err}}
 	if proof==nil {
 		for _,b:=range bars {
 			if err=upsert(ctx,tx,k,b);err!=nil{return err}

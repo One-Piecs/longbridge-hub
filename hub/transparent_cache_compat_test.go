@@ -125,5 +125,5 @@ func TestTransparentDisabledHistoryAndLatestFreshContract(t *testing.T){
   var result struct{Fresh bool;Source string;Candles []NormalizedCandlestick}
   if err:=json.Unmarshal(rec.Body.Bytes(),&result);rec.Code!=200||err!=nil||result.Fresh!=fresh||result.Source!="upstream"||len(result.Candles)!=10{t.Fatal("latest contract",rec.Code,err,result)}
  }
- if len(p.counts)!=2||p.counts[0]!=10||p.counts[1]!=10{t.Fatal("fresh latest used cache",p.counts)}
+ if len(p.counts)!=2||p.counts[0]!=10||p.counts[1]!=candleAuditPage{t.Fatal("fresh latest did not perform independent vendor query",p.counts)}
 }
