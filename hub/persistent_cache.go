@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -111,18 +112,41 @@ func(g *MarketGateway) persistentKey(ctx context.Context,symbol string,period Pe
 	// request. Disconnected or unidentified accounts cannot read disk data.
 	meta,err:=g.upstream.Meta(ctx)
 	if err!=nil || !meta.Ready || meta.Status!="connected" || meta.MemberID==nil || *meta.MemberID<=0 || meta.QuoteLevel=="" { return persistence.Series{},0,false }
-	// Expired packages must not silently reuse a prior permission scope.
-	for _,pkg:=range meta.Packages {
-		if pkg.EndAt=="" { continue }
-		end,e:=time.Parse(time.RFC3339Nano,pkg.EndAt)
-		if e!=nil || !end.After(g.now()) { return persistence.Series{},0,false }
-	}
+	keys,ok:=persistentEntitlementKeys(meta.Packages,g.now())
+	if !ok{return persistence.Series{},0,false}
+	// Version the permission identity separately from the feed semantics.
+	// Old metadata-derived namespaces remain isolated; never alias/migrate them.
 	semantic:="longbridge-ws/raw-us-1m/v1"
 	if period!=Period1m {semantic="longbridge-ws/raw-us-native/v1"}
-	raw,err:=json.Marshal([]any{semantic,g.config.Region,*meta.MemberID,meta.QuoteLevel,meta.Packages})
+	raw,err:=json.Marshal([]any{"entitlement-keyset/v2",semantic,g.config.Region,*meta.MemberID,meta.QuoteLevel,keys})
 	if err!=nil { return persistence.Series{},0,false }
 	key:=persistence.Series{Namespace:fmt.Sprintf("%x",sha256.Sum256(raw)),Symbol:symbol,Period:string(period),Adjust:string(adjust),Session:string(session)}
 	return key,meta.Epoch,true
+}
+
+// Package keys identify the currently authorized products. Presentation text,
+// order and renewed validity windows are not identity. Validate every supplied
+// window before canonicalizing; never let an expired or malformed duplicate
+// silently disappear. Do not infer permission from a previously cached profile.
+func persistentEntitlementKeys(packages []UpstreamPackageInfo,now time.Time)([]string,bool){
+	keys:=make([]string,0,len(packages))
+	for _,pkg:=range packages{
+		if strings.TrimSpace(pkg.Key)==""{return nil,false}
+		var start,end time.Time
+		var err error
+		if pkg.StartAt!=""{
+			start,err=time.Parse(time.RFC3339Nano,pkg.StartAt)
+			if err!=nil||start.After(now){return nil,false}
+		}
+		if pkg.EndAt!=""{
+			end,err=time.Parse(time.RFC3339Nano,pkg.EndAt)
+			if err!=nil||!end.After(now){return nil,false}
+		}
+		if !start.IsZero()&&!end.IsZero()&&!start.Before(end){return nil,false}
+		keys=append(keys,pkg.Key)
+	}
+	slices.Sort(keys)
+	return slices.Compact(keys),true
 }
 
 func(g *MarketGateway) observe(ctx context.Context,k persistence.Series,epoch int64) *cacheObservation {
