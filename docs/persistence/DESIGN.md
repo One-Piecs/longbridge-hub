@@ -50,3 +50,5 @@ See docs/persistence/REAL_ACCEPTANCE.md for recorded CI measurements and a bound
 
 ## M4d candidate gate and write-path regression
 Run 49958077261 passed ordinary tests and performance but failed Race-mode 5m restart tail reuse ([60,60] instead of [60,20]); no data race report, exact cause unconfirmed. Reduce proven transaction SQL calls by bounded 64-row UPSERT chunks, same transaction, revision semantics and coverage count unchanged; no-proof row invalidation remains per-row. Add explicit cold seed proof diagnostics and five repeat Race restart runs. No timeout or performance threshold changed. CI artifact packaging is downstream of all correctness/performance/build jobs; no formal release. Real vendor and entitlement validation still outstanding.
+
+Workflow run 49958529971 was rejected before jobs started due to duplicate job keys introduced during workflow editing. Corrected the job layout and exact repeat-test regex without changing gates.
