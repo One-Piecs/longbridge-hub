@@ -58,7 +58,7 @@ func(g *MarketGateway) rejectVendorPage(ctx context.Context,symbol string,period
  // If admission could not identify a trusted scope, fail closed for
  // persistent reuse rather than guessing an account or time envelope.
  if o==nil{g.persistent.unsafe.Store(true);return}
- k,epoch,ok:=g.persistentKey(ctx,symbol,period,adjust,session)
+ k,epoch,ok:=g.cachedPersistentKey(ctx,symbol,period,adjust,session)
  if !ok||k!=o.key||epoch!=o.epoch{
   // A different account/epoch cannot authorize mutation of the old scope.
   g.persistent.unsafe.Store(true)
@@ -72,13 +72,18 @@ func(g *MarketGateway) rejectVendorPage(ctx context.Context,symbol string,period
 
 // A cache key captured before an integrity event can never become a hit
 // again. On dirty/unsafe state skip the TTL path rather than caching fallback.
-func(g *MarketGateway) candleTTLKey(base,symbol string,period PeriodKey,adjust AdjustMode)(string,*atomicTTLSlot,uint64,bool){
+func(g *MarketGateway) candleTTLKey(ctx context.Context,base,symbol string,period PeriodKey,adjust AdjustMode,session SessionMode)(string,*atomicTTLSlot,uint64,bool){
  slot:=g.persistentTTLSlot(symbol,period,adjust)
  if slot==nil{return base,nil,0,true}
  v:=slot.load()
- epoch:=int64(0)
- if up,ok:=g.upstream.(interface{UpstreamEpoch() int64});ok{epoch=up.UpstreamEpoch()}
- return fmt.Sprintf("%s:integrity:%d:%d",base,epoch,v),slot,v,!g.persistent.unsafe.Load()&&g.persistent.dirtyPending.Load()==0
+ k,epoch,ok:=g.cachedPersistentKey(ctx,symbol,period,adjust,session)
+ if !ok{return base+":unscoped",slot,v,false}
+ return fmt.Sprintf("%s:integrity:%s:%d:%d",base,k.Namespace,epoch,v),slot,v,slot.load()==v
+}
+
+func(g *MarketGateway) sameCandleTTLKey(ctx context.Context,key,base,symbol string,period PeriodKey,adjust AdjustMode,session SessionMode)bool{
+ current,_,_,ok:=g.candleTTLKey(ctx,base,symbol,period,adjust,session)
+ return ok&&current==key
 }
 
 
@@ -96,7 +101,7 @@ func(g *MarketGateway) compareFreshPage(ctx context.Context,result freshCandleRe
  if end==0||end>1000{return}
  rows=rows[:end]
  for i,b:=range rows{if !eligibleDiskRow(b,session)||(i>0&&b.Time<=rows[i-1].Time){return}}
- k,epoch,ok:=g.persistentKey(ctx,o.key.Symbol,period,AdjustNone,session)
+ k,epoch,ok:=g.cachedPersistentKey(ctx,o.key.Symbol,period,AdjustNone,session)
  if !ok||k!=o.key||epoch!=o.epoch{return}
  io,cancel:=context.WithTimeout(context.WithoutCancel(ctx),persistentIOTimeout);defer cancel()
  count,err:=g.persistent.store.CompareObservedPage(io,k,o.cut,toDisk(rows))

@@ -529,13 +529,15 @@ func (g *MarketGateway) GetFreshCandlesticks(ctx context.Context, symbol string,
 
 func (g *MarketGateway) getCandlesticks(ctx context.Context, symbol string, period PeriodKey, count int, adjust AdjustMode, session SessionMode, priority Priority, fresh bool) (KlineResult, error) {
 	baseKey := fmt.Sprintf("%s:%s:%d:%s:%s", symbol, period, count, adjust, session)
-	cacheKey,slot,version,ttlOK:=g.candleTTLKey(baseKey,symbol,period,adjust)
 	if !fresh {
 		if liveBars, ok := g.Subscriptions.GetLiveCandlesticks(symbol, period, count, adjust, session); ok {
 			return KlineResult{Candles: liveBars, Source: "stream"}, nil
 		}
+	}
+	cacheKey,slot,version,ttlOK:=g.candleTTLKey(ctx,baseKey,symbol,period,adjust,session)
+	if !fresh {
 		if ttlOK {
-			if cached,ok:=g.klineCache.Get(cacheKey);ok && (slot==nil||slot.load()==version){
+			if cached,ok:=g.klineCache.Get(cacheKey);ok && (slot==nil||g.sameCandleTTLKey(ctx,cacheKey,baseKey,symbol,period,adjust,session)){
 				return KlineResult{Candles:cached,Source:"cache"},nil
 			}
 		}
@@ -549,6 +551,10 @@ func (g *MarketGateway) getCandlesticks(ctx context.Context, symbol string, peri
 		result,coalesced,err=g.freshCandles.fetch(ctx,symbol,period,count,adjust,session,priority)
 		bars=result.rows
 		if err==nil{g.compareFreshPage(ctx,result)}
+	} else if slot!=nil&&!ttlOK{
+		// Unknown permission scope must not join an older scoped request
+		// or share unscoped results across an account transition.
+		bars,err=g.persistentLatest(ctx,symbol,period,count,adjust,session,priority)
 	} else {
 		bars,coalesced,err=g.sfCandles.DoPriority(ctx, cacheKey, priority, func(c context.Context) ([]NormalizedCandlestick, error) {
 			return g.persistentLatest(c, symbol, period, count, adjust, session, priority)
@@ -565,7 +571,7 @@ func (g *MarketGateway) getCandlesticks(ctx context.Context, symbol string, peri
 		if slot.load()==version{slot.bump()}
 		// The response remains fresh; the next ordinary read independently
 		// validates its cache. Never republish an old in-flight response.
-	}else if ttlOK && (slot==nil||slot.load()==version){
+	}else if ttlOK && (slot==nil||g.sameCandleTTLKey(ctx,cacheKey,baseKey,symbol,period,adjust,session)){
 		g.klineCache.Set(cacheKey,sorted,klineTTL(period))
 	}
 	return KlineResult{

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -120,12 +121,31 @@ type cacheObservation struct {
 }
 
 func(g *MarketGateway) persistentKey(ctx context.Context,symbol string,period PeriodKey,adjust AdjustMode,session SessionMode) (persistence.Series,int64,bool) {
+	return g.persistentKeyWithMeta(ctx,symbol,period,adjust,session,false)
+}
+
+func(g *MarketGateway) cachedPersistentKey(ctx context.Context,symbol string,period PeriodKey,adjust AdjustMode,session SessionMode) (persistence.Series,int64,bool) {
+	return g.persistentKeyWithMeta(ctx,symbol,period,adjust,session,true)
+}
+
+func(g *MarketGateway) persistentKeyWithMeta(ctx context.Context,symbol string,period PeriodKey,adjust AdjustMode,session SessionMode,cachedOnly bool) (persistence.Series,int64,bool) {
 	p:=g.persistent
 	if p==nil || p.store==nil || p.unsafe.Load() || p.dirtyPending.Load()!=0 || !persistentNativePeriod(period) || adjust!=AdjustNone || MustDetectMarket(symbol)!=MarketUS { return persistence.Series{},0,false }
-	// Meta is the existing account/entitlement snapshot, not a new history
-	// request. Disconnected or unidentified accounts cannot read disk data.
-	meta,err:=g.upstream.Meta(ctx)
+	// Native hot reads never issue QueryUserQuoteProfile. On a cold
+	// observation keep the existing bounded upstream Meta refresh path.
+	var meta UpstreamMeta
+	var err error
+	if source,ok:=g.upstream.(interface{CachedPersistentMeta()(UpstreamMeta,bool)});ok{
+		var valid bool
+		meta,valid=source.CachedPersistentMeta()
+		if !valid{
+			if cachedOnly{return persistence.Series{},0,false}
+			meta,err=g.upstream.Meta(ctx)
+		}
+	}else{meta,err=g.upstream.Meta(ctx)}
 	if err!=nil || !meta.Ready || meta.Status!="connected" || meta.MemberID==nil || *meta.MemberID<=0 || meta.QuoteLevel=="" { return persistence.Series{},0,false }
+	if meta.RecoveryState!=""&&meta.RecoveryState!=RecoveryStateConnected&&meta.RecoveryState!=RecoveryStateReady{return persistence.Series{},0,false}
+	if source,ok:=g.upstream.(interface{UpstreamEpoch()int64});ok&&source.UpstreamEpoch()!=meta.Epoch{return persistence.Series{},0,false}
 	keys,ok:=persistentEntitlementKeys(meta.Packages,g.now())
 	if !ok{return persistence.Series{},0,false}
 	// Version the permission identity separately from the feed semantics.
@@ -209,7 +229,7 @@ func(g *MarketGateway) observeWithAudit(ctx context.Context,k persistence.Series
 }
 
 func(g *MarketGateway) sameCacheScope(ctx context.Context,o *cacheObservation) bool {
-	k,epoch,ok:=g.persistentKey(ctx,o.key.Symbol,PeriodKey(o.key.Period),AdjustMode(o.key.Adjust),SessionMode(o.key.Session))
+	k,epoch,ok:=g.cachedPersistentKey(ctx,o.key.Symbol,PeriodKey(o.key.Period),AdjustMode(o.key.Adjust),SessionMode(o.key.Session))
 	return ok && k==o.key && epoch==o.epoch && !g.persistent.unsafe.Load() && g.persistent.dirtyPending.Load()==0 && g.persistent.dirtyVersion.Load()==o.dirtyVersion
 }
 
@@ -428,7 +448,7 @@ func(g *MarketGateway) persistentHistoryRead(ctx context.Context,opts HistoryKli
 	if g.persistent==nil || g.persistent.store==nil { return nil,false }
 	r,ok:=g.historyDiskRange(opts)
 	if !ok { return nil,false }
-	k,epoch,ok:=g.persistentKey(ctx,opts.Symbol,opts.Period,opts.Adjust,opts.Session)
+	k,epoch,ok:=g.cachedPersistentKey(ctx,opts.Symbol,opts.Period,opts.Adjust,opts.Session)
 	if !ok { return nil,false }
 	version:=g.persistent.dirtyVersion.Load()
 	plan,ok:=g.planHistory(ctx,k,r)

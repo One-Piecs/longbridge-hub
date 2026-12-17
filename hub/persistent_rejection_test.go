@@ -69,11 +69,11 @@ func TestTailErrorDoesNotRetryFullPage(t *testing.T){
 func TestTTLVersionOldKeyUnreachable(t *testing.T){
  cfg,p,now:=persistentFixture(t)
  g:=NewMarketGateway(MarketGatewayOptions{Upstream:p,Config:cfg,Now:func()time.Time{return now}});defer g.Close()
- key,slot,version,ok:=g.candleTTLKey("base","SOXL.US",Period1m,AdjustNone)
+ key,slot,version,ok:=g.candleTTLKey(context.Background(),"base","SOXL.US",Period1m,AdjustNone,SessionAll)
  if !ok||slot==nil{t.Fatal("slot")}
  slot.bump()
  g.klineCache.Set(key,p.rows[:1],time.Minute)
- next,_,v,ok:=g.candleTTLKey("base","SOXL.US",Period1m,AdjustNone)
+ next,_,v,ok:=g.candleTTLKey(context.Background(),"base","SOXL.US",Period1m,AdjustNone,SessionAll)
  if !ok||v==version||next==key{t.Fatal("version not fenced")}
  if _,hit:=g.klineCache.Get(next);hit{t.Fatal("stale cache key hit")}
 }

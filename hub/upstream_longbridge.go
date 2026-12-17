@@ -233,6 +233,7 @@ type LongbridgeUpstream struct {
 	listeners         UpstreamListeners
 	cachedMeta        *UpstreamMeta
 	metaExp           time.Time
+	metaRequest       atomic.Uint64 // latest started profile refresh
 	closed            bool
 	pushWorkerStarted bool
 	lastPanicLogUnix  atomic.Int64
@@ -989,6 +990,25 @@ func (u *LongbridgeUpstream) wsDo(ctx context.Context, cmd quotev1.Command, req 
 	return nil
 }
 
+// CachedPersistentMeta never performs wire I/O. A profile is evidence for
+// only the transport generation on which it was fetched.
+func (u *LongbridgeUpstream) CachedPersistentMeta() (UpstreamMeta,bool) {
+	u.mu.RLock()
+	epoch:=u.epoch.Load()
+	if u.closed||u.client==nil||u.authStatus!="connected"||u.cachedMeta==nil||
+		u.cachedMeta.Epoch!=epoch||!time.Now().Before(u.metaExp){
+		u.mu.RUnlock()
+		return UpstreamMeta{},false
+	}
+	meta:=cloneMeta(*u.cachedMeta)
+	u.mu.RUnlock()
+	meta=u.withTransportState(meta)
+	if meta.Epoch!=epoch||(meta.RecoveryState!=RecoveryStateConnected&&meta.RecoveryState!=RecoveryStateReady){
+		return UpstreamMeta{},false
+	}
+	return meta,true
+}
+
 func (u *LongbridgeUpstream) Meta(ctx context.Context) (UpstreamMeta, error) {
 	u.mu.RLock()
 	if u.client == nil {
@@ -1002,12 +1022,16 @@ func (u *LongbridgeUpstream) Meta(ctx context.Context) (UpstreamMeta, error) {
 		u.mu.RUnlock()
 		return u.withTransportState(meta), nil
 	}
-	if u.cachedMeta != nil && time.Now().Before(u.metaExp) {
+	epoch:=u.epoch.Load()
+	if u.cachedMeta != nil && u.cachedMeta.Epoch==epoch && time.Now().Before(u.metaExp) {
 		meta := cloneMeta(*u.cachedMeta)
 		u.mu.RUnlock()
-		return u.withTransportState(meta), nil
+		meta=u.withTransportState(meta)
+		if meta.Epoch!=epoch{return UpstreamMeta{},NewHubError(503,"UPSTREAM_UNAVAILABLE","profile transport generation changed")}
+		return meta,nil
 	}
 	authMode := u.authMode
+	request:=u.metaRequest.Add(1)
 	u.mu.RUnlock()
 
 	var resp quotev1.UserQuoteProfileResponse
@@ -1054,12 +1078,19 @@ func (u *LongbridgeUpstream) Meta(ctx context.Context) (UpstreamMeta, error) {
 	}
 
 	u.mu.Lock()
+	if u.closed||u.client==nil||u.authStatus!="connected"||u.epoch.Load()!=epoch||u.metaRequest.Load()!=request{
+		u.mu.Unlock()
+		return UpstreamMeta{},NewHubError(503,"UPSTREAM_UNAVAILABLE","profile observation superseded")
+	}
+	meta.Epoch=epoch
 	cached := cloneMeta(meta)
 	u.cachedMeta = &cached
 	u.metaExp = time.Now().Add(metaCacheTTL)
 	u.mu.Unlock()
 
-	return u.withTransportState(meta), nil
+	meta=u.withTransportState(meta)
+	if meta.Epoch!=epoch{return UpstreamMeta{},NewHubError(503,"UPSTREAM_UNAVAILABLE","profile transport generation changed")}
+	return meta,nil
 }
 
 func cloneMeta(m UpstreamMeta) UpstreamMeta {

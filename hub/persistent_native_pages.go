@@ -54,7 +54,7 @@ func(g *MarketGateway) persistentPageRead(ctx context.Context,opts HistoryKlineO
 	if g.persistent==nil || g.persistent.store==nil{return nil,false}
 	request,anchor,n,ok:=g.nativePageRequest(opts)
 	if !ok{return nil,false}
-	k,epoch,ok:=g.persistentKey(ctx,opts.Symbol,opts.Period,opts.Adjust,opts.Session)
+	k,epoch,ok:=g.cachedPersistentKey(ctx,opts.Symbol,opts.Period,opts.Adjust,opts.Session)
 	if !ok{return nil,false}
 	version:=g.persistent.dirtyVersion.Load()
 	io,cancel:=context.WithTimeout(ctx,persistentIOTimeout)
