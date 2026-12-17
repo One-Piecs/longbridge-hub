@@ -48,22 +48,14 @@ func revokeAuditSibling(ctx context.Context,tx *sql.Tx,k Series,r Range)error{
 // audit committed. The sibling generation check happens before source writes.
 func reconcileAuditSibling(ctx context.Context,tx *sql.Tx,source Series,r Range,bars []Bar)error{
  k:=auditSibling(source)
- // An intraday-only audit says nothing about other sessions in the all view.
- expected:=make(map[pageIdentity]Bar,len(bars))
- for _,b:=range bars{if b.Session=="Intraday"{expected[pageIdentity{b.Time,b.Session}]=b}}
- rows,err:=tx.QueryContext(ctx,"SELECT bar_time,trade_session,open,high,low,close,volume,turnover FROM candle_bars WHERE "+where+" AND bar_time BETWEEN ? AND ? AND trade_session='Intraday'",append(k.args(),r.From,r.To)...)
+ // A sibling offset page can cover a shorter or longer calendar span.
+ // An observed identity outside its retained envelope is not evidence
+ // that its page omitted a row. Use the same bounded common-session
+ // comparison as a successful fresh observation. Existing mismatches
+ // and omissions inside the observed envelope still revoke proof.
+ changed,err:=observedConflict(ctx,tx,k,r,bars,true)
  if err!=nil{return err}
- changed:=false
- for rows.Next(){
-  var b Bar
-  if err=rows.Scan(&b.Time,&b.Session,&b.Open,&b.High,&b.Low,&b.Close,&b.Volume,&b.Turnover);err!=nil{rows.Close();return err}
-  id:=pageIdentity{b.Time,b.Session}
-  want,ok:=expected[id]
-  if !ok||!equalPageValue(want,b){changed=true}
-  delete(expected,id)
- }
- err=rows.Err();rows.Close();if err!=nil{return err}
- if changed||len(expected)>0{return revokeAuditSibling(ctx,tx,k,r)}
+ if changed{return revokeAuditSibling(ctx,tx,k,r)}
  _,err=advance(ctx,tx,k)
  return err
 }

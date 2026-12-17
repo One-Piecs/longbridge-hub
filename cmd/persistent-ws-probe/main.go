@@ -57,7 +57,16 @@ type frame struct {
  From, To int64
  Preview *preview
 }
+// Redacted validation context: no actual price, raw frame or credential.
+type barFailure struct {
+ Frame, Sequence, Session, Quality, Reason string
+ Time, Revision int64
+ Confirmed *bool
+ ZeroOHLC, NonPositiveOHLC int
+ VolumePositive bool
+}
 type stats struct {
+ Failure *barFailure `json:",omitempty"`
  Session string
  EffectiveSession string
  HubCommit string
@@ -90,6 +99,18 @@ func checkBar(b bar, session string) error {
  return nil
 }
 
+func(s *state) checkFrameBar(f frame,b bar,confirmed *bool)error{
+ err:=checkBar(b,s.Session)
+ if err==nil{return nil}
+ failure:=&barFailure{Frame:f.Type,Sequence:f.Sequence,Session:b.Session,Quality:b.Quality,Reason:err.Error(),Time:b.Time,Revision:b.Revision,Confirmed:confirmed,VolumePositive:b.Volume>0}
+ for _,v:=range []float64{b.Open,b.High,b.Low,b.Close}{
+  if v==0{failure.ZeroOHLC++}
+  if v<=0{failure.NonPositiveOHLC++}
+ }
+ s.Failure=failure
+ return err
+}
+
 func(s *state) accept(f frame) error {
  if f.Type=="pong"||f.Type=="ping"{return nil}
  n,err:=strconv.ParseUint(f.Sequence,10,64)
@@ -119,7 +140,7 @@ func(s *state) accept(f frame) error {
   if len(f.Candlesticks)==0{return errors.New("empty snapshot")}
   last:=int64(0)
   for _,r:=range f.Candlesticks{
-   if err:=checkBar(r.Candlestick,s.Session);err!=nil{return err}
+   if err:=s.checkFrameBar(f,r.Candlestick,r.IsConfirmed);err!=nil{return err}
    if r.Candlestick.Time<=last||r.IsConfirmed==nil||r.FinalKnown==nil||r.Revision!=r.Candlestick.Revision{return errors.New("invalid snapshot row ordering/finality")}
    if *r.IsConfirmed!=*r.FinalKnown||(*r.FinalKnown&&r.Quality!="CONFIRMED")||(!*r.FinalKnown&&r.Quality!="PROVISIONAL"){return errors.New("snapshot finality contradiction")}
    last=r.Candlestick.Time
@@ -127,7 +148,7 @@ func(s *state) accept(f frame) error {
   s.Snapshots++;s.SnapshotRows+=len(f.Candlesticks)
  case "candlestick":
   if s.Snapshots==0||f.Symbol!=symbol||f.Period!="1m"||f.IsConfirmed==nil{return errors.New("push before snapshot or wrong series")}
-  if err:=checkBar(f.Candlestick,s.Session);err!=nil{return err};s.Pushes++;if *f.IsConfirmed{s.Confirmed++}
+  if err:=s.checkFrameBar(f,f.Candlestick,f.IsConfirmed);err!=nil{return err};s.Pushes++;if *f.IsConfirmed{s.Confirmed++}
  case "candle_price_preview":
   p:=f.Preview
   if p==nil{return errors.New("missing nested preview")}
@@ -139,7 +160,7 @@ func(s *state) accept(f frame) error {
  case "candle_reconcile_needed":
   if !s.ack||f.Symbol!=symbol||f.Period!="1m"{return errors.New("invalid reconciliation identity")}
   if !f.PendingOverflow&&(f.From<=0||f.To<f.From){return errors.New("invalid reconciliation range")}
-  for _,r:=range f.RepairedCandles{if err:=checkBar(r,s.Session);err!=nil{return err};if r.Revision<=0{return errors.New("repair lacks revision")}}
+  for _,r:=range f.RepairedCandles{if err:=s.checkFrameBar(f,r,nil);err!=nil{return err};if r.Revision<=0{return errors.New("repair lacks revision")}}
   for _,v:=range f.PendingTimes{if v<=0{return errors.New("invalid pending identity")}}
   s.Reconcile++;s.Repaired+=len(f.RepairedCandles);s.Pending+=len(f.PendingTimes);if f.PendingOverflow{s.Overflow++}
  case "upstream_reconnected":
@@ -176,7 +197,7 @@ func observe(ctx context.Context,token,session string,seconds time.Duration,read
  dialer:=websocket.Dialer{HandshakeTimeout:8*time.Second}
  header:=http.Header{};if token!=""{header.Set("Authorization","Bearer "+token)}
  c,resp,err:=dialer.DialContext(ctx,"ws://"+base+"/v1/stream?protocol=reliable-v1",header)
- if err!=nil{if resp!=nil&&resp.Body!=nil{resp.Body.Close()};bad("stream handshake failed");return}
+ if err!=nil{if resp!=nil&&resp.Body!=nil{resp.Body.Close()};if resp!=nil{bad(fmt.Sprintf("stream handshake failed (HTTP %d)",resp.StatusCode))}else{bad("stream handshake failed")};return}
  defer c.Close();c.SetReadLimit(4<<20)
  if c.WriteJSON(map[string]string{"action":"subscribe_candlesticks","symbol":symbol,"period":"1m","session":session})!=nil{bad("subscription send failed");return}
  deadline:=time.Now().Add(seconds)

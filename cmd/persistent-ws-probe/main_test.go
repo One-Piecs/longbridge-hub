@@ -84,3 +84,14 @@ func TestAuditSkipDiagnosticsDistinguishAbsentFromZero(t *testing.T){
  v=verdict(outcome{},outcome{},before,after)
  if v["audit_skipped"].(map[string]any)["epoch"]!=int64(3){t.Fatal(v)}
 }
+
+
+func TestInvalidPriceDiagnosticDoesNotRelaxGate(t *testing.T){
+ s:=state{stats:stats{Session:"all",Snapshots:1},connection:"one",epoch:"p-1",sequence:3,ack:true}
+ var f frame
+ raw:=`{"type":"candlestick","connectionId":"one","streamEpoch":"p-1","sequence":"4","symbol":"SOXL.US","period":"1m","isConfirmed":false,"candlestick":{"time":60,"timestamp":"1970-01-01T00:01:00Z","open":0,"high":0,"low":0,"close":0,"volume":12,"session":"Overnight","quality":"PROVISIONAL"}}`
+ if err:=json.Unmarshal([]byte(raw),&f);err!=nil{t.Fatal(err)}
+ if err:=s.accept(f);err==nil{t.Fatal("invalid price accepted")}
+ v:=s.Failure
+ if v==nil||v.Frame!="candlestick"||v.Sequence!="4"||v.ZeroOHLC!=4||v.NonPositiveOHLC!=4||!v.VolumePositive||v.Confirmed==nil||*v.Confirmed||v.Reason!="invalid price"{t.Fatalf("missing redacted diagnostics: %+v",v)}
+}
