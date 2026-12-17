@@ -76,3 +76,27 @@ Operator-reported macOS arm64 acceptance of candidate 2a65b92 (CI 49964778807), 
 Mean cold 224.706125ms, mean warm 4.261ms, ratio 52.7355x. Warm max 5.555ms; eight samples are not a statistically robust P95 gate. Cold vendor history calls 8; warm vendor history calls 0, inferred from the probe PASS criteria. This closes the operator-reported real fixed-history restart-reuse subgate for these eight queries. Original JSON evidence and database remain with operator; not independently inspected here. Namespace cardinality and row count after v2 not re-measured. No raw quotes, credentials, or account identifiers committed.
 
 Keep candidate behavior frozen for this subgate. This does not establish arbitrary cursor/gap-fill coverage, real latest-tail reuse across closures, real WS repair/reconnect, crash recovery on native OS, Windows native runtime, licensing, or OpenBar integration. Native SOXS 5m opening-price inconsistency remains open independently. No default enablement, main merge, production replacement, or release.
+
+
+## M4d remaining independent probes (no production behavior changes)
+
+Keep 2a65b92 and its passing DB/report frozen. Use a separate dedicated empty database named market-advanced-test.db on the same loopback test port 44131. The advanced script imports persistent-cache-probe.py in its own directory. It reuses the validated 200-row cold-history-v2.json baseline (not the older failed run). No raw quote evidence, token or account identifier is written. No automatic process killing, restart, credential changes or production use.
+
+### Internal gap: 4 native 1m series
+For each SOXL/SOXS and all/intraday, seed indices 0..94 and 100..199 of the known dense 200-row RTH window (5 missing rows), then request all 200, then repeat. PASS requires one history token per seed, one gap-fill/hit and one history token on merge, exact seed overlaps and exact full cold-baseline digest, then zero history tokens and one hit on replay. Four series: 16 local requests, 12 history tokens. Existing planner computes a 7-row subrequest (5 missing + 2 overlaps); this row count is inferred from source/CI regression, not independently measured by live wire telemetry. No claim of arbitrary gaps or other periods.
+```sh
+python3 persistent-cache-advanced-probe.py --confirm-dedicated --mode gap --baseline cold-history-v2.json --output gap-v2.json
+```
+
+### Active latest tail: separate optional step
+Prefer SOXL 1m all, after at least 60 contiguous minutes of the same active trading session, away from transitions. 60-row normal seed, different 40-row normal request bypasses the identical L1 key, then 40-row fresh comparison. PASS requires one actual latest wire token and one persistent tail merge/hit on normal, one actual wire token and fresh/upstream on fresh, at least 38 shared closed rows, zero mismatches. Expected vendor tail size 20 inferred from source, not an independently measured wire count. Incompatible/sparse/stale seed or absent merge is INCONCLUSIVE; bad freshness or mismatched closed rows FAIL. No waiting loop or retries. Do not run against production.
+```sh
+python3 persistent-cache-advanced-probe.py --confirm-dedicated --mode latest --output latest-tail-v2.json
+```
+
+### Abnormal process exit: only after gap PASS, only on disposable test instance
+Optional separate step: operator identifies and kills **only** the isolated test Hub process without graceful shutdown (not production, not a name-based kill); then restarts the same binary/config/DB. Do not kill during writes intentionally for this gate. Before any market requests after restart, require read-only DB counts: active run marker, at least 800 retained rows, zero page and dense proofs. Revalidate four baseline series with one history token each, then identical zero-wire replay. The kill itself is operator-confirmed, not independently executed or verified by script. Check same DB/path, no other clients. No power-loss or disk-full claim.
+```sh
+python3 persistent-cache-advanced-probe.py --confirm-dedicated --confirm-test-process-killed --mode crash-check --db market-advanced-test.db --baseline cold-history-v2.json --gap-evidence gap-v2.json --output crash-v2.json
+```
+Keep all reports separate. Only 16/3/8 maximum local market requests respectively; health checks excluded. Real WS/reconnect, authorized data retention, native-data defect and OpenBar integration remain separate gates.
