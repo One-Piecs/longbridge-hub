@@ -174,6 +174,8 @@ type MarketGateway struct {
 	sfNews        *Singleflight[[]NormalizedNewsItem]
 	sfStockDetail *Singleflight[NormalizedStockDetail]
 
+	freshHistoryKeyOnce sync.Once
+	freshHistoryKey [32]byte
 	histMu                  sync.Mutex
 	historyUnsupportedUntil time.Time
 }

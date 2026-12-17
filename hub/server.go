@@ -306,7 +306,12 @@ func (s *HubServer) routesHandler() http.Handler {
 		case "/v1/kline/reconstruction-diagnostic":
 			s.handleReconstructionDiagnostic(w,r,headOnly)
 
+		case "/v1/kline/cache-capabilities":
+			s.handleCacheCapabilities(w,r,headOnly)
+
 		case "/v1/kline/history":
+			fresh,err:=parseFreshHistoryQuery(q)
+			if err!=nil{s.handleRouteError(w,err);return}
 			strict := false
 			if contracts, present := q["contract"]; present {
 				if len(contracts) != 1 || contracts[0] != "strict-v1" {
@@ -390,7 +395,7 @@ func (s *HubServer) routesHandler() http.Handler {
 				s.handleRouteError(w, err)
 				return
 			}
-			candles, coalesced, err := s.gateway.GetHistoryCandlesticks(ctx, HistoryKlineOptions{
+			opts:=HistoryKlineOptions{
 				Symbol:   symbol,
 				Period:   period,
 				Adjust:   adjust,
@@ -402,7 +407,15 @@ func (s *HubServer) routesHandler() http.Handler {
 				Datetime: datetime,
 				Count:    count,
 				Priority: priority,
-			})
+			}
+			var candles []NormalizedCandlestick
+			var coalesced bool
+			var observation FreshHistoryObservation
+			if fresh{
+				candles,observation,err=s.gateway.GetFreshHistoryCandlesticks(ctx,opts,q.Get("scope"),q.Get("requestId"))
+			}else{
+				candles,coalesced,err=s.gateway.GetHistoryCandlesticks(ctx,opts)
+			}
 			if err != nil {
 				s.handleRouteError(w, err)
 				return
@@ -425,6 +438,12 @@ func (s *HubServer) routesHandler() http.Handler {
 			}
 			if strict {
 				payload["contract"] = "strict-v1"
+			}
+			if fresh{
+				if !s.gateway.freshHistoryScopeCurrent(ctx,opts,observation.Scope){s.handleRouteError(w,changedCandleScope());return}
+				payload["fresh"]=true
+				payload["source"]="upstream"
+				payload["observation"]=observation
 			}
 			s.writeJSON(w, http.StatusOK, payload, headOnly)
 
