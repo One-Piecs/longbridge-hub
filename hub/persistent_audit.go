@@ -54,7 +54,7 @@ func(p *persistentCache) applyDirty(d diskDirty) {
 // This runs only on the existing single low-priority audit worker, outside
 // h.mu. Reserve the durable observation before the actual vendor fetch.
 func(g *MarketGateway) beginPersistentAudit(ctx context.Context,symbol string,period PeriodKey,session SessionMode,epoch int64)*cacheObservation {
-	if period!=Period1m{return nil}
+	if persistentStep(period)<=0{return nil}
 	k,e,ok:=g.persistentKey(ctx,symbol,period,AdjustNone,session)
 	if !ok || e!=epoch {return nil}
 	return g.observe(ctx,k,e)
@@ -63,15 +63,19 @@ func(g *MarketGateway) beginPersistentAudit(ctx context.Context,symbol string,pe
 func(g *MarketGateway) finishPersistentAudit(ctx context.Context,o *cacheObservation,rows []NormalizedCandlestick) {
 	if o==nil || !g.sameCacheScope(ctx,o) {return}
 	rows=sortCandlesCopy(rows)
+	step:=persistentStep(PeriodKey(o.key.Period))
+	if step<=0{return}
 	end:=len(rows)
-	for end>0 && rows[end-1].Time>o.start.Unix()-75 {end--}
+	for end>0 && rows[end-1].Time>o.start.Unix()-step-15 {end--}
 	if end==0{return}
 	// Only exact dense closed vendor pages establish coverage. A sparse page
 	// invalidates its bounded range, rather than asserting no-trade intervals.
 	closed:=rows[:end]
 	r:=persistence.Range{From:closed[0].Time,To:closed[len(closed)-1].Time}
 	o.wanted=r
-	if !exactHistoryRows(closed,r,SessionMode(o.key.Session)) {
+	valid:=nativeDenseRows(closed,SessionMode(o.key.Session),step)
+	if step==60 {valid=exactHistoryRows(closed,r,SessionMode(o.key.Session))}
+	if !valid {
 		g.invalidateHistory(ctx,o)
 		return
 	}

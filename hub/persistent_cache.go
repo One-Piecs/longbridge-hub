@@ -14,8 +14,8 @@ import (
 	"github.com/One-Piecs/longbridge-hub/v2/hub/persistence"
 )
 
-// M2 pilot deliberately restricts proof to dense raw US 1m vendor rows.
-// No inferred no-trade buckets, session projection, aggregation or fresh reads.
+// Dense proofs use raw native US intraday rows only. No inferred no-trade
+// buckets, session projection, aggregation or fresh reads.
 const persistentTail = 20
 const persistentProofAge = 24*time.Hour
 const persistentIOTimeout = 100*time.Millisecond
@@ -153,10 +153,19 @@ func eligibleDiskRow(b NormalizedCandlestick,session SessionMode) bool {
 		candleSessionMatches(session,b.Session)
 }
 
+func persistentStep(period PeriodKey) int64 {
+	if !persistentNativePeriod(period) || period==Period1d || period==Period1w{return 0}
+	return int64(periodMinutes(period))*60
+}
+
 func denseDiskRows(rows []NormalizedCandlestick,session SessionMode) bool {
-	if len(rows)==0 { return false }
+	return nativeDenseRows(rows,session,60)
+}
+
+func nativeDenseRows(rows []NormalizedCandlestick,session SessionMode,step int64) bool {
+	if len(rows)==0 || step<=0 { return false }
 	for i,b:=range rows {
-		if !eligibleDiskRow(b,session) || (i>0 && (b.Time!=rows[i-1].Time+60 || b.Session!=rows[i-1].Session)) { return false }
+		if !eligibleDiskRow(b,session) || (i>0 && (b.Time!=rows[i-1].Time+step || b.Session!=rows[i-1].Session)) { return false }
 	}
 	return true
 }
@@ -175,19 +184,19 @@ func fromDisk(rows []persistence.Bar) []NormalizedCandlestick {
 
 func(g *MarketGateway) readDisk(ctx context.Context,k persistence.Series,r persistence.Range) ([]NormalizedCandlestick,time.Time,bool) {
 	v,ok:=g.planHistory(ctx,k,r)
-	if !ok || v.missing!=0 || !denseDiskRows(v.rows,SessionMode(k.Session)) { return nil,time.Time{},false }
+	if !ok || v.missing!=0 || !nativeDenseRows(v.rows,SessionMode(k.Session),persistentStep(PeriodKey(k.Period))) { return nil,time.Time{},false }
 	return v.rows,v.age,true
 }
 
 // saveDense does not invent empty bars, and never renews the age of a
 // previously cached prefix merely because its recent overlap was checked.
 func(g *MarketGateway) saveDense(ctx context.Context,o *cacheObservation,rows []NormalizedCandlestick,verified time.Time) bool {
-	if o==nil || !denseDiskRows(rows,SessionMode(o.key.Session)) { return false }
+	if o==nil || !nativeDenseRows(rows,SessionMode(o.key.Session),persistentStep(PeriodKey(o.key.Period))) { return false }
 	return g.saveDiskProof(ctx,o,rows,verified)
 }
 
 func(g *MarketGateway) saveDiskProof(ctx context.Context,o *cacheObservation,rows []NormalizedCandlestick,verified time.Time) bool {
-	if o==nil || len(rows)==0 || !g.sameCacheScope(ctx,o) || rows[len(rows)-1].Time>o.start.Unix()-75 { return false }
+	if o==nil || len(rows)==0 || !g.sameCacheScope(ctx,o) || rows[len(rows)-1].Time>nativeClosedBefore(PeriodKey(o.key.Period),o.start) { return false }
 	io,cancel:=context.WithTimeout(ctx,persistentIOTimeout)
 	defer cancel()
 	proof:=persistence.Proof{Range:persistence.Range{From:rows[0].Time,To:rows[len(rows)-1].Time},Evidence:fmt.Sprintf("dense-v1:%d",verified.Unix())}
@@ -203,7 +212,8 @@ func(g *MarketGateway) wireLatest(ctx context.Context,symbol string,period Perio
 
 func(g *MarketGateway) persistentLatest(ctx context.Context,symbol string,period PeriodKey,count int,adjust AdjustMode,session SessionMode,priority Priority) ([]NormalizedCandlestick,error) {
 	full:=func()([]NormalizedCandlestick,error){return g.wireLatest(ctx,symbol,period,count,adjust,session,priority)}
-	if period!=Period1m{return full()}
+	step:=persistentStep(period)
+	if step<=0{return full()}
 	k,epoch,ok:=g.persistentKey(ctx,symbol,period,adjust,session)
 	if !ok || count<=0 || count>1000 { return full() }
 	o:=g.observe(ctx,k,epoch)
@@ -217,40 +227,61 @@ func(g *MarketGateway) persistentLatest(ctx context.Context,symbol string,period
 	o=g.observe(ctx,k,epoch)
 	rows,err:=full()
 	if err==nil && o!=nil {
-		closed:=closedDiskSuffix(sortCandlesCopy(rows),o.start,session)
-		g.saveDense(ctx,o,closed,o.start)
+		sorted:=sortCandlesCopy(rows)
+		closed:=nativeClosedSuffix(sorted,o.start,session,step)
+		// If the raw page is sparse, ambiguous or changes session, do not
+		// let prior proof inside the observed closed envelope survive silently.
+		end:=len(sorted)
+		for end>0 && sorted[end-1].Time>o.start.Unix()-step-15 {end--}
+		if end>0 && len(closed)!=end {
+			o.wanted=persistence.Range{From:sorted[0].Time,To:sorted[end-1].Time}
+			g.invalidateHistory(ctx,o)
+		} else {g.saveDense(ctx,o,closed,o.start)}
 	}
 	return rows,err
 }
 
 func closedDiskSuffix(rows []NormalizedCandlestick,at time.Time,session SessionMode) []NormalizedCandlestick {
+	return nativeClosedSuffix(rows,at,session,60)
+}
+
+func nativeClosedSuffix(rows []NormalizedCandlestick,at time.Time,session SessionMode,step int64) []NormalizedCandlestick {
+	if step<=0{return nil}
 	end:=len(rows)
-	for end>0 && rows[end-1].Time>at.Unix()-75 { end-- }
+	for end>0 && rows[end-1].Time>at.Unix()-step-15 { end-- }
 	start:=end
 	for start>0 {
 		b:=rows[start-1]
-		if !eligibleDiskRow(b,session) || (start<end && (rows[start].Time!=b.Time+60 || rows[start].Session!=b.Session)) { break }
+		if !eligibleDiskRow(b,session) || (start<end && (rows[start].Time!=b.Time+step || rows[start].Session!=b.Session)) { break }
 		start--
 	}
 	return rows[start:end]
 }
 
 func(g *MarketGateway) tryPersistentTail(ctx context.Context,o *cacheObservation,count int,priority Priority) ([]NormalizedCandlestick,bool) {
+	step:=persistentStep(PeriodKey(o.key.Period))
+	if step<=0{return nil,false}
 	io,cancel:=context.WithTimeout(ctx,persistentIOTimeout)
 	r,ok,err:=g.persistent.store.LatestEnvelope(io,o.key)
 	cancel()
 	if err!=nil { g.persistent.failures.Add(1);return nil,false }
-	if !ok || r.To<o.start.Unix()-persistentTail*60 || r.To-r.From<int64(count-persistentTail)*60 { return nil,false }
-	r.From=max(r.From,r.To-int64(count-1)*60)
+	if !ok || r.To<o.start.Unix()-persistentTail*step || r.To-r.From<int64(count-persistentTail)*step { return nil,false }
+	r.From=max(r.From,r.To-int64(count-1)*step)
 	old,age,ok:=g.readDisk(ctx,o.key,r)
 	if !ok { return nil,false }
 	k:=o.key
 	tail,err:=g.wireLatest(ctx,k.Symbol,PeriodKey(k.Period),persistentTail,AdjustMode(k.Adjust),SessionMode(k.Session),priority)
 	if err!=nil || len(tail)!=persistentTail { return nil,false }
 	tail=sortCandlesCopy(tail)
-	merged,ok:=mergeDenseTail(old,tail,count,SessionMode(k.Session))
-	if !ok { return nil,false }
-	closed:=closedDiskSuffix(merged,o.start,SessionMode(k.Session))
+	merged,ok:=mergeNativeTail(old,tail,count,SessionMode(k.Session),step)
+	if !ok {
+		// A contradictory overlapping wire page invalidates the prior proof
+		// before the original full fetch is attempted.
+		o.wanted=r
+		g.invalidateHistory(ctx,o)
+		return nil,false
+	}
+	closed:=nativeClosedSuffix(merged,o.start,SessionMode(k.Session),step)
 	if !g.saveDense(ctx,o,closed,age) { return nil,false }
 	g.persistent.hits.Add(1)
 	g.persistent.merges.Add(1)
@@ -258,7 +289,11 @@ func(g *MarketGateway) tryPersistentTail(ctx context.Context,o *cacheObservation
 }
 
 func mergeDenseTail(old,tail []NormalizedCandlestick,count int,session SessionMode) ([]NormalizedCandlestick,bool) {
-	if !denseDiskRows(old,session) || !denseDiskRows(tail,session) || tail[len(tail)-1].Time<old[len(old)-1].Time { return nil,false }
+	return mergeNativeTail(old,tail,count,session,60)
+}
+
+func mergeNativeTail(old,tail []NormalizedCandlestick,count int,session SessionMode,step int64) ([]NormalizedCandlestick,bool) {
+	if count<=0 || !nativeDenseRows(old,session,step) || !nativeDenseRows(tail,session,step) || tail[len(tail)-1].Time<old[len(old)-1].Time { return nil,false }
 	i:=len(old)-1
 	for i>=0 && old[i].Time>=tail[0].Time { i-- }
 	if i<0 || i==len(old)-1 { return nil,false }
@@ -268,7 +303,7 @@ func mergeDenseTail(old,tail []NormalizedCandlestick,count int,session SessionMo
 		if n>=len(tail) || !sameDiskBar(old[j],tail[n]) { return nil,false }
 	}
 	merged:=append(append([]NormalizedCandlestick{},old[:i+1]...),tail...)
-	if len(merged)<count || !denseDiskRows(merged,session) { return nil,false }
+	if len(merged)<count || !nativeDenseRows(merged,session,step) { return nil,false }
 	return merged[len(merged)-count:],true
 }
 

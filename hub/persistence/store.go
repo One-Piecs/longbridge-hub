@@ -296,7 +296,8 @@ type Fragments struct {
 }
 
 func (s *Store) ReadFragments(ctx context.Context,k Series,r Range) (Fragments,error) {
-	if !k.valid() || !r.valid() || r.To-r.From>7*24*3600 { return Fragments{},ErrInvalid }
+	step:=densePeriodSeconds(k.Period)
+	if !k.valid() || !r.valid() || step<=0 || r.To-r.From>=1000*step { return Fragments{},ErrInvalid }
 	tx,err:=s.db.BeginTx(ctx,nil)
 	if err!=nil { return Fragments{},err }
 	defer tx.Rollback()
@@ -306,6 +307,7 @@ func (s *Store) ReadFragments(ctx context.Context,k Series,r Range) (Fragments,e
 	for rows.Next() {
 		var p Proof
 		if err=rows.Scan(&p.Range.From,&p.Range.To,&p.Evidence);err!=nil { rows.Close();return Fragments{},err }
+		if len(out.Proofs)>=1000 {rows.Close();return Fragments{},ErrInvalid}
 		out.Proofs=append(out.Proofs,p)
 	}
 	err=rows.Err()
@@ -316,6 +318,7 @@ func (s *Store) ReadFragments(ctx context.Context,k Series,r Range) (Fragments,e
 	for rows.Next() {
 		var b Bar
 		if err=rows.Scan(&b.Time,&b.Session,&b.Open,&b.High,&b.Low,&b.Close,&b.Volume,&b.Turnover,&b.Revision);err!=nil { rows.Close();return Fragments{},err }
+		if len(out.Bars)>=1000 {rows.Close();return Fragments{},ErrInvalid}
 		out.Bars=append(out.Bars,b)
 	}
 	err=rows.Err()
@@ -351,9 +354,10 @@ func replaceProofRange(ctx context.Context,tx *sql.Tx,k Series,r Range) error {
 	for rows.Next() {
 		var p Proof
 		if err=rows.Scan(&p.Range.From,&p.Range.To,&p.Evidence);err!=nil { rows.Close();return err }
-		if k.Period!="1m" || !strings.HasPrefix(p.Evidence,"dense-v1:") || p.Range.From%60!=0 || p.Range.To%60!=0 || r.From%60!=0 || r.To%60!=0 {continue}
-		if p.Range.From<r.From { keep=append(keep,Proof{Range{p.Range.From,r.From-60},p.Evidence}) }
-		if p.Range.To>r.To { keep=append(keep,Proof{Range{r.To+60,p.Range.To},p.Evidence}) }
+		step:=densePeriodSeconds(k.Period)
+		if step<=0 || !strings.HasPrefix(p.Evidence,"dense-v1:") || p.Range.From%60!=0 || r.From%60!=0 || (p.Range.To-p.Range.From)%step!=0 || (r.To-r.From)%step!=0 || (r.From-p.Range.From)%step!=0 {continue}
+		if p.Range.From<r.From { keep=append(keep,Proof{Range{p.Range.From,r.From-step},p.Evidence}) }
+		if p.Range.To>r.To { keep=append(keep,Proof{Range{r.To+step,p.Range.To},p.Evidence}) }
 	}
 	err=rows.Err()
 	rows.Close()
@@ -407,4 +411,24 @@ func (s *Store) BeginRun(ctx context.Context) error {
 func (s *Store) EndRun(ctx context.Context) error {
 	_,err:=s.db.ExecContext(ctx,"UPDATE cache_run SET active=0 WHERE id=1")
 	return err
+}
+
+// Dense proof splitting uses only native fixed intraday grids, never calendar periods.
+func densePeriodSeconds(p string)int64{
+	switch p{
+	case "1m":return 60
+	case "2m":return 120
+	case "3m":return 180
+	case "5m":return 300
+	case "10m":return 600
+	case "15m":return 900
+	case "20m":return 1200
+	case "30m":return 1800
+	case "45m":return 2700
+	case "1h":return 3600
+	case "2h":return 7200
+	case "3h":return 10800
+	case "4h":return 14400
+	}
+	return 0
 }

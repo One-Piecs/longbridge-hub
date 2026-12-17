@@ -27,17 +27,18 @@ func exactHistoryRows(rows []NormalizedCandlestick,r persistence.Range,session S
 }
 
 func(g *MarketGateway) planHistory(ctx context.Context,k persistence.Series,r persistence.Range)(historyFillPlan,bool) {
-	if r.From<=0 || r.To<r.From || (r.To-r.From)%60!=0 || r.To-r.From>=1000*60 { return historyFillPlan{},false }
+	step:=persistentStep(PeriodKey(k.Period))
+	if step<=0 || r.From<=0 || r.To<r.From || (r.To-r.From)%step!=0 || r.To-r.From>=1000*step { return historyFillPlan{},false }
 	io,cancel:=context.WithTimeout(ctx,persistentIOTimeout)
 	defer cancel()
 	v,err:=g.persistent.store.ReadFragments(io,k,r)
 	if err!=nil { g.persistent.failures.Add(1);return historyFillPlan{},false }
-	n:=int((r.To-r.From)/60)+1
+	n:=int((r.To-r.From)/step)+1
 	plan:=historyFillPlan{rows:make([]NormalizedCandlestick,n),known:make([]bool,n),first:-1,last:-1,age:g.now()}
 	seen:=make([]bool,n)
 	for _,b:=range fromDisk(v.Bars) {
-		if b.Time<r.From || b.Time>r.To || (b.Time-r.From)%60!=0 { return historyFillPlan{},false }
-		i:=int((b.Time-r.From)/60)
+		if b.Time<r.From || b.Time>r.To || (b.Time-r.From)%step!=0 { return historyFillPlan{},false }
+		i:=int((b.Time-r.From)/step)
 		if seen[i] || !eligibleDiskRow(b,SessionMode(k.Session)) { return historyFillPlan{},false }
 		seen[i]=true
 		var newest time.Time
