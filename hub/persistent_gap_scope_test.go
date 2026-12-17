@@ -60,9 +60,13 @@ func(u *scopedWireFixture)Candlesticks(ctx context.Context,_ string,_ PeriodKey,
 func(u *scopedWireFixture)HistoryCandlesticksByOffset(ctx context.Context,_ string,_ PeriodKey,_ AdjustMode,_ bool,_ string,n int,_ SessionMode)([]NormalizedCandlestick,error){return u.wire(ctx,n)}
 
 func TestPersistentWireRequestsDoNotCrossEpoch(t *testing.T){
- for _,kind:=range []string{"fresh","history","latest"}{
+ for _,kind:=range []string{"fresh","history","latest","history-serial"}{
   t.Run(kind,func(t *testing.T){
    cfg,p,now:=persistentFixture(t)
+   // Two simultaneous history wire calls require two history slots.
+   // Keep a separate case exercising the unchanged production default (1).
+   if kind=="history"{cfg.HistoryConcurrency=2}
+   if kind=="history-serial"&&cfg.HistoryConcurrency!=1{t.Fatal("default history concurrency changed")}
    u:=&scopedWireFixture{persistentTestUpstream:p,started:make(chan int64,4),release:make(chan struct{})}
    u.epoch.Store(1)
    g:=NewMarketGateway(MarketGatewayOptions{Upstream:u,Config:cfg,Now:func()time.Time{return now}})
@@ -80,9 +84,19 @@ func TestPersistentWireRequestsDoNotCrossEpoch(t *testing.T){
    select{case epoch:=<-u.started:if epoch!=1{t.Fatal(epoch)};case <-ctx.Done():t.Fatal(ctx.Err())}
    u.epoch.Store(2)
    go func(){newer<-request()}()
-   select{case epoch:=<-u.started:if epoch!=2{t.Fatal(epoch)};case <-ctx.Done():t.Fatal("new request joined old wire")}
+   if kind=="history-serial"{
+    // Distinct singleflight entries must exist even though the rate
+    // limiter deliberately serializes actual history wire dispatch.
+    waitSharedRecovery(t,func()bool{
+     stats:=g.Limiter.Stats()
+     return g.sfCandles.PendingCount()==2&&stats.HistoryInFlight==1&&stats.QueuedHigh==1
+    })
+    if u.calls.Load()!=1{t.Fatal("default history concurrency exceeded")}
+    close(u.release)
+   }
+   select{case epoch:=<-u.started:if epoch!=2{t.Fatal(epoch)};case <-ctx.Done():t.Fatal("new request did not reach its own wire dispatch")}
    if err:=<-newer;err!=nil{t.Fatal("new request failed",err)}
-   close(u.release)
+   if kind!="history-serial"{close(u.release)}
    err:=<-old
    e,ok:=err.(*HubError);if !ok||e.Code!="CANDLE_SCOPE_CHANGED"{t.Fatalf("old response escaped: %v",err)}
    if u.calls.Load()!=2{t.Fatal("unexpected wire count")}
