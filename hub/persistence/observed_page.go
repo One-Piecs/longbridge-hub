@@ -8,22 +8,46 @@ import (
 // CompareObservedPage only revokes contradicted proof; never writes bars,
 // creates series or certifies a missing minute. Each view uses its pre-wire cut.
 func(s *Store) CompareObservedPage(ctx context.Context,k Series,cut RejectionCut,bars []Bar)(int,error){
- if !k.valid()||k.Adjust!="none"||cut.Source<0||cut.Sibling<0||len(bars)==0||len(bars)>1000{return 0,ErrInvalid}
- for i,b:=range bars{if !b.valid(k)||(i>0&&b.Time<=bars[i-1].Time){return 0,ErrInvalid}}
- tx,err:=s.db.BeginTx(ctx,nil);if err!=nil{return 0,err};defer tx.Rollback()
+ revoked,_,_,err:=s.compareObservedPage(ctx,k,cut,bars,false)
+ return revoked,err
+}
+
+// CompareObservedPageForWrite returns a continuation only if BOTH original
+// generations still match before comparison. The continuation incorporates
+// only this transaction's own revocations, never an independently sampled
+// later generation. No bars or proofs are created here. A stale observation
+// can still revoke a contradicted unchanged view, but cannot obtain a write cut.
+func(s *Store) CompareObservedPageForWrite(ctx context.Context,k Series,cut RejectionCut,bars []Bar)(int,RejectionCut,bool,error){
+ if cut.Source<=0{return 0,RejectionCut{},false,ErrInvalid}
+ return s.compareObservedPage(ctx,k,cut,bars,true)
+}
+
+func(s *Store) compareObservedPage(ctx context.Context,k Series,cut RejectionCut,bars []Bar,continuation bool)(int,RejectionCut,bool,error){
+ if !k.valid()||k.Adjust!="none"||cut.Source<0||cut.Sibling<0||len(bars)==0||len(bars)>1000{return 0,RejectionCut{},false,ErrInvalid}
+ for i,b:=range bars{if !b.valid(k)||(i>0&&b.Time<=bars[i-1].Time){return 0,RejectionCut{},false,ErrInvalid}}
+ tx,err:=s.db.BeginTx(ctx,nil);if err!=nil{return 0,RejectionCut{},false,err};defer tx.Rollback()
+ next:=cut
+ eligible:=continuation
+ if continuation{
+  source,err:=auditGeneration(ctx,tx,k);if err!=nil{return 0,RejectionCut{},false,err}
+  sibling,err:=auditGeneration(ctx,tx,auditSibling(k));if err!=nil{return 0,RejectionCut{},false,err}
+  eligible=source==cut.Source&&sibling==cut.Sibling
+ }
  r:=Range{bars[0].Time,bars[len(bars)-1].Time}
  revoked:=0
  for _,v:=range []struct{key Series;generation int64;commonOnly bool}{{k,cut.Source,false},{auditSibling(k),cut.Sibling,true}}{
   if v.generation==0{continue}
-  current,err:=auditGeneration(ctx,tx,v.key);if err!=nil{return 0,err}
+  current,err:=auditGeneration(ctx,tx,v.key);if err!=nil{return 0,RejectionCut{},false,err}
   if current!=v.generation{continue}
-  changed,err:=observedConflict(ctx,tx,v.key,r,bars,v.commonOnly);if err!=nil{return 0,err}
+  changed,err:=observedConflict(ctx,tx,v.key,r,bars,v.commonOnly);if err!=nil{return 0,RejectionCut{},false,err}
   if !changed{continue}
-  if err=revokeAuditSibling(ctx,tx,v.key,r);err!=nil{return 0,err}
+  if err=revokeAuditSibling(ctx,tx,v.key,r);err!=nil{return 0,RejectionCut{},false,err}
+  if v.commonOnly{next.Sibling++}else{next.Source++}
   revoked++
  }
- if err=tx.Commit();err!=nil{return 0,err}
- return revoked,nil
+ if err=tx.Commit();err!=nil{return 0,RejectionCut{},false,err}
+ if !eligible{return revoked,RejectionCut{},false,nil}
+ return revoked,next,true,nil
 }
 
 func observedConflict(ctx context.Context,tx *sql.Tx,k Series,r Range,bars []Bar,commonOnly bool)(bool,error){

@@ -65,8 +65,9 @@ func(c *freshCandleCoordinator)fetch(ctx context.Context,symbol string,period Pe
 		// Preserve synchronous conflict revocation, but keep optional history
 		// accumulation off the Fresh response's disk-write critical path.
 		if err==nil&&accumulation!=nil{
-			c.persistence.compareFreshPage(sharedCtx,result)
-			c.persistence.queueFreshWindow(sharedCtx,accumulation,result.wireRows,wireCount)
+			if next:=c.persistence.compareFreshWindowForWrite(sharedCtx,result,accumulation);next!=nil{
+				c.persistence.queueFreshWindow(sharedCtx,next,result.wireRows,wireCount)
+			}else{c.persistence.persistent.freshWriteSkipped.Add(1)}
 			result.cut=nil // comparison belongs to the wire leader only
 		}
 		return result,err

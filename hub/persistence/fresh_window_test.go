@@ -40,3 +40,50 @@ func TestFreshObservedWindowSiblingAndDenseProof(t *testing.T){
  if v:=read(t,s,k,r);!v.Covered||v.Bars[1].Close!=12{t.Fatal("source proof",v)}
  if v:=read(t,s,sib,r);v.Covered||v.Bars[1].Close!=11{t.Fatal("sibling mutation or stale proof",v)}
 }
+
+
+func TestFreshWindowCompareContinuationRepairsBothViews(t *testing.T){
+ ctx:=context.Background();s,k,r,_:=fixture(t)
+ bars:=[]Bar{row(60),row(120),row(180)}
+ old:=&Proof{r,"dense-v1:100"}
+ commit(t,s,k,bars,old)
+ sib:=auditSibling(k)
+ commit(t,s,sib,bars,old)
+ n,other,err:=s.BeginAuditObservation(ctx,k);if err!=nil{t.Fatal(err)}
+ original:=RejectionCut{n,other}
+ bars[1].Close=12
+ revoked,next,ok,err:=s.CompareObservedPageForWrite(ctx,k,original,bars)
+ if err!=nil||!ok||revoked!=2||next.Source!=n+1||next.Sibling!=other+1{t.Fatal("continuation",revoked,next,ok,err)}
+ for _,view:=range []Series{k,sib}{
+  got:=read(t,s,view,r)
+  if got.Covered||got.Bars[1].Close!=11{t.Fatal("contradicted proof survived or compare wrote rows",got)}
+ }
+ if err=s.CommitFreshWindow(ctx,k,original.Source,original.Sibling,bars,101,&Proof{r,"dense-v1:101"});!errors.Is(err,ErrStale){t.Fatal("old cut accepted",err)}
+ if err=s.CommitFreshWindow(ctx,k,next.Source,next.Sibling,bars,101,&Proof{r,"dense-v1:101"});err!=nil{t.Fatal("continuation failed",err)}
+ if got:=read(t,s,k,r);!got.Covered||got.Bars[1].Close!=12{t.Fatal("revision not repaired",got)}
+ if got:=read(t,s,sib,r);got.Covered||got.Bars[1].Close!=11{t.Fatal("sibling proof invented",got)}
+}
+
+func TestFreshWindowContinuationNeverAdoptsCompetingGeneration(t *testing.T){
+ for _,which:=range []string{"source-before","sibling-before","source-after","sibling-after"}{
+  t.Run(which,func(t *testing.T){
+   ctx:=context.Background();s,k,r,_:=fixture(t);sib:=auditSibling(k)
+   bars:=[]Bar{row(60),row(120),row(180)}
+   commit(t,s,k,bars,&Proof{r,"dense-v1:100"})
+   commit(t,s,sib,bars,&Proof{r,"dense-v1:100"})
+   n,other,err:=s.BeginAuditObservation(ctx,k);if err!=nil{t.Fatal(err)}
+   target:=k;if which=="sibling-before"||which=="sibling-after"{target=sib}
+   before:=which=="source-before"||which=="sibling-before"
+   newer:=[]Bar{row(60),row(120),row(180)};newer[1].Close=10
+   if before{commit(t,s,target,newer,&Proof{r,"dense-v1:102"})}
+   bars[1].Close=12
+   _,next,ok,err:=s.CompareObservedPageForWrite(ctx,k,RejectionCut{n,other},bars)
+   if err!=nil||ok==before{t.Fatal("unexpected continuation",ok,err)}
+   if !before{
+    commit(t,s,target,newer,&Proof{r,"dense-v1:102"})
+    if err=s.CommitFreshWindow(ctx,k,next.Source,next.Sibling,bars,101,&Proof{r,"dense-v1:101"});!errors.Is(err,ErrStale){t.Fatal("late worker accepted",err)}
+   }
+   if got:=read(t,s,target,r);!got.Covered||got.Bars[1].Close!=10{t.Fatal("newer proof mutated",got)}
+  })
+ }
+}

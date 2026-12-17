@@ -108,3 +108,37 @@ func(g *MarketGateway) compareFreshPage(ctx context.Context,result freshCandleRe
  if err!=nil{g.persistent.failures.Add(1);g.persistent.unsafe.Store(true);return}
  if count>0{g.persistent.ttlSlot(k.Symbol,period).bump();g.persistent.divergentViews.Add(int64(count))}
 }
+
+
+// Compare the actual closed prefix and return a write continuation derived
+// inside the SAME store transaction. The original pre-wire observation's
+// age, scope and dirty version remain unchanged. A genuine competing write
+// or invalidation still fences this response, including between comparison
+// and asynchronous commit.
+func(g *MarketGateway) compareFreshWindowForWrite(ctx context.Context,result freshCandleResult,o *cacheObservation)*cacheObservation{
+ if o==nil||result.cut==nil||o.auditSiblingGeneration==nil{return nil}
+ if !g.sameCacheScope(ctx,o){
+  g.compareFreshPage(ctx,result)
+  return nil
+ }
+ period:=PeriodKey(o.key.Period);session:=SessionMode(o.key.Session)
+ rows:=result.wireRows
+ end:=len(rows)
+ for end>0&&rows[end-1].Time>nativeClosedBefore(period,o.start){end--}
+ if end==0||end>1000{return nil}
+ rows=rows[:end]
+ for i,b:=range rows{if !eligibleDiskRow(b,session)||(i>0&&b.Time<=rows[i-1].Time){return nil}}
+ if result.cut.key!=o.key||result.cut.epoch!=o.epoch||result.cut.cut.Source!=o.token||result.cut.cut.Sibling!=*o.auditSiblingGeneration{return nil}
+ io,cancel:=context.WithTimeout(context.WithoutCancel(ctx),persistentIOTimeout);defer cancel()
+ // Fence TTL readers before comparison and retain the existing Fresh
+ // response's final rotation. No change to live rings.
+ g.persistent.ttlSlot(o.key.Symbol,period).bump()
+ revoked,next,ok,err:=g.persistent.store.CompareObservedPageForWrite(io,o.key,result.cut.cut,toDisk(rows))
+ if err!=nil{g.persistent.failures.Add(1);g.persistent.unsafe.Store(true);return nil}
+ if revoked>0{g.persistent.divergentViews.Add(int64(revoked))}
+ if !ok||ctx.Err()!=nil||!g.sameCacheScope(ctx,o){return nil}
+ copy:=*o
+ copy.token=next.Source
+ copy.auditSiblingGeneration=&next.Sibling
+ return &copy
+}
