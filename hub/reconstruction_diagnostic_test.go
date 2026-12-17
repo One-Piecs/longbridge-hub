@@ -47,11 +47,11 @@ func TestReconstructionHighOnlyEvidence(t *testing.T){
 type reconstructionTestUpstream struct{
 	mockServerUpstream
 	calls int
-	failQuota bool
+	quotaMessage string
 }
 func(u *reconstructionTestUpstream)rawHistoryCandlesByOffset(_ context.Context,symbol string,p PeriodKey,a AdjustMode,forward bool,datetime string,count int,s SessionMode)([]*quotev1.Candlestick,error){
 	u.calls++
-	if u.failQuota{return nil,NewUpstreamHubError(503,"HISTORY_QUOTA_EXCEEDED","quota",301607)}
+	if u.quotaMessage!=""{return nil,NewUpstreamHubError(503,"HISTORY_QUOTA_EXCEEDED",u.quotaMessage,301607)}
 	if symbol!="SOXL.US"||a!=AdjustNone||s!=SessionAll{return nil,fmt.Errorf("wrong scope")}
 	at,err:=time.ParseInLocation("2006-01-02T15:04:05",datetime,tzNewYork)
 	if err!=nil{return nil,err}
@@ -79,7 +79,13 @@ func TestReconstructionDiagnosticIsolated(t *testing.T){
 	var payload struct{DiagnosticOnly bool;Result reconstructionDiagnostic}
 	if err:=json.Unmarshal(w.Body.Bytes(),&payload);err!=nil||w.Code!=200||!payload.DiagnosticOnly||!payload.Result.CandidateOnly||u.calls!=2{t.Fatalf("status %d calls %d payload %s",w.Code,u.calls,w.Body.String())}
 	if g.persistent.hits.Load()!=0||g.persistent.pageWrites.Load()!=0||g.persistent.auditWrites.Load()!=0{t.Fatal("diagnostic touched cache counters")}
-	u.failQuota=true
-	if w:=get(path,"secret");w.Code!=503||u.calls!=3{t.Fatalf("quota %d calls %d",w.Code,u.calls)}
-	if w:=get(path,"secret");w.Code!=503||u.calls!=3{t.Fatalf("guard %d calls %d",w.Code,u.calls)}
+	// A generic 301607 must not arm the six-hour limit:0 guard.
+	u.quotaMessage="history quota unavailable"
+	if w:=get(path,"secret");w.Code!=503||u.calls!=3{t.Fatalf("generic quota %d calls %d",w.Code,u.calls)}
+	u.quotaMessage=""
+	if w:=get(path,"secret");w.Code!=200||u.calls!=5{t.Fatalf("generic quota incorrectly blocked recovery: %d calls %d",w.Code,u.calls)}
+	// Match the actual vendor limit:0 signature used by the legacy guard.
+	u.quotaMessage="history quota exceeded, limit:0"
+	if w:=get(path,"secret");w.Code!=503||u.calls!=6{t.Fatalf("zero quota %d calls %d",w.Code,u.calls)}
+	if w:=get(path,"secret");w.Code!=503||u.calls!=6{t.Fatalf("guard %d calls %d",w.Code,u.calls)}
 }
