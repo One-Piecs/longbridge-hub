@@ -972,6 +972,9 @@ func (u *LongbridgeUpstream) wsDo(ctx context.Context, cmd quotev1.Command, req 
 		if timing!=nil{timing.tokenWait.record(time.Since(start));if tokenErr!=nil{timing.tokenErrors.Add(1)}}
 		if tokenErr!=nil{return tokenErr}
 	}
+	// If cancellation races successful token admission, skip the SDK
+	// attempt. Do not refund a token: admission already linearized.
+	if err:=ctx.Err();err!=nil{return err}
 	ctx, cancel := context.WithTimeout(ctx, wsRequestTimeout)
 	defer cancel()
 	if timing!=nil{

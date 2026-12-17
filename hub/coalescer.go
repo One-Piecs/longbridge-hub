@@ -30,6 +30,12 @@ type sharedPriority struct {
 	promoters map[uint64]func()
 }
 
+func (p *sharedPriority) isHigh() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.high
+}
+
 func (p *sharedPriority) promote() {
 	p.mu.Lock()
 	if p.high {

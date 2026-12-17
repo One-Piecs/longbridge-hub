@@ -185,12 +185,24 @@ func (l *PriorityRateLimiter) do(ctx context.Context, priority Priority, label s
 		l.mu.Unlock()
 		return nil, NewHubError(503, "HUB_SHUTTING_DOWN", "Gateway is shutting down"), false
 	}
+	// Cancellation cleanup in Do may still be waiting for this mutex.
+	// Reclaim canceled entries before rejecting an otherwise valid caller.
 	queued := len(l.highQueue) + len(l.lowQueue)
+	if queued >= l.maxQueueSize {
+		l.highQueue = pruneCanceledQueue(l.highQueue)
+		l.lowQueue = pruneCanceledQueue(l.lowQueue)
+		queued = len(l.highQueue) + len(l.lowQueue)
+	}
 	if queued >= l.maxQueueSize && (!isControlTask(label) || queued-l.maxQueueSize >= l.controlReserve) {
 		l.mu.Unlock()
 		return nil, NewHubError(429, "HUB_QUEUE_FULL", "Upstream request queue full"), false
 	}
 
+	// A high-priority waiter can join before a leader reaches Do.
+	// Inspect the existing priority state before the first pump.
+	if shared,ok:=ctx.Value(sharedPriorityKey{}).(*sharedPriority);ok&&shared.isHigh(){
+		priority=PriorityHigh
+	}
 	task := &queuedTask{
 		priority:   priority,
 		label:      label,
@@ -327,6 +339,12 @@ func (l *PriorityRateLimiter) consumeWireToken(ctx context.Context, group string
 	control := group == wireGroupControl
 	for {
 		l.mu.Lock()
+		// Cancellation wins over available tokens. A context already
+		// canceled when admission is checked must not consume quota.
+		if err:=ctx.Err();err!=nil{
+			l.mu.Unlock()
+			return err
+		}
 		if l.closed {
 			l.mu.Unlock()
 			return NewHubError(503, "HUB_SHUTTING_DOWN", "Gateway is shutting down")
@@ -586,8 +604,11 @@ func (l *PriorityRateLimiter) pumpLocked() {
 
 func (l *PriorityRateLimiter) runTask(task *queuedTask) {
 	var val any
-	var err error
-	func() {
+	// The task may have been canceled after pumpLocked selected it but
+	// before this goroutine starts. Do not call the supplier in that case.
+	err := task.ctx.Err()
+	started := err == nil
+	if started {func() {
 		defer func() {
 			if r := recover(); r != nil {
 				fmt.Fprintf(os.Stderr, "[longbridge-hub] rate limiter task %q panicked: %v\n", task.label, r)
@@ -595,7 +616,7 @@ func (l *PriorityRateLimiter) runTask(task *queuedTask) {
 			}
 		}()
 		val, err = task.fn(task.ctx)
-	}()
+	}()}
 
 	l.mu.Lock()
 	l.inFlight--
@@ -612,7 +633,7 @@ func (l *PriorityRateLimiter) runTask(task *queuedTask) {
 	}
 	l.mu.Unlock()
 
-	task.done <- taskResult{value: val, err: err, started: true}
+	task.done <- taskResult{value: val, err: err, started: started}
 }
 
 func removeQueuedTask(queue []*queuedTask, target *queuedTask) []*queuedTask {
@@ -624,4 +645,18 @@ func removeQueuedTask(queue []*queuedTask, target *queuedTask) []*queuedTask {
 		}
 	}
 	return queue
+}
+
+
+// Called with the limiter mutex held. Match the existing pump cancellation
+// result and preserve FIFO for all remaining tasks.
+func pruneCanceledQueue(queue []*queuedTask) []*queuedTask {
+	return slices.DeleteFunc(queue,func(task *queuedTask)bool{
+		if err:=task.ctx.Err();err!=nil{
+			task.removed=true
+			task.done<-taskResult{err:err,started:false}
+			return true
+		}
+		return false
+	})
 }

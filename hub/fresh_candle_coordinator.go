@@ -69,6 +69,10 @@ func(c *freshCandleCoordinator) fetchWithWider(ctx context.Context,symbol string
 		}
 		result,err:=diagnoseCandleTask(&c.diagnostic,c.limiter,sharedCtx,priority,"candlesticks",func(inner context.Context)(freshCandleResult,error){
 			sealCrossJoin(inner)
+			// The scheduler may have delayed this task across a transport
+			// or permission transition. Do not spend quota on the old cut.
+			if err:=inner.Err();err!=nil{return freshCandleResult{},err}
+			if !scope.current(c.persistence,inner,symbol,period,adjust,session){return freshCandleResult{},changedCandleScope()}
 			started:=time.Now()
 			rows,err:=c.upstream.Candlesticks(inner,symbol,period,wireCount,adjust,session)
 			return freshCandleResult{rows:sortCandlesCopy(rows),started:started},err
