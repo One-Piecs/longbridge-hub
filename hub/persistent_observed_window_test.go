@@ -23,9 +23,10 @@ func observedWindowFixture(now time.Time,period PeriodKey,session SessionMode)[]
 }
 
 func TestObservedWindowNormalLatestRestartAcrossSessions(t *testing.T){
- for _,period:=range []PeriodKey{Period1m,Period5m,Period15m,Period1h}{
+ for _,period:=range []PeriodKey{Period1m,Period2m,Period3m,Period5m,Period10m,Period15m,Period20m,Period30m,Period45m,Period1h,Period2h,Period3h,Period4h}{
   for _,session:=range []SessionMode{SessionAll,SessionIntraday}{
    t.Run(string(period)+"/"+string(session),func(t *testing.T){
+    if !persistentObservedWindowPeriod(period)||persistentStep(period)<=0{t.Fatal("fixed native period not admitted",period)}
     cfg,p,now:=persistentFixture(t)
     all:=observedWindowFixture(now,period,session)
     p.rows=all[:200]
@@ -78,7 +79,7 @@ func TestObservedWindowRejectsConflictsAndUnprovenJoin(t *testing.T){
 }
 
 func TestObservedWindowRevisionFallsBackOnce(t *testing.T){
- for _,period:=range []PeriodKey{Period5m,Period15m,Period1h}{
+ for _,period:=range []PeriodKey{Period1m,Period2m,Period3m,Period5m,Period10m,Period15m,Period20m,Period30m,Period45m,Period1h,Period2h,Period3h,Period4h}{
   t.Run(string(period),func(t *testing.T){
    cfg,p,now:=persistentFixture(t);all:=observedWindowFixture(now,period,SessionAll)
    p.rows=all[:200]
@@ -102,7 +103,7 @@ func TestObservedWindowTailSizing(t *testing.T){
 
 
 func TestObservedWindowExpandedPeriodFinalityAndScope(t *testing.T){
- for _,period:=range []PeriodKey{Period15m,Period1h}{
+ for _,period:=range []PeriodKey{Period1m,Period2m,Period3m,Period5m,Period10m,Period15m,Period20m,Period30m,Period45m,Period1h,Period2h,Period3h,Period4h}{
   t.Run(string(period),func(t *testing.T){
    cfg,p,now:=persistentFixture(t)
    step:=persistentStep(period)
@@ -130,7 +131,28 @@ func TestObservedWindowExpandedPeriodFinalityAndScope(t *testing.T){
    if g.persistent.freshWrites.Load()!=1||g.persistent.unsafe.Load(){t.Fatal("stale write accepted or store poisoned")}
   })
  }
- for _,p:=range []PeriodKey{Period2m,Period3m,Period10m,Period20m,Period30m,Period45m,Period2h,Period3h,Period4h,Period1d,Period1w}{
+ for _,p:=range []PeriodKey{Period1d,Period1w,Period1M,Period1Q,Period1y,PeriodKey("unknown"),PeriodKey("")}{
   if persistentObservedWindowPeriod(p){t.Fatal("unexpected expanded period",p)}
+ }
+}
+
+
+func TestObservedWindowCalendarAndAdjustRemainExcluded(t *testing.T){
+ cases:=[]struct{period PeriodKey;adjust AdjustMode}{
+  {Period1d,AdjustNone},{Period1w,AdjustNone},{Period1M,AdjustNone},{Period1Q,AdjustNone},{Period1y,AdjustNone},
+  {Period2m,AdjustForward},{Period4h,AdjustForward},
+ }
+ for _,tc:=range cases{
+  t.Run(string(tc.period)+"/"+string(tc.adjust),func(t *testing.T){
+   cfg,p,now:=persistentFixture(t)
+   p.rows=denseFixture(now.Unix()-202*60,200)
+   g:=NewMarketGateway(MarketGatewayOptions{Upstream:p,Config:cfg,Now:func()time.Time{return now}});defer g.Close()
+   for range 2{
+    got,err:=g.GetFreshCandlesticks(t.Context(),"SOXL.US",tc.period,200,tc.adjust,SessionAll,PriorityHigh)
+    if err!=nil||got.Source!="upstream"||!reflect.DeepEqual(got.Candles,p.rows){t.Fatal("fresh bypass",err)}
+   }
+   waitFreshWindow(t,g)
+   if g.persistent.freshWrites.Load()!=0||g.persistent.freshWindowWrites.Load()!=0||g.persistent.unsafe.Load()||!reflect.DeepEqual(p.counts,[]int{200,200}){t.Fatalf("unexpected admission counts=%v health=%+v",p.counts,g.persistent.health())}
+  })
  }
 }

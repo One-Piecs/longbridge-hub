@@ -6,15 +6,12 @@ import(
  "github.com/One-Piecs/longbridge-hub/v2/hub/persistence"
 )
 
-// Deliberately narrower than the historical native-period allowlist.
-// 15m/1h already have native dense, audit and restart fixtures. This
-// window path still requires exact overlap and never synthesizes bars.
-// Cross-count Fresh sharing has its own unchanged 1m/5m admission.
+// Only fixed-duration native periods already admitted by the persistent
+// planner. Calendar periods have no fixed step. The window still needs
+// exact overlap and never synthesizes bars. Cross-count Fresh sharing
+// retains its separate, unchanged 1m/5m admission.
 func persistentObservedWindowPeriod(period PeriodKey)bool{
- switch period{
- case Period1m,Period5m,Period15m,Period1h:return true
- default:return false
- }
+ return persistentStep(period)>0
 }
 
 // WindowTailCount is an admission heuristic, NOT coverage evidence.

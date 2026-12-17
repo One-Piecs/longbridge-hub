@@ -19,7 +19,7 @@ func nativeFixture(start int64,n int,step int64)[]NormalizedCandlestick{
 }
 
 func TestNativeLatestRestartTailAndFresh(t *testing.T){
-	for _,period:=range []PeriodKey{Period5m,Period15m,Period1h}{
+	for _,period:=range []PeriodKey{Period1m,Period2m,Period3m,Period5m,Period10m,Period15m,Period20m,Period30m,Period45m,Period1h,Period2h,Period3h,Period4h}{
 		t.Run(string(period),func(t *testing.T){
 			cfg,p,now:=persistentFixture(t)
 			step:=persistentStep(period)
