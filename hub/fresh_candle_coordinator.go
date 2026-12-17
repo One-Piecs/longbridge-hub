@@ -59,7 +59,7 @@ func(c *freshCandleCoordinator) fetchWithWider(ctx context.Context,symbol string
 			cut=c.persistence.captureRejectedPage(sharedCtx,symbol,period,adjust,session)
 			// A positive source fence is required even for a previously empty
 			// series. A gap must be able to invalidate an in-flight write.
-			if cut!=nil&&wireCount>=200&&(period==Period1m||period==Period5m){
+			if cut!=nil&&wireCount>=200&&persistentObservedWindowPeriod(period){
 				accumulation=c.persistence.observe(sharedCtx,cut.key,cut.epoch)
 				if accumulation!=nil{
 					cut.cut.Source=accumulation.token

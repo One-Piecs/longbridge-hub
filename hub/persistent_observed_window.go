@@ -6,6 +6,17 @@ import(
  "github.com/One-Piecs/longbridge-hub/v2/hub/persistence"
 )
 
+// Deliberately narrower than the historical native-period allowlist.
+// 15m/1h already have native dense, audit and restart fixtures. This
+// window path still requires exact overlap and never synthesizes bars.
+// Cross-count Fresh sharing has its own unchanged 1m/5m admission.
+func persistentObservedWindowPeriod(period PeriodKey)bool{
+ switch period{
+ case Period1m,Period5m,Period15m,Period1h:return true
+ default:return false
+ }
+}
+
 // WindowTailCount is an admission heuristic, NOT coverage evidence.
 // Use elapsed fixed-period buckets only as an upper-bound sizing hint;
 // closures and sparse trading are never filled or interpreted as rows.
@@ -49,7 +60,7 @@ func mergeObservedWindow(old,tail []NormalizedCandlestick,count int,session Sess
 func(g *MarketGateway) tryObservedWindow(ctx context.Context,o *cacheObservation,count int,priority Priority)(rows []NormalizedCandlestick,hit,attempted bool,err error){
  if o==nil||o.auditSiblingGeneration==nil||count<200||count>1000{return nil,false,false,nil}
  period:=PeriodKey(o.key.Period);session:=SessionMode(o.key.Session)
- if period!=Period1m&&period!=Period5m{return nil,false,false,nil}
+ if !persistentObservedWindowPeriod(period){return nil,false,false,nil}
  p:=g.persistent
  io,cancel:=context.WithTimeout(ctx,persistentIOTimeout)
  old,verified,ok,readErr:=p.store.ReadPageWithAge(io,o.key,persistence.LatestObservedWindow,o.start.Add(-persistentProofAge).Unix(),o.start.Unix())

@@ -4,6 +4,8 @@ import(
  "reflect"
  "testing"
  "time"
+
+ "github.com/One-Piecs/longbridge-hub/v2/hub/persistence"
 )
 
 func observedWindowFixture(now time.Time,period PeriodKey,session SessionMode)[]NormalizedCandlestick{
@@ -21,7 +23,7 @@ func observedWindowFixture(now time.Time,period PeriodKey,session SessionMode)[]
 }
 
 func TestObservedWindowNormalLatestRestartAcrossSessions(t *testing.T){
- for _,period:=range []PeriodKey{Period1m,Period5m}{
+ for _,period:=range []PeriodKey{Period1m,Period5m,Period15m,Period1h}{
   for _,session:=range []SessionMode{SessionAll,SessionIntraday}{
    t.Run(string(period)+"/"+string(session),func(t *testing.T){
     cfg,p,now:=persistentFixture(t)
@@ -32,7 +34,10 @@ func TestObservedWindowNormalLatestRestartAcrossSessions(t *testing.T){
     if err!=nil||!reflect.DeepEqual(got.Candles,p.rows){g.Close();t.Fatal("fresh",err)}
     waitFreshWindow(t,g)
     if g.persistent.freshWindowWrites.Load()!=1{g.Close();t.Fatal("no window")}
+    verified:=now.Unix()
     g.Close()
+    // Distinguish a rolling reconstruction from a new evidence age.
+    now=now.Add(time.Second)
     p.rows=all
     g=NewMarketGateway(MarketGatewayOptions{Upstream:p,Config:cfg,Now:func()time.Time{return now}});defer g.Close()
     got,err=g.GetCandlesticks(t.Context(),"SOXL.US",period,200,AdjustNone,session,PriorityHigh)
@@ -40,6 +45,10 @@ func TestObservedWindowNormalLatestRestartAcrossSessions(t *testing.T){
     if g.persistent.windowReusedRows.Load()!=int64(200-p.counts[1]){t.Fatal("reused-row accounting")}
     waitFreshWindow(t,g)
     if g.persistent.windowRenewals.Load()!=1{t.Fatalf("window not advanced: %+v",g.persistent.health())}
+    key,_,ok:=g.cachedPersistentKey(t.Context(),"SOXL.US",period,AdjustNone,session)
+    if !ok{t.Fatal("missing scope")}
+    disk,age,ok,err:=g.persistent.store.ReadPageWithAge(t.Context(),key,persistence.LatestObservedWindow,verified,now.Unix())
+    if err!=nil||!ok||age!=verified||!reflect.DeepEqual(fromDisk(disk),all[3:202]){t.Fatal("rolling manifest or evidence age changed",age,ok,len(disk),err)}
     // A fresh call still gets the whole requested page from the supplier.
     got,err=g.GetFreshCandlesticks(t.Context(),"SOXL.US",period,200,AdjustNone,session,PriorityHigh)
     if err!=nil||!reflect.DeepEqual(got.Candles,all[3:])||len(p.counts)!=3||p.counts[2]!=200{t.Fatal("fresh used merged window",err,p.counts)}
@@ -69,14 +78,18 @@ func TestObservedWindowRejectsConflictsAndUnprovenJoin(t *testing.T){
 }
 
 func TestObservedWindowRevisionFallsBackOnce(t *testing.T){
- cfg,p,now:=persistentFixture(t);all:=observedWindowFixture(now,Period5m,SessionAll)
- p.rows=all[:200]
- g:=NewMarketGateway(MarketGatewayOptions{Upstream:p,Config:cfg,Now:func()time.Time{return now}});defer g.Close()
- if _,err:=g.GetFreshCandlesticks(t.Context(),"SOXL.US",Period5m,200,AdjustNone,SessionAll,PriorityHigh);err!=nil{t.Fatal(err)}
- waitFreshWindow(t,g)
- p.rows=all;p.rows[195].Close=12
- got,err:=g.GetCandlesticks(t.Context(),"SOXL.US",Period5m,200,AdjustNone,SessionAll,PriorityHigh)
- if err!=nil||!reflect.DeepEqual(got.Candles,all[3:])||len(p.counts)!=3||p.counts[1]>=200||p.counts[2]!=200||g.persistent.windowFallbacks.Load()!=1||g.persistent.windowMerges.Load()!=0{t.Fatalf("fallback counts=%v health=%+v err=%v",p.counts,g.persistent.health(),err)}
+ for _,period:=range []PeriodKey{Period5m,Period15m,Period1h}{
+  t.Run(string(period),func(t *testing.T){
+   cfg,p,now:=persistentFixture(t);all:=observedWindowFixture(now,period,SessionAll)
+   p.rows=all[:200]
+   g:=NewMarketGateway(MarketGatewayOptions{Upstream:p,Config:cfg,Now:func()time.Time{return now}});defer g.Close()
+   if _,err:=g.GetFreshCandlesticks(t.Context(),"SOXL.US",period,200,AdjustNone,SessionAll,PriorityHigh);err!=nil{t.Fatal(err)}
+   waitFreshWindow(t,g)
+   p.rows=all;p.rows[195].Close=12
+   got,err:=g.GetCandlesticks(t.Context(),"SOXL.US",period,200,AdjustNone,SessionAll,PriorityHigh)
+   if err!=nil||!reflect.DeepEqual(got.Candles,all[3:])||len(p.counts)!=3||p.counts[1]>=200||p.counts[2]!=200||g.persistent.windowFallbacks.Load()!=1||g.persistent.windowMerges.Load()!=0{t.Fatalf("fallback counts=%v health=%+v err=%v",p.counts,g.persistent.health(),err)}
+  })
+ }
 }
 
 func TestObservedWindowTailSizing(t *testing.T){
@@ -84,5 +97,40 @@ func TestObservedWindowTailSizing(t *testing.T){
   {999,1000,3,23},{950,1000,3,52},{999,1000,5000,20},{100,200,5,102},{2,200,1,0},
  }{
   if got:=windowTailCount(tc.old,tc.count,1000,1000+tc.elapsed*60,60);got!=tc.want{t.Fatalf("%+v got %d",tc,got)}
+ }
+}
+
+
+func TestObservedWindowExpandedPeriodFinalityAndScope(t *testing.T){
+ for _,period:=range []PeriodKey{Period15m,Period1h}{
+  t.Run(string(period),func(t *testing.T){
+   cfg,p,now:=persistentFixture(t)
+   step:=persistentStep(period)
+   p.rows=nativeFixture(now.Unix()-200*step,200,step)
+   g:=NewMarketGateway(MarketGatewayOptions{Upstream:p,Config:cfg,Now:func()time.Time{return now}});defer g.Close()
+   ctx:=t.Context()
+   got,err:=g.GetFreshCandlesticks(ctx,"SOXL.US",period,200,AdjustNone,SessionAll,PriorityHigh)
+   if err!=nil||got.Source!="upstream"||!reflect.DeepEqual(got.Candles,p.rows){t.Fatal("fresh contract",err)}
+   waitFreshWindow(t,g)
+   if g.persistent.freshWrites.Load()!=1||g.persistent.freshRows.Load()!=199||g.persistent.unsafe.Load(){t.Fatalf("closed rows %+v",g.persistent.health())}
+   key,epoch,ok:=g.cachedPersistentKey(ctx,"SOXL.US",period,AdjustNone,SessionAll)
+   if !ok{t.Fatal("missing scope")}
+   bars,hit,err:=g.persistent.store.ReadPage(ctx,key,persistence.LatestObservedWindow,now.Unix()-1,now.Unix())
+   if err!=nil||!hit||!reflect.DeepEqual(fromDisk(bars),p.rows[:199]){t.Fatal("closed manifest",hit,len(bars),err)}
+   last:=p.rows[199].Time
+   snap,err:=g.persistent.store.ReadRange(ctx,key,persistence.Range{From:last,To:last})
+   if err!=nil||snap.Covered||len(snap.Bars)!=0{t.Fatal("forming row persisted",snap,err)}
+   // A gap after reservation fences the original worker, even on
+   // newly admitted periods. It cannot bless a stale observation.
+   o:=g.observe(ctx,key,epoch)
+   if o==nil{t.Fatal("missing observation")}
+   if err=g.persistent.store.MarkDirty(ctx,key,persistence.Range{From:p.rows[0].Time,To:last});err!=nil{t.Fatal(err)}
+   g.queueFreshWindow(ctx,o,p.rows,200)
+   waitFreshWindow(t,g)
+   if g.persistent.freshWrites.Load()!=1||g.persistent.unsafe.Load(){t.Fatal("stale write accepted or store poisoned")}
+  })
+ }
+ for _,p:=range []PeriodKey{Period2m,Period3m,Period10m,Period20m,Period30m,Period45m,Period2h,Period3h,Period4h,Period1d,Period1w}{
+  if persistentObservedWindowPeriod(p){t.Fatal("unexpected expanded period",p)}
  }
 }

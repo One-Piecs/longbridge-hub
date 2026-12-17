@@ -28,7 +28,7 @@ func(g *MarketGateway) queueFreshWindow(ctx context.Context,o *cacheObservation,
  skip:=func(){p.freshWriteSkipped.Add(1)}
  if ctx.Err()!=nil||requested<200||requested>1000||len(rows)!=requested||o.auditSiblingGeneration==nil||!g.sameCacheScope(ctx,o){skip();return}
  period:=PeriodKey(o.key.Period);session:=SessionMode(o.key.Session)
- if period!=Period1m&&period!=Period5m{skip();return}
+ if !persistentObservedWindowPeriod(period){skip();return}
  for i,b:=range rows{
   if !eligibleDiskRow(b,session)||(i>0&&b.Time<=rows[i-1].Time){skip();return}
  }
