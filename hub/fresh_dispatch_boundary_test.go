@@ -132,7 +132,17 @@ func TestFreshThousandBurstAndErrorIsolation(t *testing.T){
    switch kind{
    case "full":
     if !reflect.DeepEqual(p.counts,[]int{1000})||h.FreshWiderReused!=2{t.Fatal(p.counts,h)}
-    if g.persistent.freshWrites.Load()!=1||g.persistent.freshRows.Load()!=999||g.persistent.unsafe.Load(){t.Fatalf("large fresh write not committed: %+v",g.persistent.health())}
+    // The fixture ends at now-120s; all 1000 returned rows are
+    // closed at the independently known 75s finality cutoff.
+    expected:=p.rows[len(p.rows)-1000:]
+    if expected[len(expected)-1].Time!=now.Unix()-120{t.Fatal("unexpected fixture boundary")}
+    if g.persistent.freshWrites.Load()!=1||g.persistent.freshRows.Load()!=1000||g.persistent.unsafe.Load(){t.Fatalf("large fresh write not committed: %+v",g.persistent.health())}
+    key,_,ok:=g.cachedPersistentKey(ctx,"SOXL.US",Period1m,AdjustNone,SessionAll)
+    if !ok{t.Fatal("missing persisted series scope")}
+    r,ok,err:=g.persistent.store.LatestRange(ctx,key)
+    if err!=nil||!ok||r.From!=expected[0].Time||r.To!=expected[len(expected)-1].Time{t.Fatal("closed proof range",r,ok,err)}
+    snap,err:=g.persistent.store.ReadRange(ctx,key,r)
+    if err!=nil||!snap.Covered||!reflect.DeepEqual(fromDisk(snap.Bars),expected){t.Fatal("durable rows differ from vendor snapshot",len(snap.Bars),err)}
    case "invalid":if !reflect.DeepEqual(p.counts,[]int{1000,20})||h.FreshWiderFallbacks!=1{t.Fatal(p.counts,h)}
    case "quota":if !reflect.DeepEqual(p.counts,[]int{1000})||h.FreshWiderFallbacks!=0{t.Fatal(p.counts,h)}
    }
