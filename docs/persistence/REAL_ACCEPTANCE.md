@@ -56,3 +56,23 @@ The history-only probe scope performs eight fixed-anchor history requests per ph
 
 ## Namespace incident retest
 The original history-only cold and warm files are immutable evidence of the namespace miss. New entitlement-keyset/v2 is deliberately incompatible with old cache keys; use a new dedicated empty DB and new output filenames for the two history-only phases, same account and explicit config. No migration of old namespace records. Verify both data hashes and history-wire=0 on warm. If scope still changes, investigate actual account, region, quote level or package keyset (redacted locally), not by bypassing permission checks. No extra upstream diagnosis required before this retest. Native latest defect remains independently open.
+
+
+## M4d history-only v2 real restart result — 2026-12-17
+
+Operator-reported macOS arm64 acceptance of candidate 2a65b92 (CI 49964778807), dedicated loopback Hub, history-only probe, count 200, fixed market-local anchor 2026-12-15T15:30:00. Both cold and warm terminal reports PASS for all eight cases. Warm PASS in this probe requires exact baseline normalized-data digest equality, full requested count and anchor identity, zero history wire-token delta, and positive persistent hit delta. The printed market requests=8 per phase counts HTTP requests to local Hub, not vendor requests.
+
+| Series | Cold ms | Warm ms |
+|---|---:|---:|
+| SOXL 1m all | 428.567 | 2.674 |
+| SOXL 1m intraday | 90.417 | 3.010 |
+| SOXL 5m all | 332.173 | 5.555 |
+| SOXL 5m intraday | 105.719 | 3.664 |
+| SOXS 1m all | 318.785 | 3.469 |
+| SOXS 1m intraday | 98.700 | 5.080 |
+| SOXS 5m all | 320.523 | 5.255 |
+| SOXS 5m intraday | 102.765 | 5.381 |
+
+Mean cold 224.706125ms, mean warm 4.261ms, ratio 52.7355x. Warm max 5.555ms; eight samples are not a statistically robust P95 gate. Cold vendor history calls 8; warm vendor history calls 0, inferred from the probe PASS criteria. This closes the operator-reported real fixed-history restart-reuse subgate for these eight queries. Original JSON evidence and database remain with operator; not independently inspected here. Namespace cardinality and row count after v2 not re-measured. No raw quotes, credentials, or account identifiers committed.
+
+Keep candidate behavior frozen for this subgate. This does not establish arbitrary cursor/gap-fill coverage, real latest-tail reuse across closures, real WS repair/reconnect, crash recovery on native OS, Windows native runtime, licensing, or OpenBar integration. Native SOXS 5m opening-price inconsistency remains open independently. No default enablement, main merge, production replacement, or release.
