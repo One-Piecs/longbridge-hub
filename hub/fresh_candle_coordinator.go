@@ -23,6 +23,7 @@ type freshCandleCoordinator struct{
 	limiter *PriorityRateLimiter
 	sf *Singleflight[freshCandleResult]
 	persistence *MarketGateway // optional, shared wire leader only
+	diagnostic candleTaskCounter
 }
 
 func newFreshCandleCoordinator(upstream UpstreamQuoteClient,limiter *PriorityRateLimiter)*freshCandleCoordinator{
@@ -53,9 +54,7 @@ func(c *freshCandleCoordinator)fetch(ctx context.Context,symbol string,period Pe
 				}
 			}
 		}
-		var diagnostic *candleTaskCounter
-		if c.persistence!=nil{diagnostic=&c.persistence.candleDiagnostics.freshTask}
-		result,err:=diagnoseCandleTask(diagnostic,c.limiter,sharedCtx,priority,"candlesticks",func(inner context.Context)(freshCandleResult,error){
+		result,err:=diagnoseCandleTask(&c.diagnostic,c.limiter,sharedCtx,priority,"candlesticks",func(inner context.Context)(freshCandleResult,error){
 			started:=time.Now()
 			rows,err:=c.upstream.Candlesticks(inner,symbol,period,wireCount,adjust,session)
 			return freshCandleResult{rows:sortCandlesCopy(rows),started:started},err

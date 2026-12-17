@@ -47,7 +47,7 @@ type candleTaskCounter struct{
  scheduled,completed,errors,returnedRows atomic.Uint64
  queue,execution candleTimingCounter
 }
-func(c *candleTaskCounter)snapshot()CandleTaskTiming{return CandleTaskTiming{c.scheduled.Load(),c.completed.Load(),c.errors.Load(),c.queue.snapshot(),c.execution.snapshot(),c.returnedRows.Load()}}
+func(c *candleTaskCounter)snapshot()CandleTaskTiming{if c==nil{return CandleTaskTiming{}};return CandleTaskTiming{c.scheduled.Load(),c.completed.Load(),c.errors.Load(),c.queue.snapshot(),c.execution.snapshot(),c.returnedRows.Load()}}
 
 // Keep existing limiter label and semantics. Queue is call-to-callback
 // elapsed time, execution includes upstream token admission, transport and
@@ -94,7 +94,8 @@ type CandleDiagnosticHealth struct{
 type candleDiagnosticCounters struct{
  live,ttl,freshDispatch,normalDispatch,admitted,admittedFull,windowMerge,denseMerge,historyDense,historyPage,legacyDirect atomic.Uint64
  bypass [bypassLimit]atomic.Uint64
- normalTask,freshTask,historyTask,historyGapTask candleTaskCounter
+ normalTask,historyTask,historyGapTask candleTaskCounter
+ freshTask *candleTaskCounter
  reservation,fullAdmission candleTimingCounter
 }
 func(c *candleDiagnosticCounters)snapshot()CandleDiagnosticHealth{

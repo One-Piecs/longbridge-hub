@@ -66,6 +66,7 @@ type HistoryContractHealth struct {
 
 type GatewayHealth struct {
 	CandleDiagnostics CandleDiagnosticHealth `json:"candleDiagnostics"`
+	NativeCandleDiagnostics *NativeCandleHealth `json:"nativeCandleDiagnostics,omitempty"`
 	CandleRequests CandleRequestHealth `json:"candleRequests"`
 	Persistence *PersistentCacheHealth `json:"persistence,omitempty"`
 	Status                  string                      `json:"status"`
@@ -240,6 +241,7 @@ func NewMarketGateway(opts MarketGatewayOptions) *MarketGateway {
 	}
 
 	g := &MarketGateway{
+		candleDiagnostics:candleDiagnosticCounters{freshTask:&freshCandles.diagnostic},
 		Limiter:       limiter,
 		Subscriptions: subs,
 		upstream:      opts.Upstream,
@@ -383,6 +385,7 @@ func (g *MarketGateway) GetHealth(ctx context.Context) (GatewayHealth, error) {
 	return GatewayHealth{
 		CandleRequests: g.candleRequests.snapshot(),
 		CandleDiagnostics:g.candleDiagnostics.snapshot(),
+		NativeCandleDiagnostics:nativeCandleHealth(g.upstream),
 		Persistence: g.persistent.health(),
 		Status:        status,
 		AuthRequired:  status == "auth_required",

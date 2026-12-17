@@ -223,6 +223,7 @@ func (c *calendarSkipCounters) snapshot() CalendarSkipStats {
 
 type LongbridgeUpstream struct {
 	config HubConfig
+	candleTelemetry nativeCandleCounters
 
 	mu                sync.RWMutex
 	client            lbclient.Client
@@ -949,6 +950,7 @@ func (u *LongbridgeUpstream) wsDo(ctx context.Context, cmd quotev1.Command, req 
 	defer func() {
 		if r := recover(); r != nil {
 			u.logWSDoPanic(cmd, r)
+			switch cmd{case quotev1.Command_QueryCandlestick:u.candleTelemetry.latest.panics.Add(1);case quotev1.Command_QueryHistoryCandlestick:u.candleTelemetry.history.panics.Add(1)}
 			err = NewHubError(503, "UPSTREAM_UNAVAILABLE", fmt.Sprintf("upstream quote websocket reconnecting (%s)", cmd.String()))
 		}
 	}()
@@ -959,13 +961,24 @@ func (u *LongbridgeUpstream) wsDo(ctx context.Context, cmd quotev1.Command, req 
 	u.mu.RLock()
 	wireLimiter := u.wireLimiter
 	u.mu.RUnlock()
+	var timing *nativeWireCounter
+	switch cmd{
+	case quotev1.Command_QueryCandlestick:timing=&u.candleTelemetry.latest
+	case quotev1.Command_QueryHistoryCandlestick:timing=&u.candleTelemetry.history
+	}
 	if wireLimiter != nil {
-		if err := wireLimiter.consumeWireToken(ctx, wireCommandGroup(cmd)); err != nil {
-			return err
-		}
+		start:=time.Now()
+		tokenErr:=wireLimiter.consumeWireToken(ctx, wireCommandGroup(cmd))
+		if timing!=nil{timing.tokenWait.record(time.Since(start));if tokenErr!=nil{timing.tokenErrors.Add(1)}}
+		if tokenErr!=nil{return tokenErr}
 	}
 	ctx, cancel := context.WithTimeout(ctx, wsRequestTimeout)
 	defer cancel()
+	if timing!=nil{
+		start:=time.Now()
+		timing.sdkAttempts.Add(1)
+		defer func(){timing.sdk.record(time.Since(start));if err!=nil{timing.sdkErrors.Add(1)}}()
+	}
 	pkt, err := cl.Do(ctx, &lbclient.Request{
 		Cmd:  uint32(cmd),
 		Body: req,
@@ -1631,8 +1644,15 @@ func (u *LongbridgeUpstream) SubscribeCandlesticks(ctx context.Context, symbol s
 		_ = u.refreshHalfDays(ctx, market)
 	}
 
+	u.candleTelemetry.seedRuns.Add(1)
 	initial, err := candleSubscriptionSeed(ctx, func(count int) ([]NormalizedCandlestick, error) {
-		return u.Candlesticks(ctx, symbol, period, count, AdjustNone, session)
+		start:=time.Now()
+		u.candleTelemetry.seedRequestedRows.Add(uint64(count))
+		if count==1000{u.candleTelemetry.seedCount1000.Add(1)}
+		rows,err:=u.Candlesticks(ctx, symbol, period, count, AdjustNone, session)
+		u.candleTelemetry.seedPull.record(time.Since(start))
+		if err!=nil{u.candleTelemetry.seedErrors.Add(1)}else{u.candleTelemetry.seedReturnedRows.Add(uint64(len(rows)))}
+		return rows,err
 	})
 	if err != nil {
 		return nil, err

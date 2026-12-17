@@ -20,7 +20,8 @@ CACHE=("hits","misses","tailMerges","gapFills","pageHits","pageWrites","auditWri
        "freshWriteTimeouts","windowMerges","windowReusedRows","windowTailRows",
        "windowFallbacks","windowRenewals","errors","dirtyOverflow","epochInvalidations")
 SUB=("candleAuditAttempts","candleAuditFailures","candleAuditMismatches",
-     "transportEpochGapCount","bootstrapUncertainCount")
+     "transportEpochGapCount","bootstrapUncertainCount","clientsRegistered","clientsRemoved",
+     "peakClients","candleSubscribeDecisions","candleSeedDecisions","candleReuseDecisions")
 STAGES=("idle","startup","symbol-switch","period-switch","history-scroll","background-resume","mixed")
 
 def integer(obj,key,optional=False):
@@ -50,6 +51,20 @@ def diagnostic(data):
             out[k+"."+m]=integer(d[k],m)
     return out
 
+def native_diagnostic(data):
+    d=data["nativeCandleDiagnostics"]
+    out={k:integer(d,k) for k in ("seedRuns","seedRequestedRows","seedReturnedRows","seedErrors","seedCount1000")}
+    for k in ("latest","history"):
+        v=d[k]
+        for m in ("tokenErrors","sdkAttempts","sdkErrors","panics"):
+            out[k+"."+m]=integer(v,m)
+        for phase in ("tokenWait","sdk"):
+            for m in ("calls","totalUs"):
+                out[k+"."+phase+"."+m]=integer(v[phase],m)
+    for m in ("calls","totalUs"):
+        out["seedPull."+m]=integer(d["seedPull"],m)
+    return out
+
 def project(data,enabled):
     up=data["upstream"]
     if data.get("status")!="ok" or up.get("status")!="connected" or not up.get("ready"):
@@ -67,6 +82,7 @@ def project(data,enabled):
         "requests":{k:{m:integer(req[k],m) for m in REQUEST} for k in CLASSES},
         "wire":{m:integer(limiter,m) for m in WIRE},
         "diagnostics":diagnostic(data),
+        "native":native_diagnostic(data),
         "cache":{m:integer(p,m) for m in CACHE} if enabled else {},
         "subscriptions":{m:integer(sub,m,True) for m in SUB},
         "clients":integer(sub,"connectedClients"),
@@ -85,7 +101,7 @@ def differences(a,b):
         if any(v<0 for v in out.values()):
             raise ValueError("counter reset")
         return out
-    out={k:subtract(a[k],b[k]) for k in ("wire","cache","subscriptions","diagnostics")}
+    out={k:subtract(a[k],b[k]) for k in ("wire","cache","subscriptions","diagnostics","native")}
     out["requests"]={k:subtract(a["requests"][k],b["requests"][k]) for k in CLASSES}
     for v in out["requests"].values():
         if sum(v[m] for m in ("countLE20","count21To200","count201To999","count1000"))!=v["requests"]:
@@ -129,12 +145,12 @@ def main():
         token=getpass.getpass("Dedicated Hub token (empty if none): ")
     opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
     url="http://127.0.0.1:"+str(args.port)+"/health"
-    result={"schema":"openbar-demand/v1","cache":args.cache,"stage":args.stage,
+    result={"schema":"openbar-demand/v2","cache":args.cache,"stage":args.stage,
             "seconds":args.seconds,"started":dt.datetime.now(dt.timezone.utc).isoformat(),
             "status":"INCONCLUSIVE","singleAppOperatorConfirmed":args.confirm_single_app,"samples":[]}
     try:
         before=read_health(opener,url,token,args.cache=="on")
-        if before["clients"]>1:
+        if before["clients"]>1 and not args.confirm_single_app:
             raise ValueError("more than one streaming client at start")
         result["samples"].append(before)
         print("START "+args.stage+"; perform only the selected OpenBar actions.",flush=True)

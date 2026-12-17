@@ -149,6 +149,12 @@ type liveCandleEntry struct {
 }
 
 type SubscriptionStats struct {
+	ClientsRegistered uint64 `json:"clientsRegistered"`
+	ClientsRemoved uint64 `json:"clientsRemoved"`
+	PeakClients uint64 `json:"peakClients"`
+	CandleSubscribeDecisions uint64 `json:"candleSubscribeDecisions"`
+	CandleSeedDecisions uint64 `json:"candleSeedDecisions"`
+	CandleReuseDecisions uint64 `json:"candleReuseDecisions"`
 	ConnectedClients         int   `json:"connectedClients"`
 	UniqueSymbols            int   `json:"uniqueSymbols"`
 	MaxSubscriptions         int   `json:"maxSubscriptions"`
@@ -200,6 +206,8 @@ type SubscriptionHub struct {
 	mu sync.Mutex // Protects maps, client set, symbol lanes, and ring buffers.
 
 	nextClientID int64
+	clientsRegistered,clientsRemoved,peakClients uint64
+	candleSubscribeDecisions,candleSeedDecisions,candleReuseDecisions uint64
 	clients      map[*ClientSession]struct{}
 	symbolLanes  map[string]chan struct{}
 	marketSubs   map[string]*marketSubEntry
@@ -326,6 +334,8 @@ func (h *SubscriptionHub) RegisterClient(ws OutboundSocket) *ClientSession {
 	}
 	h.nextClientID++
 	h.clients[session] = struct{}{}
+	h.clientsRegistered++
+	h.peakClients=max(h.peakClients,uint64(len(h.clients)))
 	ts := h.now().UTC().Format("2006-01-02T15:04:05.000Z")
 	maxSubs := h.maxSubscriptions
 	h.mu.Unlock()
@@ -361,6 +371,7 @@ func (h *SubscriptionHub) RemoveClient(session *ClientSession) {
 		return
 	}
 	delete(h.clients, session)
+	h.clientsRemoved++
 	for key := range session.marketKeys {
 		delete(session.marketKeys, key)
 		h.decrementMarketRefLocked(key)
@@ -918,6 +929,8 @@ func (h *SubscriptionHub) handleSubscribeCandlesticks(ctx context.Context, sessi
 		effectiveSession = SessionAll
 	}
 	needsUpstreamCall := !exists || entry.session != effectiveSession
+	h.candleSubscribeDecisions++
+	if needsUpstreamCall{h.candleSeedDecisions++}else{h.candleReuseDecisions++}
 	previousRequested, alreadyInSession := session.candleKeys[key]
 	addedToSession := !alreadyInSession
 	sessionUpgraded := exists && entry.session != effectiveSession
@@ -1187,6 +1200,8 @@ func (h *SubscriptionHub) Stats() SubscriptionStats {
 		QuoteRefreshOldestAttemptMs: load.quoteAge,
 		CandleAuditDue: load.candleDue,
 		CandleAuditOldestAttemptMs: load.candleAge,
+		ClientsRegistered:h.clientsRegistered,ClientsRemoved:h.clientsRemoved,PeakClients:h.peakClients,
+		CandleSubscribeDecisions:h.candleSubscribeDecisions,CandleSeedDecisions:h.candleSeedDecisions,CandleReuseDecisions:h.candleReuseDecisions,
 		ConnectedClients:         len(h.clients),
 		UniqueSymbols:            len(h.activeUniqueSymbolsLocked()),
 		MaxSubscriptions:         h.maxSubscriptions,
