@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local-only redacted v2 entitlement drift diagnosis; no candle requests."""
+"""Local-only redacted v3 entitlement drift diagnosis; no candle requests."""
 import argparse
 import datetime as dt
 import getpass
@@ -8,6 +8,7 @@ import hmac
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import sqlite3
@@ -60,16 +61,32 @@ def profile(meta, now):
             "packageKeys": sorted(set(keys)), "authMode": meta.get("authMode")}
 
 
+def canonical_quote_level(raw):
+    entries = raw.split(";")
+    seen = set()
+    for entry in entries:
+        key, sep, body = entry.partition(":")
+        fields = body.split("|")
+        if (not sep or not re.fullmatch(r"[A-Z0-9]{4}", key) or key in seen
+                or len(fields) != 4 or fields[0] != "OpenAPI" or fields[1] != key
+                or fields[2] not in ("Global", "Mainland")
+                or not re.fullmatch(r"(?:NBBO|Delay|LV[0-9]+)", fields[3])):
+            return raw
+        seen.add(key)
+    return ";".join(sorted(entries))
+
+
 def namespace(identity, region, period):
     semantic = "longbridge-ws/raw-us-1m/v1" if period == "1m" else "longbridge-ws/raw-us-native/v1"
-    return hashlib.sha256(go_json(["entitlement-keyset/v2", semantic, region,
-                                   identity["memberId"], identity["quoteLevel"],
+    return hashlib.sha256(go_json(["entitlement-keyset/v3", semantic, region,
+                                   identity["memberId"], canonical_quote_level(identity["quoteLevel"]),
                                    identity["packageKeys"]])).hexdigest()
 
 
 def fingerprints(identity, secret):
+    values = dict(identity, canonicalQuoteLevel=canonical_quote_level(identity["quoteLevel"]))
     return {k: hmac.new(secret, go_json([k, v]), hashlib.sha256).hexdigest()
-            for k, v in identity.items()}
+            for k, v in values.items()}
 
 
 def db_summary(path, identity):
@@ -98,7 +115,7 @@ def db_summary(path, identity):
 
 def compare(before, after):
     return {k + "_changed": before[k] != after[k] for k in
-            ("memberId", "quoteLevel", "packageKeys", "authMode")}
+            ("memberId", "quoteLevel", "canonicalQuoteLevel", "packageKeys", "authMode")}
 
 
 def main():
@@ -106,7 +123,7 @@ def main():
     ap.add_argument("--phase", choices=("before", "after"), required=True)
     ap.add_argument("--confirm-dedicated", action="store_true")
     ap.add_argument("--db", type=Path, default=Path("market-advanced-test.db"))
-    ap.add_argument("--state", type=Path, default=Path(".scope-local.json"))
+    ap.add_argument("--state", type=Path, default=Path(".scope-v3-local.json"))
     args = ap.parse_args()
     if not args.confirm_dedicated:
         ap.error("dedicated 127.0.0.1:44131 required")
@@ -130,7 +147,7 @@ def main():
             if os.name != "nt":
                 require(args.state.stat().st_mode & 0o077 == 0, "local state must be private")
             old = json.loads(args.state.read_text(encoding="utf-8"))
-            require(old.get("schema") == 1, "invalid local state")
+            require(old.get("schema") == 2, "v3 local state required")
             secret = bytes.fromhex(old["local_secret"])
             require(len(secret) == 32, "invalid local state secret")
         fp = fingerprints(identity, secret)
@@ -141,7 +158,7 @@ def main():
             report["changed"] = compare(old["fingerprints"], fp)
             report["before_series"] = old["series"]
         else:
-            state = {"schema": 1, "local_secret": secret.hex(), "fingerprints": fp, "series": groups}
+            state = {"schema": 2, "local_secret": secret.hex(), "fingerprints": fp, "series": groups}
             fd = os.open(args.state, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(state, f, indent=2)

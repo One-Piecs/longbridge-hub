@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -50,6 +52,7 @@ func TestPersistentRestartEightSeriesEntitlementMetadataDrift(t *testing.T){
 	cfg,p,now:=persistentFixture(t)
 	p.respectCursor=true
 	p.meta.Packages=entitlementFixture(now)
+	p.meta.QuoteLevel=quoteLevelOrderFixture()
 	ctx:=context.Background()
 	open:=func()*MarketGateway{return NewMarketGateway(MarketGatewayOptions{Upstream:p,Config:cfg,Now:func()time.Time{return now}})}
 	g:=open()
@@ -75,6 +78,9 @@ func TestPersistentRestartEightSeriesEntitlementMetadataDrift(t *testing.T){
 	p.meta.Packages[0].EndAt=now.Add(48*time.Hour).Format(time.RFC3339)
 	p.meta.Packages[0],p.meta.Packages[1]=p.meta.Packages[1],p.meta.Packages[0]
 	p.meta.Epoch++
+	levels:=strings.Split(p.meta.QuoteLevel,";")
+	slices.Reverse(levels)
+	p.meta.QuoteLevel=strings.Join(levels,";")
 	g=open()
 	defer g.Close()
 	for i,q:=range opts{
@@ -87,7 +93,7 @@ func TestPersistentRestartEightSeriesEntitlementMetadataDrift(t *testing.T){
 	if !ok{t.Fatal("scope unavailable")}
 	for _,tc:=range []struct{name string;change func()}{
 		{"member",func(){p.meta.MemberID=new(int64(8))}},
-		{"level",func(){p.meta.QuoteLevel="other"}},
+		{"level",func(){p.meta.QuoteLevel=strings.Replace(p.meta.QuoteLevel,"|NBBO","|Delay",1)}},
 		{"region",func(){g.config.Region="other"}},
 		{"package",func(){p.meta.Packages[0].Key="OTHER_CHANGED"}},
 	}{
@@ -120,4 +126,99 @@ func TestPersistentLegacyNamespaceNotAdopted(t *testing.T){
 	proof:=&persistence.Proof{Range:persistence.Range{From:p.rows[0].Time,To:p.rows[9].Time},Evidence:fmt.Sprintf("dense-v1:%d",now.Unix())}
 	if err=g.persistent.store.Commit(ctx,old,token,toDisk(p.rows[:10]),proof);err!=nil{t.Fatal(err)}
 	if _,_,err=g.GetHistoryCandlesticks(ctx,q);err!=nil||p.history!=1{t.Fatalf("legacy namespace adopted %v",err)}
+}
+
+// Synthetic 27-entry fixture reproduces the observed ordering instability;
+// no account identifiers or actual account permission profile are committed.
+func quoteLevelOrderFixture() string {
+	var entries []string
+	for i:=0;i<27;i++{
+		key:=fmt.Sprintf("T%03d",i)
+		region:="Global";if i%2==0{region="Mainland"}
+		level:=[]string{"LV0","LV1","LV2","NBBO","Delay"}[i%5]
+		entries=append(entries,key+":OpenAPI|"+key+"|"+region+"|"+level)
+	}
+	return strings.Join(entries,";")
+}
+
+func TestPersistentQuoteLevelOrderCanonical(t *testing.T){
+	raw:=quoteLevelOrderFixture()
+	parts:=strings.Split(raw,";")
+	want:=canonicalPersistentQuoteLevel(raw)
+	for i:=1;i<len(parts);i++{
+		permuted:=strings.Join(append(append([]string{},parts[i:]...),parts[:i]...),";")
+		if permuted==raw||canonicalPersistentQuoteLevel(permuted)!=want{t.Fatalf("permutation %d",i)}
+	}
+	for _,v:=range []string{
+		strings.Replace(raw,"|NBBO","|Delay",1),
+		strings.Replace(raw,"|Mainland","|Global",1),
+		strings.Join(parts[:26],";"),
+		raw+";"+parts[0],
+		raw+";"+strings.Replace(parts[0],"|LV0","|LV2",1),
+	}{
+		if canonicalPersistentQuoteLevel(v)==want{t.Fatal("permission change collapsed")}
+	}
+	for _,v:=range []string{
+		"opaque;value",
+		"T001:OpenAPI|T002|Global|LV1;"+parts[0],
+		"T001:OpenAPI|T001|Unknown|LV1;"+parts[0],
+		"T001:OpenAPI|T001|Global|unknown;"+parts[0],
+		parts[1]+";"+parts[0]+";",
+		parts[1]+";"+parts[0]+";"+parts[1],
+	}{
+		if canonicalPersistentQuoteLevel(v)!=v{t.Fatal("unknown or ambiguous grammar changed")}
+	}
+}
+
+func TestPersistentQuoteLevelAbnormalRunRevalidation(t *testing.T){
+	cfg,p,now:=persistentFixture(t)
+	p.meta.Packages=entitlementFixture(now)
+	p.meta.QuoteLevel=quoteLevelOrderFixture()
+	ctx:=context.Background()
+	q:=historyFixtureOpts(p,0,19,false)
+	open:=func()*MarketGateway{return NewMarketGateway(MarketGatewayOptions{Upstream:p,Config:cfg,Now:func()time.Time{return now}})}
+	g:=open()
+	k,_,ok:=g.persistentKey(ctx,q.Symbol,q.Period,q.Adjust,q.Session)
+	if !ok{g.Close();t.Fatal("scope unavailable")}
+	want,_,err:=g.GetHistoryCandlesticks(ctx,q)
+	if err!=nil||len(want)!=20{g.Close();t.Fatal(err)}
+	// Simulate a run that cannot clear its durable clean-exit marker.
+	// Existing subprocess crash tests separately exercise process exit.
+	g.persistent.unsafe.Store(true)
+	g.Close()
+	parts:=strings.Split(p.meta.QuoteLevel,";");slices.Reverse(parts)
+	p.meta.QuoteLevel=strings.Join(parts,";")
+	p.meta.Epoch++
+	g=open()
+	defer g.Close()
+	current,_,ok:=g.persistentKey(ctx,q.Symbol,q.Period,q.Adjust,q.Session)
+	if !ok||current!=k{t.Fatal("scope changed after abnormal run")}
+	r:=persistence.Range{From:want[0].Time,To:want[len(want)-1].Time}
+	snapshot,err:=g.persistent.store.ReadFragments(ctx,k,r)
+	if err!=nil||len(snapshot.Bars)!=20||len(snapshot.Proofs)!=0{t.Fatalf("retained rows/revoked proof: %+v %v",snapshot,err)}
+	got,_,err:=g.GetHistoryCandlesticks(ctx,q)
+	if err!=nil||!reflect.DeepEqual(got,want)||p.history!=2{t.Fatalf("revalidation calls=%d err=%v",p.history,err)}
+	snapshot,err=g.persistent.store.ReadFragments(ctx,k,r)
+	if err!=nil||len(snapshot.Bars)!=20||len(snapshot.Proofs)!=1{t.Fatalf("same scope restoration: %+v %v",snapshot,err)}
+	if _,_,err=g.GetHistoryCandlesticks(ctx,q);err!=nil||p.history!=2{t.Fatal("replay not local")}
+}
+
+func TestPersistentV2NamespaceNotAdopted(t *testing.T){
+	cfg,p,now:=persistentFixture(t)
+	p.meta.Packages=entitlementFixture(now)
+	p.meta.QuoteLevel=quoteLevelOrderFixture()
+	ctx:=context.Background()
+	g:=NewMarketGateway(MarketGatewayOptions{Upstream:p,Config:cfg,Now:func()time.Time{return now}})
+	defer g.Close()
+	q:=historyFixtureOpts(p,0,9,false)
+	keys,ok:=persistentEntitlementKeys(p.meta.Packages,now)
+	if !ok{t.Fatal("fixture")}
+	raw,err:=json.Marshal([]any{"entitlement-keyset/v2","longbridge-ws/raw-us-1m/v1",cfg.Region,*p.meta.MemberID,p.meta.QuoteLevel,keys})
+	if err!=nil{t.Fatal(err)}
+	old:=persistence.Series{Namespace:fmt.Sprintf("%x",sha256.Sum256(raw)),Symbol:q.Symbol,Period:string(q.Period),Adjust:string(q.Adjust),Session:string(q.Session)}
+	token,err:=g.persistent.store.BeginObservation(ctx,old)
+	if err!=nil{t.Fatal(err)}
+	proof:=&persistence.Proof{Range:persistence.Range{From:p.rows[0].Time,To:p.rows[9].Time},Evidence:fmt.Sprintf("dense-v1:%d",now.Unix())}
+	if err=g.persistent.store.Commit(ctx,old,token,toDisk(p.rows[:10]),proof);err!=nil{t.Fatal(err)}
+	if _,_,err=g.GetHistoryCandlesticks(ctx,q);err!=nil||p.history!=1{t.Fatalf("v2 namespace adopted %v",err)}
 }

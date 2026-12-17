@@ -186,7 +186,16 @@ def crash_check(probe, at, cases, out, gap_evidence, db):
         print(key, "PASS revalidate=1 replay=0", flush=True)
     out["database_after"] = database_counts(db)
     require(out["database_after"]["candle_coverage"] >= 4, "proof not re-established")
+    assert_same_storage_scope(counts, out["database_after"])
     return "PASS"
+
+
+def assert_same_storage_scope(before, after):
+    # Revalidation reads the identical already-stored 200-row windows.
+    # An increase in rows or series means same-scope reuse was not established.
+    require(before["series_state"] == after["series_state"]
+            and before["candle_bars"] == after["candle_bars"],
+            "revalidation changed stored row or series cardinality; scope reuse not established")
 
 
 def main():

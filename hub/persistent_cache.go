@@ -118,10 +118,34 @@ func(g *MarketGateway) persistentKey(ctx context.Context,symbol string,period Pe
 	// Old metadata-derived namespaces remain isolated; never alias/migrate them.
 	semantic:="longbridge-ws/raw-us-1m/v1"
 	if period!=Period1m {semantic="longbridge-ws/raw-us-native/v1"}
-	raw,err:=json.Marshal([]any{"entitlement-keyset/v2",semantic,g.config.Region,*meta.MemberID,meta.QuoteLevel,keys})
+	raw,err:=json.Marshal([]any{"entitlement-keyset/v3",semantic,g.config.Region,*meta.MemberID,canonicalPersistentQuoteLevel(meta.QuoteLevel),keys})
 	if err!=nil { return persistence.Series{},0,false }
 	key:=persistence.Series{Namespace:fmt.Sprintf("%x",sha256.Sum256(raw)),Symbol:symbol,Period:string(period),Adjust:string(adjust),Session:string(session)}
 	return key,meta.Epoch,true
+}
+
+// canonicalPersistentQuoteLevel sorts only the observed OpenAPI record grammar.
+// Keep every complete entry verbatim; never drop a market, change a level,
+// normalize case, or combine conflicting records. Unknown formats remain opaque.
+func canonicalPersistentQuoteLevel(raw string) string {
+	entries:=strings.Split(raw,";")
+	seen:=make(map[string]bool,len(entries))
+	for _,entry:=range entries{
+		key,body,ok:=strings.Cut(entry,":")
+		if !ok||len(key)!=4||seen[key]{return raw}
+		for _,c:=range key{if !(c>='A'&&c<='Z'||c>='0'&&c<='9'){return raw}}
+		fields:=strings.Split(body,"|")
+		if len(fields)!=4||fields[0]!="OpenAPI"||fields[1]!=key||(fields[2]!="Global"&&fields[2]!="Mainland"){return raw}
+		level:=fields[3]
+		if level!="NBBO"&&level!="Delay"{
+			n,ok:=strings.CutPrefix(level,"LV")
+			if !ok||n==""{return raw}
+			for _,c:=range n{if c<'0'||c>'9'{return raw}}
+		}
+		seen[key]=true
+	}
+	slices.Sort(entries)
+	return strings.Join(entries,";")
 }
 
 // Package keys identify the currently authorized products. Presentation text,

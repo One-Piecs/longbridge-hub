@@ -46,6 +46,23 @@ class Tests(unittest.TestCase):
             self.assertEqual(got["SOXL.US/1m/all/none"]["current_matches"]["global"], 1)
             self.assertNotIn(ns, str(got))
 
+    def test_quote_level_permutation_and_permission_change(self):
+        left = "T001:OpenAPI|T001|Global|NBBO"
+        right = "T002:OpenAPI|T002|Mainland|LV1"
+        self.meta["quoteLevel"] = right + ";" + left
+        before = s.profile(self.meta, self.now)
+        self.meta["quoteLevel"] = left + ";" + right
+        after = s.profile(self.meta, self.now)
+        self.assertEqual(s.namespace(before, "", "1m"), s.namespace(after, "", "1m"))
+        secret = b"x" * 32
+        changes = s.compare(s.fingerprints(before, secret), s.fingerprints(after, secret))
+        self.assertTrue(changes["quoteLevel_changed"])
+        self.assertFalse(changes["canonicalQuoteLevel_changed"])
+        after["quoteLevel"] = after["quoteLevel"].replace("NBBO", "Delay")
+        self.assertNotEqual(s.namespace(before, "", "1m"), s.namespace(after, "", "1m"))
+        opaque = right + ";" + left + ";" + right
+        self.assertEqual(s.canonical_quote_level(opaque), opaque)
+
     def test_expired_package_rejected(self):
         self.meta["packages"][0]["endAt"] = self.now.isoformat()
         with self.assertRaises(RuntimeError):

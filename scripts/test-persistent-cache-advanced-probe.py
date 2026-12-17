@@ -74,6 +74,15 @@ class Tests(unittest.TestCase):
             with patch.object(a, "observe", side_effect=[obs(seed),obs(rows,1),obs(changed,fresh=True)]):
                 self.assertEqual(a.latest(None,{"cases":[]}, "SOXL.US","all"),"FAIL")
 
+    def test_crash_cardinality_negative_control(self):
+        before = dict(series_state=4, candle_bars=859)
+        a.assert_same_storage_scope(before, dict(before))
+        for after in (dict(series_state=8, candle_bars=1659),
+                      dict(series_state=4, candle_bars=860),
+                      dict(series_state=5, candle_bars=859)):
+            with self.assertRaisesRegex(RuntimeError, "scope reuse not established"):
+                a.assert_same_storage_scope(before, after)
+
     def test_history_rejects_gap(self):
         rows = a.p.canonical(fake_rows(180,3),"all")
         rows[1]["time"] += 1
