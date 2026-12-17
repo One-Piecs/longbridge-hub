@@ -209,10 +209,12 @@ func (s *Store) Commit(ctx context.Context,k Series,token int64,bars []Bar,proof
 	// Consume the token in the same transaction; it cannot be replayed.
 	if _,err=advance(ctx,tx,k); err!=nil { return err }
 	if err=dropPages(ctx,tx,k);err!=nil{return err}
-	for _,b:=range bars {
-		if err=upsert(ctx,tx,k,b); err!=nil { return err }
-		if proof==nil { if err=invalidate(ctx,tx,k,Range{b.Time,b.Time}); err!=nil { return err } }
-	}
+	if proof==nil {
+		for _,b:=range bars {
+			if err=upsert(ctx,tx,k,b);err!=nil{return err}
+			if err=invalidate(ctx,tx,k,Range{b.Time,b.Time});err!=nil{return err}
+		}
+	} else if err=upsertBatch(ctx,tx,k,bars);err!=nil{return err}
 	if proof!=nil {
 		r:=proof.Range
 		var count int
@@ -224,16 +226,35 @@ func (s *Store) Commit(ctx context.Context,k Series,token int64,bars []Bar,proof
 	return tx.Commit()
 }
 
-func upsert(ctx context.Context,tx *sql.Tx,k Series,b Bar) error {
-	const q=`INSERT INTO candle_bars (`+key+`,bar_time,trade_session,open,high,low,close,volume,turnover,revision)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,0)
+const upsertPrefix = "INSERT INTO candle_bars ("+key+",bar_time,trade_session,open,high,low,close,volume,turnover,revision) VALUES "
+const upsertRow = "(?,?,?,?,?,?,?,?,?,?,?,?,?,0)"
+const upsertConflict = `
 ON CONFLICT DO UPDATE SET open=excluded.open,high=excluded.high,low=excluded.low,
 close=excluded.close,volume=excluded.volume,turnover=excluded.turnover,revision=candle_bars.revision+1
 WHERE candle_bars.open IS NOT excluded.open OR candle_bars.high IS NOT excluded.high
 OR candle_bars.low IS NOT excluded.low OR candle_bars.close IS NOT excluded.close
 OR candle_bars.volume IS NOT excluded.volume OR candle_bars.turnover IS NOT excluded.turnover`
-	_,err:=tx.ExecContext(ctx,q,append(k.args(),b.Time,b.Session,b.Open,b.High,b.Low,b.Close,b.Volume,b.Turnover)...)
+
+func upsert(ctx context.Context,tx *sql.Tx,k Series,b Bar) error {
+	_,err:=tx.ExecContext(ctx,upsertPrefix+upsertRow+upsertConflict,append(k.args(),b.Time,b.Session,b.Open,b.High,b.Low,b.Close,b.Volume,b.Turnover)...)
 	return err
+}
+
+// Bound each SQL statement to 832 parameters, below even the historical
+// SQLite 999-variable limit. All chunks share the caller's transaction.
+func upsertBatch(ctx context.Context,tx *sql.Tx,k Series,bars []Bar)error{
+	const batch=64
+	for from:=0;from<len(bars);from+=batch{
+		chunk:=bars[from:min(from+batch,len(bars))]
+		args:=make([]any,0,13*len(chunk))
+		for _,b:=range chunk{
+			args=append(args,k.args()...)
+			args=append(args,b.Time,b.Session,b.Open,b.High,b.Low,b.Close,b.Volume,b.Turnover)
+		}
+		q:=upsertPrefix+strings.Repeat(upsertRow+",",len(chunk)-1)+upsertRow+upsertConflict
+		if _,err:=tx.ExecContext(ctx,q,args...);err!=nil{return err}
+	}
+	return nil
 }
 
 func invalidate(ctx context.Context,tx *sql.Tx,k Series,r Range) error {

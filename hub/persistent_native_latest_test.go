@@ -28,6 +28,14 @@ func TestNativeLatestRestartTailAndFresh(t *testing.T){
 			ctx:=context.Background()
 			g:=NewMarketGateway(MarketGatewayOptions{Upstream:p,Config:cfg,Now:func()time.Time{return now}})
 			if _,err:=g.GetCandlesticks(ctx,"SOXL.US",period,60,AdjustNone,SessionAll,PriorityHigh);err!=nil{g.Close();t.Fatal(err)}
+			// Diagnose a failed seed separately from a failed reopen/tail read.
+			key,_,ok:=g.persistentKey(ctx,"SOXL.US",period,AdjustNone,SessionAll)
+			if !ok{g.Close();t.Fatal("cold scope unavailable")}
+			r,ok,err:=g.persistent.store.LatestRange(ctx,key)
+			if err!=nil || !ok || r.From!=p.rows[2].Time || r.To!=p.rows[60].Time{
+				health:=g.persistent.health();g.Close()
+				t.Fatalf("cold seed proof range=%+v ok=%v err=%v health=%+v",r,ok,err,health)
+			}
 			g.Close()
 			now=now.Add(time.Duration(3*step)*time.Second)
 			p.rows=nativeFixture(start,65,step)

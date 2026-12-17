@@ -47,3 +47,6 @@ Normal test/race job includes SQLite SQLITE_FULL via a deliberately constrained 
 
 ## M4d acceptance preparation
 See docs/persistence/REAL_ACCEPTANCE.md for recorded CI measurements and a bounded read-only dedicated-Hub cold/warm probe. No real vendor request has been made by this development turn; real WS/audit/reconnect, license and OpenBar gates remain open.
+
+## M4d candidate gate and write-path regression
+Run 49958077261 passed ordinary tests and performance but failed Race-mode 5m restart tail reuse ([60,60] instead of [60,20]); no data race report, exact cause unconfirmed. Reduce proven transaction SQL calls by bounded 64-row UPSERT chunks, same transaction, revision semantics and coverage count unchanged; no-proof row invalidation remains per-row. Add explicit cold seed proof diagnostics and five repeat Race restart runs. No timeout or performance threshold changed. CI artifact packaging is downstream of all correctness/performance/build jobs; no formal release. Real vendor and entitlement validation still outstanding.
