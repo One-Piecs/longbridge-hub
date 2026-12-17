@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	_ "modernc.org/sqlite"
 )
@@ -54,7 +55,12 @@ type Snapshot struct {
 	Evidence string
 }
 
-type Store struct { db *sql.DB }
+type Store struct {
+	db *sql.DB
+	owner *os.File
+	closeOnce sync.Once
+	closeErr error
+}
 
 const key = "namespace,symbol,period,adjust_mode,session_mode"
 const where = "namespace=? AND symbol=? AND period=? AND adjust_mode=? AND session_mode=?"
@@ -82,9 +88,9 @@ CREATE TABLE IF NOT EXISTS candle_coverage (
 PRAGMA user_version=1;
 `
 
-// Open is deliberately not wired to the Gateway until the namespace and
-// planner contracts are available. A single connection serializes writes and
-// gives reads a consistent snapshot; no live-path caller should use it.
+// Open owns the local database exclusively for its lifetime. A single SQLite
+// connection serializes writes and gives reads a consistent snapshot; no
+// live-path caller should use it.
 func Open(ctx context.Context, path string) (*Store, error) {
 	if strings.TrimSpace(path) == "" { return nil, ErrInvalid }
 	abs, err := filepath.Abs(path)
@@ -93,6 +99,12 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	f, err := os.OpenFile(abs, os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil { return nil, err }
 	if err = f.Close(); err != nil { return nil, err }
+	abs,err=filepath.EvalSymlinks(abs)
+	if err!=nil{return nil,err}
+	owner,err:=lockOwner(abs+".lock")
+	if err!=nil{return nil,err}
+	keepOwner:=false
+	defer func(){if !keepOwner{_ = owner.Close()}}()
 	dsn := (&url.URL{Scheme:"file", Path:filepath.ToSlash(abs)}).String()
 	// Windows drive paths need the leading slash in a file URI.
 	if filepath.VolumeName(abs) != "" {
@@ -102,8 +114,9 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	if err != nil { return nil, err }
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
-	s := &Store{db:db}
+	s := &Store{db:db,owner:owner}
 	if err = s.init(ctx); err != nil { db.Close(); return nil, err }
+	keepOwner=true
 	return s,nil
 }
 
@@ -123,7 +136,10 @@ func (s *Store) init(ctx context.Context) error {
 	return tx.Commit()
 }
 
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	s.closeOnce.Do(func(){s.closeErr=errors.Join(s.db.Close(),s.owner.Close())})
+	return s.closeErr
+}
 
 func (k Series) args() []any { return []any{k.Namespace,k.Symbol,k.Period,k.Adjust,k.Session} }
 

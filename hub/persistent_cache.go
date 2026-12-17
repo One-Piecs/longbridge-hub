@@ -32,6 +32,11 @@ type PersistentCacheHealth struct {
 	DirtyPending int64 `json:"dirtyPending"`
 	DirtyOverflow int64 `json:"dirtyOverflow"`
 	Unsafe bool `json:"unsafe"`
+	AllocatedBytes int64 `json:"allocatedBytes"`
+	UsedBytes int64 `json:"usedBytes"`
+	WALBytes int64 `json:"walBytes"`
+	EvictedRows int64 `json:"evictedRows"`
+	MaintenanceErrors int64 `json:"maintenanceErrors"`
 }
 
 type persistentCache struct {
@@ -41,6 +46,9 @@ type persistentCache struct {
 	unsafe atomic.Bool
 	dirtyVersion atomic.Uint64
 	closeOnce sync.Once
+	retention time.Duration
+	softBytes int64
+	allocatedBytes,usedBytes,walBytes,evictedRows,maintenanceErrors atomic.Int64
 	dirtyQ chan diskDirty
 	stopDirty chan struct{}
 	dirtyDone chan struct{}
@@ -48,11 +56,15 @@ type persistentCache struct {
 
 func newPersistentCache(cfg HubConfig) *persistentCache {
 	if !cfg.PersistenceEnabled { return nil }
-	p:=&persistentCache{}
+	days,soft,hard:=cfg.PersistenceRetentionDays,cfg.PersistenceSoftMB,cfg.PersistenceHardMB
+	if days==0 {days=180};if soft==0{soft=5120};if hard==0{hard=10240}
+	p:=&persistentCache{retention:time.Duration(days)*24*time.Hour,softBytes:int64(soft)*1024*1024}
+	if days<1 || days>3650 || soft<1 || hard<=soft || hard>1048576 {p.failures.Add(1);return p}
 	ctx,cancel:=context.WithTimeout(context.Background(),2*time.Second)
 	defer cancel()
 	s,err:=persistence.Open(ctx,cfg.PersistencePath)
 	if err!=nil { p.failures.Add(1);return p }
+	if err=s.ConfigureLimit(ctx,int64(hard)*1024*1024);err!=nil{_=s.Close();p.failures.Add(1);return p}
 	if err=s.BeginRun(ctx);err!=nil { _=s.Close();p.failures.Add(1);return p }
 	p.store=s
 	p.dirtyQ=make(chan diskDirty,128)
@@ -64,7 +76,7 @@ func newPersistentCache(cfg HubConfig) *persistentCache {
 
 func(p *persistentCache) health() *PersistentCacheHealth {
 	if p==nil { return nil }
-	return &PersistentCacheHealth{Ready:p.store!=nil && !p.unsafe.Load(),Hits:p.hits.Load(),Misses:p.misses.Load(),Errors:p.failures.Load(),TailMerges:p.merges.Load(),GapFills:p.gapFills.Load(),AuditWrites:p.auditWrites.Load(),AuditRows:p.auditRows.Load(),DirtyPending:p.dirtyPending.Load(),DirtyOverflow:p.dirtyOverflow.Load(),Unsafe:p.unsafe.Load()}
+	return &PersistentCacheHealth{Ready:p.store!=nil && !p.unsafe.Load(),Hits:p.hits.Load(),Misses:p.misses.Load(),Errors:p.failures.Load(),TailMerges:p.merges.Load(),GapFills:p.gapFills.Load(),AuditWrites:p.auditWrites.Load(),AuditRows:p.auditRows.Load(),DirtyPending:p.dirtyPending.Load(),DirtyOverflow:p.dirtyOverflow.Load(),Unsafe:p.unsafe.Load(),AllocatedBytes:p.allocatedBytes.Load(),UsedBytes:p.usedBytes.Load(),WALBytes:p.walBytes.Load(),EvictedRows:p.evictedRows.Load(),MaintenanceErrors:p.maintenanceErrors.Load()}
 }
 
 func(p *persistentCache) close() {

@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"time"
 
 	"github.com/One-Piecs/longbridge-hub/v2/hub/persistence"
 )
@@ -25,9 +26,13 @@ func(p *persistentCache) enqueueDirty(symbol string,period PeriodKey,at int64) {
 
 func(p *persistentCache) runDirty() {
 	defer close(p.dirtyDone)
+	ticker:=time.NewTicker(time.Minute)
+	defer ticker.Stop()
 	for {
 		select {
 		case d:=<-p.dirtyQ: p.applyDirty(d)
+		case <-ticker.C:
+			if p.dirtyPending.Load()==0 && !p.unsafe.Load(){p.maintain(time.Now())}
 		case <-p.stopDirty:
 			for {
 				select {case d:=<-p.dirtyQ:p.applyDirty(d);default:return}

@@ -18,6 +18,9 @@ import (
 type HubConfig struct {
 	PersistenceEnabled bool
 	PersistencePath string
+	PersistenceRetentionDays int // calendar days; zero uses default
+	PersistenceSoftMB int
+	PersistenceHardMB int
 	Hosts              []string
 	Port               int
 	APIToken           string
@@ -295,11 +298,21 @@ func LoadConfig(lookupEnv func(string) string) (HubConfig, error) {
 	case "1", "true": persistEnabled = true
 	default: return HubConfig{}, fmt.Errorf("invalid LB_HUB_PERSISTENCE_ENABLED")
 	}
+	persistDays,err:=readEnvInt(lookupEnv,"LB_HUB_CACHE_RETENTION_DAYS",180,1,3650)
+	if err!=nil{return HubConfig{},err}
+	persistSoft,err:=readEnvInt(lookupEnv,"LB_HUB_CACHE_SOFT_LIMIT_MB",5120,1,1048576)
+	if err!=nil{return HubConfig{},err}
+	persistHard,err:=readEnvInt(lookupEnv,"LB_HUB_CACHE_HARD_LIMIT_MB",10240,1,1048576)
+	if err!=nil{return HubConfig{},err}
+	if persistSoft>=persistHard{return HubConfig{},fmt.Errorf("cache soft limit must be less than hard limit")}
 	persistPath := strings.TrimSpace(lookupEnv("LB_HUB_PERSISTENCE_PATH"))
 	if persistPath == "" { persistPath = filepath.Join(filepath.Dir(oauthConfigPath), "data", "market.db") }
 	return HubConfig{
 		PersistenceEnabled: persistEnabled,
 		PersistencePath: persistPath,
+		PersistenceRetentionDays:persistDays,
+		PersistenceSoftMB:persistSoft,
+		PersistenceHardMB:persistHard,
 		Hosts:                 parseHosts(lookupEnv("LB_HUB_HOSTS")),
 		Port:                  port,
 		APIToken:              strings.TrimSpace(lookupEnv("LB_HUB_API_TOKEN")),
