@@ -37,9 +37,15 @@ type wrapped struct {
  Quality string
  Revision int64
 }
+type preview struct {
+ Symbol, Period, Session string
+ BarTime, EventTime int64
+ Price float64
+ HasTradeActivity *bool
+}
 type frame struct {
  Type, Protocol, SequenceScope, ConnectionID, StreamEpoch, Sequence, Watermark string
- HubCommit, Action, Symbol, Period, Session, RequestedSession, Reason string
+ HubCommit, Action, Symbol, Period, Session, RequestedSession, EffectiveSession, Reason string
  Features []string
  UpstreamEpoch, Epoch int64
  Candlesticks []wrapped
@@ -48,11 +54,12 @@ type frame struct {
  RepairedCandles []bar
  PendingTimes []int64
  PendingOverflow bool
- From, To, BarTime, EventTime int64
- Price float64
+ From, To int64
+ Preview *preview
 }
 type stats struct {
  Session string
+ EffectiveSession string
  HubCommit string
  Frames, Snapshots, SnapshotRows, Pushes, Confirmed, Previews, Reconcile, Repaired, Pending, Overflow, Gaps int
  EpochNotice, EpochGap bool
@@ -101,9 +108,15 @@ func(s *state) accept(f frame) error {
  case "capabilities":
   if n!=1{return errors.New("duplicate capabilities")}
  case "ack":
-  if s.ack||f.Action!="subscribe_candlesticks"||f.Symbol!=symbol||f.Period!="1m"||f.RequestedSession!=s.Session{return errors.New("invalid subscription ack")};s.ack=true
+  if s.ack||f.Action!="subscribe_candlesticks"||f.Symbol!=symbol||f.Period!="1m"||f.RequestedSession!=s.Session{return errors.New("invalid subscription ack identity")}
+  // The opted-in unified US minute series has one all-session backing.
+  if f.EffectiveSession!="all"||f.Session!=f.EffectiveSession{return errors.New("invalid unified backing session")}
+  s.EffectiveSession=f.EffectiveSession;s.ack=true
  case "candlesticks_snapshot":
-  if !s.ack||f.Symbol!=symbol||f.Period!="1m"||f.Session!=s.Session||f.Watermark!=f.Sequence||len(f.Candlesticks)==0{return errors.New("invalid snapshot barrier or identity")}
+  if !s.ack||f.Symbol!=symbol||f.Period!="1m"{return errors.New("invalid snapshot identity")}
+  if f.Session!=s.EffectiveSession{return errors.New("snapshot backing session mismatch")}
+  if f.Watermark!=f.Sequence{return errors.New("snapshot watermark mismatch")}
+  if len(f.Candlesticks)==0{return errors.New("empty snapshot")}
   last:=int64(0)
   for _,r:=range f.Candlesticks{
    if err:=checkBar(r.Candlestick,s.Session);err!=nil{return err}
@@ -116,8 +129,12 @@ func(s *state) accept(f frame) error {
   if s.Snapshots==0||f.Symbol!=symbol||f.Period!="1m"||f.IsConfirmed==nil{return errors.New("push before snapshot or wrong series")}
   if err:=checkBar(f.Candlestick,s.Session);err!=nil{return err};s.Pushes++;if *f.IsConfirmed{s.Confirmed++}
  case "candle_price_preview":
-  if f.Symbol!=symbol||f.Period!="1m"||f.BarTime<=0||f.EventTime<f.BarTime||f.Price<=0||math.IsNaN(f.Price)||math.IsInf(f.Price,0){return errors.New("invalid preview")}
-  if s.Session=="intraday"&&f.Session!="Intraday"{return errors.New("RTH preview session leak")}
+  p:=f.Preview
+  if p==nil{return errors.New("missing nested preview")}
+  if !s.ack||f.Symbol!=symbol||f.Period!="1m"||p.Symbol!=f.Symbol||p.Period!=f.Period{return errors.New("preview identity mismatch")}
+  if p.BarTime<=0||p.BarTime%60!=0||p.EventTime<p.BarTime||p.EventTime-p.BarTime>=60||p.Price<=0||math.IsNaN(p.Price)||math.IsInf(p.Price,0)||p.HasTradeActivity==nil{return errors.New("invalid nested preview values")}
+  switch p.Session{case "Intraday","Pre","Post","Overnight":default:return errors.New("unknown preview session")}
+  if s.Session=="intraday"&&p.Session!="Intraday"{return errors.New("RTH preview session leak")}
   s.Previews++
  case "candle_reconcile_needed":
   if !s.ack||f.Symbol!=symbol||f.Period!="1m"{return errors.New("invalid reconciliation identity")}
