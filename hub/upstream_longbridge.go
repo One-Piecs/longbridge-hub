@@ -1229,6 +1229,12 @@ func (u *LongbridgeUpstream) HistoryCandlesticksByDate(ctx context.Context, symb
 }
 
 func (u *LongbridgeUpstream) HistoryCandlesticksByOffset(ctx context.Context, symbol string, period PeriodKey, adjust AdjustMode, forward bool, datetime string, count int, session SessionMode) ([]NormalizedCandlestick, error) {
+	rows,err:=u.rawHistoryCandlesByOffset(ctx,symbol,period,adjust,forward,datetime,count,session)
+	if err!=nil{return nil,err}
+	return checkedVendorCandlesticks(rows,session,period)
+}
+
+func (u *LongbridgeUpstream) rawHistoryCandlesByOffset(ctx context.Context, symbol string, period PeriodKey, adjust AdjustMode, forward bool, datetime string, count int, session SessionMode) ([]*quotev1.Candlestick, error) {
 	p, ok := periodToProto[period]
 	if !ok {
 		return nil, NewHubError(400, "INVALID_PERIOD", fmt.Sprintf("Unsupported period %q", period))
@@ -1258,7 +1264,7 @@ func (u *LongbridgeUpstream) HistoryCandlesticksByOffset(ctx context.Context, sy
 	}, &resp); err != nil {
 		return nil, err
 	}
-	return checkedVendorCandlesticks(resp.GetCandlesticks(),session,period)
+	return resp.GetCandlesticks(),nil
 }
 
 func (u *LongbridgeUpstream) Depth(ctx context.Context, symbol string) (NormalizedDepth, error) {

@@ -303,6 +303,9 @@ func (s *HubServer) routesHandler() http.Handler {
 			// Explicit, read-only transport probe. Never serves chart caches.
 			s.handleHTTPCandleDiagnostic(w,r,headOnly)
 
+		case "/v1/kline/reconstruction-diagnostic":
+			s.handleReconstructionDiagnostic(w,r,headOnly)
+
 		case "/v1/kline/history":
 			strict := false
 			if contracts, present := q["contract"]; present {
