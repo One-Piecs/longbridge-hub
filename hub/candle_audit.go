@@ -66,6 +66,9 @@ func (h *SubscriptionHub) auditOneCandleSeries() {
 
 	ctx, cancel := context.WithTimeout(h.ctx, 10*time.Second)
 	defer cancel()
+	var diskObs *cacheObservation
+	if h.persistentAudit != nil { diskObs = h.persistentAudit.beginPersistentAudit(ctx,symbol,period,session,epoch) }
+	diskCut := time.Now()
 	var rows []NormalizedCandlestick
 	var err error
 	if h.freshCandles!=nil{
@@ -74,6 +77,7 @@ func (h *SubscriptionHub) auditOneCandleSeries() {
 		// A client may already have started the shared fetch before our
 		// repair cut. Never rebase closed history from that older cut.
 		if err==nil&&result.started.Before(cutAt){err=errFreshCandleBeforeCut}
+		if result.started.Before(diskCut) { diskObs=nil }
 		rows=result.rows
 	}else{
 		rows,err=ScheduleTyped(h.limiter,ctx,PriorityLow,"ws.audit_candles",func(c context.Context)([]NormalizedCandlestick,error){
@@ -99,7 +103,7 @@ func (h *SubscriptionHub) auditOneCandleSeries() {
 	// Only closed rows, with a matching cut on both sides, may be repaired.
 	diffs,compared:=auditCandidates(live.bars,rows,period,now,target.auditPending)
 	if compared==0 {h.candleAuditFailures++;h.mu.Unlock();return}
-	if len(diffs)==0 {h.mu.Unlock();return}
+	if len(diffs)==0 {h.mu.Unlock();if diskObs!=nil { h.persistentAudit.finishPersistentAudit(ctx,diskObs,rows) };return}
 	h.candleAuditMismatches++
 	var candidates []NormalizedCandlestick
 	for _,row:=range diffs {
@@ -145,6 +149,7 @@ func (h *SubscriptionHub) auditOneCandleSeries() {
 	}
 	h.mu.Unlock()
 	for _,n:=range notices {h.sendJSONClass(n.ws,n.frame,outboundReliable)}
+	if diskObs!=nil { h.persistentAudit.finishPersistentAudit(ctx,diskObs,rows) }
 }
 
 func (s *candleSubEntry) markAuditPending(k barRevisionKey)bool {
@@ -164,6 +169,7 @@ func (h *SubscriptionHub) noteLateRepairedCandle(key string,event NormalizedPush
 	h.mu.Lock()
 	sub:=h.candleSubs[key]
 	if sub==nil || !sub.markAuditPending(barRevisionKey{time:event.Candlestick.Time,session:event.Candlestick.Session}) {h.mu.Unlock();return}
+	if h.persistentAudit!=nil { h.persistentAudit.persistent.enqueueDirty(event.Symbol,event.Period,event.Candlestick.Time) }
 	frame:=map[string]any{
 		"type":"candle_reconcile_needed","symbol":event.Symbol,"period":event.Period,
 		"reason":"closed_bar_mismatch","from":event.Candlestick.Time,"to":event.Candlestick.Time,

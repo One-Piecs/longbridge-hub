@@ -190,6 +190,7 @@ type SubscriptionHub struct {
 	quoteRefreshInterval time.Duration
 	quoteBatcher *SymbolBatcher[NormalizedQuote]
 	freshCandles *freshCandleCoordinator
+	persistentAudit *MarketGateway
 	ctx                  context.Context
 	cancel               context.CancelFunc
 	quoteBroadcastMu     sync.Mutex
@@ -254,6 +255,7 @@ type SubscriptionHubOptions struct {
 	QuoteRefreshInterval time.Duration
 	quoteBatcher *SymbolBatcher[NormalizedQuote]
 	freshCandles *freshCandleCoordinator
+	persistentAudit *MarketGateway
 }
 
 func NewSubscriptionHub(opts SubscriptionHubOptions) *SubscriptionHub {
@@ -280,6 +282,7 @@ func NewSubscriptionHub(opts SubscriptionHubOptions) *SubscriptionHub {
 		quoteRefreshInterval: interval,
 		quoteBatcher: opts.quoteBatcher,
 		freshCandles: opts.freshCandles,
+		persistentAudit: opts.persistentAudit,
 		ctx:                  hubCtx,
 		cancel:               hubCancel,
 		nextClientID:         1,

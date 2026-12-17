@@ -195,7 +195,7 @@ func (s *Store) Commit(ctx context.Context,k Series,token int64,bars []Bar,proof
 		var count int
 		if err=tx.QueryRowContext(ctx,"SELECT count(*) FROM candle_bars WHERE "+where+" AND bar_time BETWEEN ? AND ?",append(k.args(),r.From,r.To)...).Scan(&count);err!=nil { return err }
 		if count!=len(bars) { return ErrCoverage }
-		if err=invalidate(ctx,tx,k,r);err!=nil { return err }
+		if err=replaceProofRange(ctx,tx,k,r);err!=nil { return err }
 		if _,err=tx.ExecContext(ctx,"INSERT INTO candle_coverage ("+key+",start_time,end_time,evidence) VALUES (?,?,?,?,?,?,?,?)",append(k.args(),r.From,r.To,proof.Evidence)...);err!=nil { return err }
 	}
 	return tx.Commit()
@@ -315,4 +315,70 @@ func (s *Store) InvalidateObservation(ctx context.Context,k Series,token int64,r
 	if _,err=advance(ctx,tx,k);err!=nil { return err }
 	if err=invalidate(ctx,tx,k,r);err!=nil { return err }
 	return tx.Commit()
+}
+
+// replaceProofRange preserves only the unaffected part of dense minute proofs.
+// Generic evidence is conservatively discarded on intersection.
+func replaceProofRange(ctx context.Context,tx *sql.Tx,k Series,r Range) error {
+	rows,err:=tx.QueryContext(ctx,"SELECT start_time,end_time,evidence FROM candle_coverage WHERE "+where+" AND start_time<=? AND end_time>=?",append(k.args(),r.To,r.From)...)
+	if err!=nil { return err }
+	var keep []Proof
+	for rows.Next() {
+		var p Proof
+		if err=rows.Scan(&p.Range.From,&p.Range.To,&p.Evidence);err!=nil { rows.Close();return err }
+		if k.Period!="1m" || !strings.HasPrefix(p.Evidence,"dense-v1:") || p.Range.From%60!=0 || p.Range.To%60!=0 || r.From%60!=0 || r.To%60!=0 {continue}
+		if p.Range.From<r.From { keep=append(keep,Proof{Range{p.Range.From,r.From-60},p.Evidence}) }
+		if p.Range.To>r.To { keep=append(keep,Proof{Range{r.To+60,p.Range.To},p.Evidence}) }
+	}
+	err=rows.Err()
+	rows.Close()
+	if err!=nil { return err }
+	if err=invalidate(ctx,tx,k,r);err!=nil {return err}
+	for _,p:=range keep {
+		if _,err=tx.ExecContext(ctx,"INSERT OR IGNORE INTO candle_coverage ("+key+",start_time,end_time,evidence) VALUES (?,?,?,?,?,?,?,?)",append(k.args(),p.Range.From,p.Range.To,p.Evidence)...);err!=nil{return err}
+	}
+	return nil
+}
+
+// LatestEnvelope is only a candidate boundary, never proof of continuity.
+func (s *Store) LatestEnvelope(ctx context.Context,k Series)(Range,bool,error) {
+	if !k.valid(){return Range{},false,ErrInvalid}
+	var lo,hi sql.NullInt64
+	err:=s.db.QueryRowContext(ctx,"SELECT min(start_time),max(end_time) FROM candle_coverage WHERE "+where,k.args()...).Scan(&lo,&hi)
+	return Range{lo.Int64,hi.Int64},err==nil && lo.Valid && hi.Valid,err
+}
+
+// InvalidateSymbol fences all scopes and session views of a known symbol.
+// Used only by the asynchronous dirty worker, never by realtime callbacks.
+func (s *Store) InvalidateSymbol(ctx context.Context,symbol,period string,at int64) error {
+	if symbol=="" || period=="" || at<=0 {return ErrInvalid}
+	tx,err:=s.db.BeginTx(ctx,nil)
+	if err!=nil{return err}
+	defer tx.Rollback()
+	if _,err=tx.ExecContext(ctx,"UPDATE series_state SET generation=generation+1 WHERE symbol=? AND period=?",symbol,period);err!=nil{return err}
+	if _,err=tx.ExecContext(ctx,"DELETE FROM candle_coverage WHERE symbol=? AND period=? AND start_time<=? AND end_time>=?",symbol,period,at,at);err!=nil{return err}
+	return tx.Commit()
+}
+
+// BeginRun is for an exclusively owned Hub database, not shared by multiple
+// Hub processes. A crash leaves the marker set; the next start discards
+// reusable proof and fences old tokens atomically, retaining observed rows.
+func (s *Store) BeginRun(ctx context.Context) error {
+	tx,err:=s.db.BeginTx(ctx,nil)
+	if err!=nil{return err}
+	defer tx.Rollback()
+	if _,err=tx.ExecContext(ctx,"CREATE TABLE IF NOT EXISTS cache_run (id INTEGER PRIMARY KEY CHECK(id=1), active INTEGER NOT NULL)");err!=nil{return err}
+	var active int
+	err=tx.QueryRowContext(ctx,"SELECT active FROM cache_run WHERE id=1").Scan(&active)
+	if err!=nil && !errors.Is(err,sql.ErrNoRows){return err}
+	if active!=0 {
+		if _,err=tx.ExecContext(ctx,"DELETE FROM candle_coverage; UPDATE series_state SET generation=generation+1");err!=nil{return err}
+	}
+	if _,err=tx.ExecContext(ctx,"INSERT INTO cache_run(id,active) VALUES(1,1) ON CONFLICT(id) DO UPDATE SET active=1");err!=nil{return err}
+	return tx.Commit()
+}
+
+func (s *Store) EndRun(ctx context.Context) error {
+	_,err:=s.db.ExecContext(ctx,"UPDATE cache_run SET active=0 WHERE id=1")
+	return err
 }

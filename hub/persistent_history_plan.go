@@ -60,7 +60,7 @@ func(g *MarketGateway) invalidateHistory(ctx context.Context,o *cacheObservation
 	if o==nil { return }
 	io,cancel:=context.WithTimeout(ctx,persistentIOTimeout)
 	defer cancel()
-	if err:=g.persistent.store.InvalidateObservation(io,o.key,o.token,o.wanted);err!=nil && !errors.Is(err,persistence.ErrStale) { g.persistent.failures.Add(1) }
+	if err:=g.persistent.store.InvalidateObservation(io,o.key,o.token,o.wanted);err!=nil && !errors.Is(err,persistence.ErrStale) { g.persistent.failures.Add(1);g.persistent.unsafe.Store(true) }
 }
 
 // fillPersistentHistory is inside the existing history singleflight, after the

@@ -209,6 +209,11 @@ func NewMarketGateway(opts MarketGatewayOptions) *MarketGateway {
 		FetchBatch:   opts.Upstream.Quote,
 	})
 	freshCandles:=newFreshCandleCoordinator(opts.Upstream,limiter)
+	persistent := newPersistentCache(cfg)
+	var auditCache *MarketGateway
+	if persistent != nil && persistent.store != nil {
+		auditCache = &MarketGateway{persistent:persistent,upstream:opts.Upstream,config:cfg,now:nowFn}
+	}
 	subs := NewSubscriptionHub(SubscriptionHubOptions{
 		Upstream:         opts.Upstream,
 		Limiter:          limiter,
@@ -218,6 +223,7 @@ func NewMarketGateway(opts MarketGatewayOptions) *MarketGateway {
 		Now:              nowFn,
 		quoteBatcher: quoteBatcher,
 		freshCandles: freshCandles,
+		persistentAudit: auditCache,
 	})
 
 	var cnFallback CNFundamentalFallback
@@ -264,7 +270,7 @@ func NewMarketGateway(opts MarketGatewayOptions) *MarketGateway {
 		KeyOf:        func(item NormalizedStaticInfo) string { return item.Symbol },
 		FetchBatch:   opts.Upstream.StaticInfo,
 	})
-	g.persistent = newPersistentCache(cfg)
+	g.persistent = persistent
 	return g
 }
 

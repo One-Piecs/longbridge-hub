@@ -26,11 +26,21 @@ type PersistentCacheHealth struct {
 	Errors int64 `json:"errors"`
 	TailMerges int64 `json:"tailMerges"`
 	GapFills int64 `json:"gapFills"`
+	AuditWrites int64 `json:"auditWrites"`
+	AuditRows int64 `json:"auditRows"`
+	DirtyPending int64 `json:"dirtyPending"`
+	DirtyOverflow int64 `json:"dirtyOverflow"`
+	Unsafe bool `json:"unsafe"`
 }
 
 type persistentCache struct {
 	store *persistence.Store
 	hits, misses, failures, merges, gapFills atomic.Int64
+	auditWrites,auditRows,dirtyPending,dirtyOverflow atomic.Int64
+	unsafe atomic.Bool
+	dirtyQ chan diskDirty
+	stopDirty chan struct{}
+	dirtyDone chan struct{}
 }
 
 func newPersistentCache(cfg HubConfig) *persistentCache {
@@ -40,17 +50,31 @@ func newPersistentCache(cfg HubConfig) *persistentCache {
 	defer cancel()
 	s,err:=persistence.Open(ctx,cfg.PersistencePath)
 	if err!=nil { p.failures.Add(1);return p }
+	if err=s.BeginRun(ctx);err!=nil { _=s.Close();p.failures.Add(1);return p }
 	p.store=s
+	p.dirtyQ=make(chan diskDirty,128)
+	p.stopDirty=make(chan struct{})
+	p.dirtyDone=make(chan struct{})
+	go p.runDirty()
 	return p
 }
 
 func(p *persistentCache) health() *PersistentCacheHealth {
 	if p==nil { return nil }
-	return &PersistentCacheHealth{p.store!=nil,p.hits.Load(),p.misses.Load(),p.failures.Load(),p.merges.Load(),p.gapFills.Load()}
+	return &PersistentCacheHealth{Ready:p.store!=nil && !p.unsafe.Load(),Hits:p.hits.Load(),Misses:p.misses.Load(),Errors:p.failures.Load(),TailMerges:p.merges.Load(),GapFills:p.gapFills.Load(),AuditWrites:p.auditWrites.Load(),AuditRows:p.auditRows.Load(),DirtyPending:p.dirtyPending.Load(),DirtyOverflow:p.dirtyOverflow.Load(),Unsafe:p.unsafe.Load()}
 }
 
 func(p *persistentCache) close() {
-	if p!=nil && p.store!=nil { _=p.store.Close() }
+	if p!=nil && p.store!=nil {
+		close(p.stopDirty)
+		<-p.dirtyDone
+		ctx,cancel:=context.WithTimeout(context.Background(),2*time.Second)
+		defer cancel()
+		// A failed/overflowed invalidation cannot mark the run clean. The next
+		// start discards proof (not rows) before it can serve disk data.
+		if !p.unsafe.Load() && p.dirtyPending.Load()==0 { if err:=p.store.EndRun(ctx);err!=nil { p.failures.Add(1) } }
+		_=p.store.Close()
+	}
 }
 
 type cacheObservation struct {
@@ -63,7 +87,7 @@ type cacheObservation struct {
 
 func(g *MarketGateway) persistentKey(ctx context.Context,symbol string,period PeriodKey,adjust AdjustMode,session SessionMode) (persistence.Series,int64,bool) {
 	p:=g.persistent
-	if p==nil || p.store==nil || period!=Period1m || adjust!=AdjustNone || MustDetectMarket(symbol)!=MarketUS { return persistence.Series{},0,false }
+	if p==nil || p.store==nil || p.unsafe.Load() || p.dirtyPending.Load()!=0 || period!=Period1m || adjust!=AdjustNone || MustDetectMarket(symbol)!=MarketUS { return persistence.Series{},0,false }
 	// Meta is the existing account/entitlement snapshot, not a new history
 	// request. Disconnected or unidentified accounts cannot read disk data.
 	meta,err:=g.upstream.Meta(ctx)
@@ -90,7 +114,7 @@ func(g *MarketGateway) observe(ctx context.Context,k persistence.Series,epoch in
 
 func(g *MarketGateway) sameCacheScope(ctx context.Context,o *cacheObservation) bool {
 	k,epoch,ok:=g.persistentKey(ctx,o.key.Symbol,PeriodKey(o.key.Period),AdjustMode(o.key.Adjust),SessionMode(o.key.Session))
-	return ok && k==o.key && epoch==o.epoch
+	return ok && k==o.key && epoch==o.epoch && !g.persistent.unsafe.Load() && g.persistent.dirtyPending.Load()==0
 }
 
 func proofTime(e string,now time.Time) (time.Time,bool) {
@@ -126,14 +150,9 @@ func fromDisk(rows []persistence.Bar) []NormalizedCandlestick {
 }
 
 func(g *MarketGateway) readDisk(ctx context.Context,k persistence.Series,r persistence.Range) ([]NormalizedCandlestick,time.Time,bool) {
-	io,cancel:=context.WithTimeout(ctx,persistentIOTimeout)
-	defer cancel()
-	v,err:=g.persistent.store.ReadRange(io,k,r)
-	if err!=nil { g.persistent.failures.Add(1);return nil,time.Time{},false }
-	age,valid:=proofTime(v.Evidence,g.now())
-	rows:=fromDisk(v.Bars)
-	if !v.Covered || !valid || !denseDiskRows(rows,SessionMode(k.Session)) || rows[0].Time!=r.From || rows[len(rows)-1].Time!=r.To { return nil,time.Time{},false }
-	return rows,age,true
+	v,ok:=g.planHistory(ctx,k,r)
+	if !ok || v.missing!=0 || !denseDiskRows(v.rows,SessionMode(k.Session)) { return nil,time.Time{},false }
+	return v.rows,v.age,true
 }
 
 // saveDense does not invent empty bars, and never renews the age of a
@@ -148,7 +167,7 @@ func(g *MarketGateway) saveDiskProof(ctx context.Context,o *cacheObservation,row
 	io,cancel:=context.WithTimeout(ctx,persistentIOTimeout)
 	defer cancel()
 	proof:=persistence.Proof{Range:persistence.Range{From:rows[0].Time,To:rows[len(rows)-1].Time},Evidence:fmt.Sprintf("dense-v1:%d",verified.Unix())}
-	if err:=g.persistent.store.Commit(io,o.key,o.token,toDisk(rows),&proof);err!=nil { g.persistent.failures.Add(1);return false }
+	if err:=g.persistent.store.Commit(io,o.key,o.token,toDisk(rows),&proof);err!=nil { g.persistent.failures.Add(1);g.invalidateHistory(ctx,&cacheObservation{key:o.key,token:o.token,wanted:proof.Range});return false }
 	return true
 }
 
@@ -193,7 +212,7 @@ func closedDiskSuffix(rows []NormalizedCandlestick,at time.Time,session SessionM
 
 func(g *MarketGateway) tryPersistentTail(ctx context.Context,o *cacheObservation,count int,priority Priority) ([]NormalizedCandlestick,bool) {
 	io,cancel:=context.WithTimeout(ctx,persistentIOTimeout)
-	r,ok,err:=g.persistent.store.LatestRange(io,o.key)
+	r,ok,err:=g.persistent.store.LatestEnvelope(io,o.key)
 	cancel()
 	if err!=nil { g.persistent.failures.Add(1);return nil,false }
 	if !ok || r.To<o.start.Unix()-persistentTail*60 || r.To-r.From<int64(count-persistentTail)*60 { return nil,false }
