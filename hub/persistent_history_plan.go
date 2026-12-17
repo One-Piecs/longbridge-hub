@@ -36,16 +36,23 @@ func(g *MarketGateway) planHistory(ctx context.Context,k persistence.Series,r pe
 	n:=int((r.To-r.From)/step)+1
 	plan:=historyFillPlan{rows:make([]NormalizedCandlestick,n),known:make([]bool,n),first:-1,last:-1,age:g.now()}
 	seen:=make([]bool,n)
+	ages:=make([]time.Time,n)
+	now:=g.now()
+	for _,proof:=range v.Proofs {
+		age,ok:=proofTime(proof.Evidence,now)
+		if !ok {continue}
+		lo,hi:=max(r.From,proof.Range.From),min(r.To,proof.Range.To)
+		if lo>hi {continue}
+		first:=int((lo-r.From+step-1)/step)
+		last:=int((hi-r.From)/step)
+		for i:=first;i<=last;i++ {if age.After(ages[i]) {ages[i]=age}}
+	}
 	for _,b:=range fromDisk(v.Bars) {
 		if b.Time<r.From || b.Time>r.To || (b.Time-r.From)%step!=0 { return historyFillPlan{},false }
 		i:=int((b.Time-r.From)/step)
 		if seen[i] || !eligibleDiskRow(b,SessionMode(k.Session)) { return historyFillPlan{},false }
 		seen[i]=true
-		var newest time.Time
-		for _,proof:=range v.Proofs {
-			if b.Time<proof.Range.From || b.Time>proof.Range.To { continue }
-			if age,ok:=proofTime(proof.Evidence,g.now());ok && age.After(newest) { newest=age }
-		}
+		newest:=ages[i]
 		if newest.IsZero() { continue }
 		plan.rows[i]=b
 		plan.known[i]=true

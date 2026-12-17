@@ -44,3 +44,18 @@ jobs:
           CGO_ENABLED: '0'
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
+  persistence-perf:
+    if: github.ref == 'refs/heads/feat/persistent-market-cache'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      LB_HUB_RUN_PERF: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: SQLite read latency gates
+        run: go test -count=1 -v ./hub/persistence -run '^TestPersistenceReadLatencyGate$'
+      - name: HTTP and 480-symbol push latency gates
+        run: go test -count=1 -v ./hub -run '^TestPersistent(HTTPReadLatencyGate|480PushLatencyGate)$'
